@@ -1,33 +1,41 @@
 // ============================================================================
 // FILE 76/85: src/hooks/useAiLogic.js
 // NGUỒN GỐC: Tầng 6 - Block 6.2 (AI Logic - Version 1.23)
-// PHIÊN BẢN: Ver 1.4
-// NGÀY GIỜ NÂNG CẤP: 28/11/2026 - 16:35 (GMT+7)
-// NHIỆM VỤ: Cung cấp hook useAiLogic xử lý tự động phát (Auto-Play) và giao tiếp
-//           với AI Gemini (Làm giàu thẻ, giải thích ngữ pháp, hàng đợi ngầm).
-//           Nâng cấp Ver 1.4 (Hotfix Pháp y Chiều sâu — Diệt trọn 7/7 BUG-1..7):
-//           1. [BUG-1] Gỡ bỏ `bumpMasterDataVersion()` trong `syncCardAcrossPools`
-//              chấm dứt triệt để lỗi bị Động cơ "Vòi Nước" đẩy ngược về Thẻ 1,
-//              úp thẻ khi xem Giải thích ngữ pháp và tự trộn lại bài khi AI làm giàu.
-//           2. [BUG-2] Chuẩn hóa `getActiveCardsArray` ưu tiên `state.cards` đang
-//              hiển thị (khắc phục lỗi đọc nhầm `notebook` khi ôn Sổ tay lỗi sai
-//              hoặc Sổ tay có bật Shuffle).
-//           3. [BUG-3] Cửa sổ trượt ưu tiên (Sliding Window Priority) tái cấu trúc
-//              `enrichQueueRef` theo `[inFlight, Thẻ hiện tại, +1, +2]` chống phình
-//              hàng đợi, làm giàu ngay thẻ đang xem và tiết kiệm Token.
-//           4. [BUG-4] Thay lệnh `shift()` mù bằng xóa đúng định danh `indexOf/splice`
-//              cho cả `enrichQueueRef` và `aiQueueRef` chống xóa oan thẻ mới.
-//           5. [BUG-5] Nhận diện `AbortError` & phân kênh ngủ đông (`'ai' | 'enrich'`)
-//              hủy tức thì giấc ngủ `EnrichQueue` khi tắt công tắc AI (0ms mở khóa).
-//           6. [BUG-6] Chặn ghi đè thứ tự gốc `fc_data_${lang}` khi bật `isShuffle`
-//              hoặc Review Mode (chỉ vá cục bộ đúng thẻ), đồng thời quét đủ 2 kho
-//              Master `[resolvedMode, otherMode]` trong Review Mode.
-//           7. [BUG-7] Khắc phục điểm mù `latestStateRef` (luôn đọc tươi `dataMode`,
-//              `isAiModeLearn`, `viewMode`, `isShuffle` từ `coreRef.current`),
-//              giữ nguyên Radar 0/0/0/0 & 0 Problems `tsc --noEmit`.
+// PHIÊN BẢN: Ver 1.5
+// NGÀY GIỜ NÂNG CẤP: 29/11/2026 - 12:56 (GMT+7)
+// NHIỆM VỤ: Cung cấp hook useAiLogic xử lý tự động phát (Auto-Play), hàng đợi
+//           tự động điền Sổ tay và Động cơ Làm giàu Thẻ Đơn luồng 2 Công tắc:
+//           - Công tắc 1 (`isAiModeLearn`): PA 1 (Dwell 900ms khi đổi thẻ,
+//             chạy ngay 0ms khi vừa bật, Finish-In-Flight trần 20s, cửa sổ [0,+1,+2]).
+//           - Công tắc 2 (`isAiEnrichAll`): Làm giàu Ngầm Độc lập Hoàn toàn +
+//             Vòng lặp Vô hạn (`Continuous Pass Loop`) tự thử lại thẻ nghẽn ở
+//             vòng mới, Standby 0% CPU khi đủ 100%, giãn nhịp thông minh
+//             `5s -> 15s -> 30s -> 60s` khi gặp vòng trắng tay.
+//           Nâng cấp Ver 1.5 (Chốt V6.0 + Pháp y Chiều sâu F1..F18):
+//           1. [F1] Chặn vòng lặp vô hạn đốt Token cho `grammar_type: []` trên
+//              Câu văn bình thường; vẫn xin điền `grammar_type` cùng lượt nếu
+//              thẻ còn thiếu trường cốt lõi khác.
+//           2. [F2 + F3 + F7 + F9] Truyền `requestOptions` độc lập tới
+//              `geminiApi.js Ver 1.3`: `priority: 'background'`, `timeoutMs: 20000`,
+//              `skipRetryOnTimeout: true`, `skipPostDelay: true` + `AbortController`
+//              cục bộ (không đụng `window.__currentGameAbortController`).
+//           3. [V6.0 Soft-Pause & Priority] Nhường quyền 100% cho AI tương tác
+//              (`priority: 'high'`) và tự động `Soft-Pause` -> `Auto-Resume` (1.5s)
+//              khi mở `NotebookModal`, `ManualInputModal`, `ApiKeyModal`,
+//              `SaveLoadModal`, `LinkManagerModal`; chống gửi đúp (Deduplicate)
+//              khi bấm làm giàu thủ công đúng thẻ đang bay.
+//           4. [V6.0 Field-Level Merge] Hợp nhất theo từng trường an toàn trong
+//              `syncCardAcrossPools` chống ghi đè mất `analysis` / dữ liệu đã có;
+//              giữ nguyên kỷ luật KHÔNG gọi `bumpMasterDataVersion()`.
+//           5. [F12 + F13 + F16] Xuất `enrichWorkerStatus` độc lập (không bật
+//              `isAiLoading` từ Worker ngầm); bộ đo Delta chống cháy Token trên
+//              trường không tồn tại (`sinoViet`/`image`); Standby tự thức dậy
+//              ngay khi thêm thẻ mới hoặc sửa rỗng trường.
+//           6. Bảo toàn 100% Ver 1.4: Radar 0/0/0/0, 0 lỗi `tsc --noEmit`,
+//              React 18 StrictMode-safe và Auto-Play ổn định Block 6.2.
 // ============================================================================
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { STORAGE_KEYS, CONFIG_SAMPLES } from '@/config/constants';
 import {
   Utils,
@@ -39,8 +47,59 @@ import {
 import { FcDB } from '@/services/db';
 import { fillCardWithAi } from '@/services/geminiApi';
 
-// Giới hạn số lần ngủ đông GLOBAL_PAUSE liên tiếp trước khi tự dừng hàng đợi (tránh treo vô hạn)
+// ============================================================================
+// HẰNG SỐ VẬN HÀNH ĐỘNG CƠ LÀM GIÀU ĐƠN LUỒNG (V6.0)
+// ============================================================================
+// Giới hạn số lần ngủ đông GLOBAL_PAUSE liên tiếp cho hàng đợi Sổ tay
 const MAX_GLOBAL_PAUSE_RETRIES = 4;
+
+// Thời gian nghỉ làm nguội sau mỗi kết quả AI (1.5s)
+const ENRICH_COOLDOWN_MS = 1500;
+
+// Trần chờ tối đa hủy cứng cho mỗi request làm giàu ngầm (20s, không retry ngay)
+const ENRICH_HARD_TIMEOUT_MS = 20000;
+
+// Độ trễ dừng chân (Dwell Debounce) cho Công tắc 1 (PA 1) khi chuyển thẻ liên tục
+const SMART_DWELL_MS = 900;
+
+// Lịch giãn nhịp chuyển vòng khi gặp vòng trắng tay (0 thẻ thành công — Anti-Burn RPD)
+const STAGNANT_BACKOFF_SCHEDULE_MS = [5000, 15000, 30000, 60000];
+
+// Ngưỡng thử tối đa khi AI trả về 200 OK nhưng không cải thiện thêm trường nào (F13)
+const MAX_ZERO_DELTA_ATTEMPTS = 2;
+
+// Thời gian nghỉ chờ khi đụng cầu dao GLOBAL_PAUSE 429
+const GLOBAL_PAUSE_WAIT_MS = 15500;
+
+/**
+ * @typedef {'idle' | 'dwell' | 'enriching' | 'cooldown' | 'paused' | 'backoff' | 'standby'} EnrichWorkerStateName
+ */
+
+/**
+ * @typedef {Object} EnrichWorkerStatus
+ * @property {EnrichWorkerStateName} status
+ * @property {'none' | 'smart' | 'all'} mode
+ * @property {number} passNumber
+ * @property {number} completedCount
+ * @property {number} totalCount
+ * @property {number} skippedInPassCount
+ * @property {string} currentTerm
+ * @property {number} waitSec
+ * @property {string} pauseReason
+ */
+
+/** @type {EnrichWorkerStatus} */
+const IDLE_WORKER_STATUS = {
+  status: 'idle',
+  mode: 'none',
+  passNumber: 1,
+  completedCount: 0,
+  totalCount: 0,
+  skippedInPassCount: 0,
+  currentTerm: '',
+  waitSec: 0,
+  pauseReason: ''
+};
 
 /**
  * Chuẩn hóa mã ngôn ngữ học về 'en' | 'zh'
@@ -70,6 +129,16 @@ const normalizeTermKey = (val) => {
     .trim()
     .toLowerCase();
 };
+
+/**
+ * Tạo định danh ngữ cảnh duy nhất cho thẻ (lang + mode + term NFC)
+ * @param {'en' | 'zh'} lang
+ * @param {'vocab' | 'sentence'} mode
+ * @param {string} term
+ * @returns {string}
+ */
+const buildCardProcessingKey = (lang, mode, term) =>
+  `${lang}:${mode}:${normalizeTermKey(term) || term}`;
 
 /**
  * Tìm chỉ mục thẻ theo 2 tầng: khớp chính xác trước -> fallback chuẩn hóa NFC
@@ -112,7 +181,9 @@ const getDirectLevelContext = (lang) => {
   let result = [];
 
   try {
-    const parsed = Utils?.safeJsonParse ? Utils.safeJsonParse(storageKey, null) : null;
+    const parsed = Utils?.safeJsonParse
+      ? Utils.safeJsonParse(storageKey, null)
+      : null;
     if (Array.isArray(parsed) && parsed.length > 0) {
       result = parsed.map((item) => String(item || '').trim()).filter(Boolean);
     } else if (typeof parsed === 'string' && parsed.trim() !== '') {
@@ -131,10 +202,14 @@ const getDirectLevelContext = (lang) => {
   // Quét dự phòng trong settings cũ nếu vẫn rỗng
   if (result.length === 0) {
     try {
-      const settings = Utils?.safeJsonParse ? Utils.safeJsonParse('fc_settings', null) : null;
+      const settings = Utils?.safeJsonParse
+        ? Utils.safeJsonParse('fc_settings', null)
+        : null;
       if (settings && typeof settings === 'object' && settings.currentLevel) {
         result = Array.isArray(settings.currentLevel)
-          ? settings.currentLevel.map((item) => String(item || '').trim()).filter(Boolean)
+          ? settings.currentLevel
+              .map((item) => String(item || '').trim())
+              .filter(Boolean)
           : [String(settings.currentLevel).trim()].filter(Boolean);
       }
     } catch {
@@ -146,13 +221,15 @@ const getDirectLevelContext = (lang) => {
 };
 
 /**
- * [VER 1.2] Đọc động khoảng nghỉ giữa các thẻ từ fc_ai_config (luôn chặn sàn nhất quán ở 3000ms)
+ * Đọc động khoảng nghỉ giữa các thẻ cho hàng đợi Sổ tay từ fc_ai_config
  * @param {number} [defaultMs=5000]
  * @returns {number}
  */
 const getDynamicQueueDelayMs = (defaultMs = 5000) => {
   try {
-    const aiCfg = Utils?.safeJsonParse ? Utils.safeJsonParse('fc_ai_config', null) : null;
+    const aiCfg = Utils?.safeJsonParse
+      ? Utils.safeJsonParse('fc_ai_config', null)
+      : null;
     const configured = parseInt(String(aiCfg?.delayMs ?? ''), 10);
     if (Number.isFinite(configured) && configured >= 0) {
       return Math.max(3000, configured);
@@ -164,7 +241,7 @@ const getDynamicQueueDelayMs = (defaultMs = 5000) => {
 };
 
 /**
- * [VER 1.2 - DIỆT F11] Đọc API Key khả dụng 4 tầng tương thích kép:
+ * [DIỆT F11] Đọc API Key khả dụng 4 tầng tương thích kép:
  * State -> STORAGE_KEYS.API_KEY (fc_gemini_api_key) -> fc_apikey (legacy) -> fc_paid_apikey -> fc_apikey_pool
  * @param {string} [stateApiKey='']
  * @returns {string}
@@ -190,7 +267,9 @@ const resolveActiveApiKey = (stateApiKey = '') => {
     const fromPaid = cleanKey(safeStorageGet('fc_paid_apikey'));
     if (fromPaid.length >= 10) return fromPaid;
 
-    const pool = Utils?.safeJsonParse ? Utils.safeJsonParse('fc_apikey_pool', []) : [];
+    const pool = Utils?.safeJsonParse
+      ? Utils.safeJsonParse('fc_apikey_pool', [])
+      : [];
     if (Array.isArray(pool)) {
       const firstValid = pool.find((k) => cleanKey(k).length >= 10);
       if (firstValid) return cleanKey(firstValid);
@@ -200,6 +279,24 @@ const resolveActiveApiKey = (stateApiKey = '') => {
   }
 
   return '';
+};
+
+/**
+ * Kiểm tra đường dẫn ảnh hợp lệ qua helpers (hỗ trợ http/https/data:image và chặn chuỗi rác)
+ * @param {any} val
+ * @returns {boolean}
+ */
+const checkIsValidImage = (val) => {
+  if (typeof isValidImageUrl === 'function') return isValidImageUrl(val);
+  if (typeof Utils?.isValidImageUrl === 'function') {
+    return Utils.isValidImageUrl(val);
+  }
+  if (!val || typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  return (
+    /^https?:\/\/.+/i.test(trimmed) ||
+    /^data:image\/[a-zA-Z0-9.+-]+;base64,/i.test(trimmed)
+  );
 };
 
 /**
@@ -223,19 +320,53 @@ const buildRequiredFields = (lang, dataMode) => {
 };
 
 /**
- * Kiểm tra đường dẫn ảnh hợp lệ qua helpers (hỗ trợ http/https/data:image và chặn chuỗi rác)
- * @param {any} val
- * @returns {boolean}
+ * [VER 1.5 - DIỆT F1] Tính chính xác các trường còn thiếu của 1 thẻ:
+ * - Chặn vòng lặp vô hạn đốt Token trên Câu văn có `grammar_type: []` (AI cố tình trả [] cho câu bình thường).
+ * - Nếu thẻ Câu văn đã đủ toàn bộ trường cốt lõi và `grammar_type` là Array (kể cả `[]`), coi như ĐỦ.
+ * - Nếu thẻ Câu văn còn thiếu bất kỳ trường cốt lõi nào khác mà `grammar_type` đang rỗng, vẫn xin AI
+ *   điền luôn `grammar_type` trong cùng 1 request để không lãng phí Token.
+ * @param {Record<string, any> | null | undefined} card
+ * @param {'en' | 'zh'} lang
+ * @param {'vocab' | 'sentence'} dataMode
+ * @returns {string[]}
  */
-const checkIsValidImage = (val) => {
-  if (typeof isValidImageUrl === 'function') return isValidImageUrl(val);
-  if (typeof Utils?.isValidImageUrl === 'function') return Utils.isValidImageUrl(val);
-  if (!val || typeof val !== 'string') return false;
-  const trimmed = val.trim();
-  return (
-    /^https?:\/\/.+/i.test(trimmed) ||
-    /^data:image\/[a-zA-Z0-9.+-]+;base64,/i.test(trimmed)
-  );
+const computeMissingFields = (card, lang, dataMode) => {
+  const requiredFields = buildRequiredFields(lang, dataMode);
+  if (!card || typeof card !== 'object') return requiredFields;
+
+  /** @type {string[]} */
+  const missingCore = [];
+  for (const field of requiredFields) {
+    if (field === 'grammar_type') continue;
+    const val = card[field];
+    if (field === 'image') {
+      if (!checkIsValidImage(val)) missingCore.push(field);
+      continue;
+    }
+    if (val === undefined || val === null || String(val).trim() === '') {
+      missingCore.push(field);
+    }
+  }
+
+  if (dataMode === 'sentence') {
+    const gVal = card.grammar_type;
+    const isExplicitArray = Array.isArray(gVal);
+    const hasNonEmptyGrammar =
+      (isExplicitArray && gVal.length > 0) ||
+      (typeof gVal === 'string' && gVal.trim() !== '');
+
+    if (!hasNonEmptyGrammar) {
+      if (missingCore.length > 0) {
+        // Kèm grammar_type vào chung request khi vẫn đang phải gọi AI cho trường cốt lõi khác
+        missingCore.push('grammar_type');
+      } else if (!isExplicitArray && card.is_enriched !== true) {
+        // Chỉ yêu cầu riêng grammar_type khi chưa có mảng [] hợp lệ và chưa từng qua AI làm giàu
+        missingCore.push('grammar_type');
+      }
+    }
+  }
+
+  return missingCore;
 };
 
 /**
@@ -247,7 +378,13 @@ const checkIsValidImage = (val) => {
  * @param {'vocab' | 'sentence'} dataMode
  * @returns {string}
  */
-const resolveSafeImageFallback = (aiImage, existingImage, fallbackTerm, lang, dataMode) => {
+const resolveSafeImageFallback = (
+  aiImage,
+  existingImage,
+  fallbackTerm,
+  lang,
+  dataMode
+) => {
   if (checkIsValidImage(aiImage)) return String(aiImage).trim();
 
   const smartBuilder =
@@ -291,12 +428,84 @@ const resolveSafeImageFallback = (aiImage, existingImage, fallbackTerm, lang, da
  */
 const stripTransientAiFields = (payload) => {
   if (!payload || typeof payload !== 'object') return {};
-  const { _tokenUsage: _tu, posAnalysis: _pa, image_keyword: _ik, ...cleanData } = payload;
+  const { _tokenUsage: _tu, posAnalysis: _pa, image_keyword: _ik, ...cleanData } =
+    payload;
   return cleanData;
 };
 
 /**
- * [VER 1.4 - DIỆT BUG-2] Xác định chính xác danh sách thẻ đang hiển thị trên màn hình
+ * [VER 1.5 - V6.0 FIELD-LEVEL MERGE] Hợp nhất bản vá theo từng trường lên thẻ mới nhất:
+ * - Tuyệt đối không ghi đè mất `analysis` hoặc các trường người dùng đã có bằng chuỗi rỗng/null.
+ * - Luôn giữ nguyên dữ liệu SRS (`srs_interval`, `srs_due`, `srs_ease`, `srs_rep`).
+ * @param {Record<string, any>} prevCard
+ * @param {Record<string, any>} patchData
+ * @returns {Record<string, any>}
+ */
+const mergeCardFieldsSafely = (prevCard, patchData) => {
+  if (!prevCard || typeof prevCard !== 'object') return { ...patchData };
+  if (!patchData || typeof patchData !== 'object') return prevCard;
+
+  /** @type {Record<string, any>} */
+  const merged = { ...prevCard };
+
+  Object.keys(patchData).forEach((key) => {
+    const incoming = patchData[key];
+    if (incoming === undefined || incoming === null) return;
+
+    // Bảo toàn trường metadata cờ hiệu
+    if (key === 'is_enriched') {
+      merged.is_enriched = Boolean(prevCard.is_enriched || incoming);
+      return;
+    }
+
+    // Trường `analysis`: chỉ cập nhật nếu giá trị mới không rỗng (chống mất phân tích ngữ pháp)
+    if (key === 'analysis') {
+      if (typeof incoming === 'string' && incoming.trim() !== '') {
+        merged.analysis = incoming;
+      }
+      return;
+    }
+
+    // Trường `grammar_type`: chấp nhận mảng [] nếu thẻ cũ chưa có mảng hợp lệ; không xóa mảng đã có dữ liệu
+    if (key === 'grammar_type') {
+      const prevArr = Array.isArray(prevCard.grammar_type)
+        ? prevCard.grammar_type
+        : [];
+      if (Array.isArray(incoming)) {
+        if (incoming.length > 0 || prevArr.length === 0) {
+          merged.grammar_type = incoming;
+        }
+      } else if (typeof incoming === 'string' && incoming.trim() !== '') {
+        merged.grammar_type = [incoming.trim()];
+      }
+      return;
+    }
+
+    // Trường `image`: chỉ ghi khi URL mới hợp lệ hoặc thẻ cũ chưa có ảnh hợp lệ
+    if (key === 'image') {
+      if (checkIsValidImage(incoming)) {
+        merged.image = String(incoming).trim();
+      }
+      return;
+    }
+
+    // Các trường văn bản khác: không ghi đè dữ liệu hiện có bằng chuỗi rỗng
+    if (typeof incoming === 'string') {
+      const trimmed = incoming.trim();
+      if (trimmed !== '') {
+        merged[key] = incoming;
+      }
+      return;
+    }
+
+    merged[key] = incoming;
+  });
+
+  return merged;
+};
+
+/**
+ * [DIỆT BUG-2] Xác định chính xác danh sách thẻ đang hiển thị trên màn hình
  * Ưu tiên tuyệt đối `state.cards` (đã đồng bộ sẵn Shuffle & nguồn ôn tập Sổ tay/Lỗi sai từ useAppLogic)
  * @param {any} state
  * @returns {any[]}
@@ -323,7 +532,7 @@ const getActiveCardsArray = (state) => {
 };
 
 /**
- * [VER 1.2 - DIỆT 1H RADAR] Cộng dồn tổng số Token an toàn qua Utils.safeLocalStorageSet + chống NaN
+ * Cộng dồn tổng số Token an toàn qua Utils.safeLocalStorageSet + chống NaN
  * @param {any} tokenUsage
  * @param {((val: number) => void) | undefined} setTotalTokens
  */
@@ -332,7 +541,8 @@ const safeAddTotalTokens = (tokenUsage, setTotalTokens) => {
   if (!Number.isFinite(used) || used <= 0) return;
 
   const rawPrev = Number(safeStorageGet('fc_total_tokens'));
-  const prevSafe = Number.isFinite(rawPrev) && rawPrev > 0 ? Math.floor(rawPrev) : 0;
+  const prevSafe =
+    Number.isFinite(rawPrev) && rawPrev > 0 ? Math.floor(rawPrev) : 0;
   const newTotal = prevSafe + Math.floor(used);
 
   Utils?.safeLocalStorageSet?.('fc_total_tokens', String(newTotal));
@@ -342,7 +552,7 @@ const safeAddTotalTokens = (tokenUsage, setTotalTokens) => {
 };
 
 /**
- * [VER 1.2 - DIỆT 1M RADAR] Cầu nối gọi trực tiếp ES Module fillCardWithAi đủ 7 tham số
+ * Cầu nối gọi trực tiếp ES Module fillCardWithAi đủ 8 tham số (có requestOptions cho Ver 1.3)
  * @param {string} term
  * @param {'en' | 'zh'} lang
  * @param {string} apiKey
@@ -350,6 +560,7 @@ const safeAddTotalTokens = (tokenUsage, setTotalTokens) => {
  * @param {'vocab' | 'sentence'} dataMode
  * @param {string[]} levelContext
  * @param {Record<string, any> | null} [existingData=null]
+ * @param {Record<string, any> | undefined} [requestOptions=undefined]
  */
 const callFillCardWithAi = async (
   term,
@@ -358,7 +569,8 @@ const callFillCardWithAi = async (
   missingFields,
   dataMode,
   levelContext,
-  existingData = null
+  existingData = null,
+  requestOptions = undefined
 ) => {
   if (typeof fillCardWithAi !== 'function') {
     throw new Error('Không tìm thấy hàm fillCardWithAi trong hệ thống.');
@@ -370,7 +582,8 @@ const callFillCardWithAi = async (
     missingFields,
     dataMode,
     levelContext,
-    existingData
+    existingData,
+    requestOptions
   );
 };
 
@@ -382,18 +595,38 @@ const callFillCardWithAi = async (
 const getErrorMessage = (err) => {
   if (err instanceof Error) return err.message;
   if (err && typeof err === 'object' && 'message' in err) {
-    return String(/** @type {{ message?: any }} */ (err).message || 'Lỗi không xác định');
+    return String(
+      /** @type {{ message?: any }} */ (err).message || 'Lỗi không xác định'
+    );
   }
   return String(err || 'Lỗi không xác định');
 };
 
 /**
- * [VER 1.4 - DIỆT BUG-5] Nhận diện lỗi hủy chủ động (AbortController / tắt công tắc AI)
+ * Nhận diện lỗi quá hạn trần 20s từ geminiApi Ver 1.3
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+const isRequestTimeoutError = (err) => {
+  if (!err) return false;
+  if (
+    typeof err === 'object' &&
+    'code' in err &&
+    /** @type {{ code?: any }} */ (err).code === 'REQUEST_TIMEOUT'
+  ) {
+    return true;
+  }
+  const msg = getErrorMessage(err);
+  return msg.includes('REQUEST_TIMEOUT');
+};
+
+/**
+ * Nhận diện lỗi hủy chủ động (AbortController / tắt công tắc / đổi ngữ cảnh)
  * @param {unknown} err
  * @returns {boolean}
  */
 const isAbortError = (err) => {
-  if (!err) return false;
+  if (!err || isRequestTimeoutError(err)) return false;
   if (
     typeof err === 'object' &&
     'name' in err &&
@@ -402,11 +635,49 @@ const isAbortError = (err) => {
     return true;
   }
   const msg = getErrorMessage(err).toLowerCase();
-  return msg.includes('abort') || msg.includes('user toggled off ai');
+  return (
+    msg.includes('abort') ||
+    msg.includes('user toggled off ai') ||
+    msg.includes('user stopped enrich')
+  );
 };
 
 /**
- * Hook quản lý Auto-Play và các tác vụ AI Gemini (Làm giàu thẻ, Giải thích ngữ pháp, Hàng đợi ngầm)
+ * Chuẩn hóa khóa ngữ cảnh dùng để phát hiện đổi bộ thẻ / bộ lọc (KHÔNG chứa isShuffle)
+ * @param {any} lang
+ * @param {any} dataMode
+ * @param {any} currentLevel
+ * @param {any} currentTopic
+ * @param {any} isStudyingNotebook
+ * @param {any} studySourceName
+ * @returns {string}
+ */
+const buildDeckContextKey = (
+  lang,
+  dataMode,
+  currentLevel,
+  currentTopic,
+  isStudyingNotebook,
+  studySourceName
+) => {
+  const lvlKey = Array.isArray(currentLevel)
+    ? [...currentLevel].sort().join(',')
+    : String(currentLevel || '');
+  const topicKey = Array.isArray(currentTopic)
+    ? [...currentTopic].sort().join(',')
+    : String(currentTopic || '');
+  return [
+    normalizeLearningLang(lang),
+    normalizeDataMode(dataMode),
+    lvlKey,
+    topicKey,
+    isStudyingNotebook ? '1' : '0',
+    String(studySourceName || '')
+  ].join('|');
+};
+
+/**
+ * Hook quản lý Auto-Play và các tác vụ AI Gemini (Làm giàu thẻ đơn luồng 2 công tắc, Giải thích ngữ pháp, Hàng đợi Sổ tay)
  * @param {Record<string, any>} core
  * @param {import('react').MutableRefObject<any>} latestStateRef
  * @param {Record<string, any>} [callbacks={}]
@@ -430,13 +701,21 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     processingCardsRef,
     lang: coreLang,
     dataMode: coreDataMode,
+    currentLevel: coreCurrentLevel,
+    currentTopic: coreCurrentTopic,
     viewMode: coreViewMode,
     isAiModeLearn: coreIsAiModeLearn,
+    isAiEnrichAll: coreIsAiEnrichAll = false,
     isStudyingNotebook: coreIsStudyingNotebook,
-    studySourceName: coreStudySourceName
+    studySourceName: coreStudySourceName,
+    showNotebook: coreShowNotebook = false,
+    showManual: coreShowManual = false,
+    showApiKeyModal: coreShowApiKeyModal = false,
+    showSaveLoadModal: coreShowSaveLoadModal = false,
+    showLinkManager: coreShowLinkManager = false
   } = core;
 
-  // Giữ tham chiếu core mới nhất trong Ref (0ms, không bị điểm mù `dataMode`/`isAiModeLearn` như latestStateRef)
+  // Giữ tham chiếu core mới nhất trong Ref (0ms, không bị điểm mù state)
   const coreRef = useRef(core);
   coreRef.current = core;
 
@@ -446,39 +725,130 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     callbacksRef.current = callbacks;
   }, [callbacks]);
 
-  // Theo dõi vòng đời mount (StrictMode-safe) & quản lý dọn sạch timer ngủ đông theo kênh (Diệt S13 & BUG-5)
+  // Theo dõi vòng đời mount (StrictMode-safe) & quản lý dọn sạch timer ngủ đông theo kênh
   const isMountedRef = useRef(true);
-  /** @type {import('react').MutableRefObject<Set<{ id: ReturnType<typeof setTimeout>, resolve: () => void, channel: 'ai' | 'enrich' }>>} */
+  /** @type {import('react').MutableRefObject<Set<{ id: ReturnType<typeof setTimeout>, resolve: () => void, channel: 'ai' | 'enrich' | 'dwell' }>>} */
   const activeSleepTimersRef = useRef(new Set());
 
-  // [VER 1.2 - DIỆT S12] Ref giải phóng Promise treo của wait() & speak() khi dừng/chuyển thẻ
+  // Ref giải phóng Promise treo của wait() & speak() khi dừng/chuyển thẻ
   /** @type {import('react').MutableRefObject<(() => void) | null>} */
   const autoPlayWaitResolveRef = useRef(null);
   /** @type {import('react').MutableRefObject<(() => void) | null>} */
   const autoPlaySpeakResolveRef = useRef(null);
 
-  // [VER 1.2 - DIỆT C4] Hàng đợi persist sau commit chuẩn React 18 StrictMode (Map khử trùng idempotent)
+  // Hàng đợi persist sau commit chuẩn React 18 StrictMode (Map khử trùng idempotent)
   /** @type {import('react').MutableRefObject<Map<string, { kind: 'db' | 'ls', key: string, data: any }>>} */
   const pendingPersistMapRef = useRef(new Map());
   const [persistSeq, setPersistSeq] = useState(0);
 
-  // Cờ báo hiệu vòng lặp đang chạy và ID phiên chạy chống chồng chéo
+  // Cờ Auto-Play
   const isLoopRunning = useRef(false);
   const autoPlaySessionRef = useRef(0);
 
-  // Hàng đợi tuần tự cho tính năng Làm giàu thẻ khi đang học + theo dõi từ đang bay (BUG-3)
-  /** @type {import('react').MutableRefObject<string[]>} */
-  const enrichQueueRef = useRef([]);
+  // ============================================================================
+  // STATE & REFS ĐỘNG CƠ LÀM GIÀU ĐƠN LUỒNG 2 CÔNG TẮC (V6.0)
+  // ============================================================================
+  const [enrichWorkerStatus, setEnrichWorkerStatus] = useState(
+    /** @type {EnrichWorkerStatus} */ (IDLE_WORKER_STATUS)
+  );
+  const [interactiveBusySeq, setInteractiveBusySeq] = useState(0);
+
+  // Bộ đếm tác vụ AI tương tác (Giải thích ngữ pháp, làm giàu bấm tay, nhập tay, hàng đợi Sổ tay)
+  const interactiveAiCountRef = useRef(0);
+  const needsResumeCooldownRef = useRef(false);
+
+  // Cổng Tạm dừng mềm (Soft-Pause Gate): Modal nhập liệu/Sổ tay/API Key mở hoặc đang có AI bấm tay
+  const isModalBlockingWorker = Boolean(
+    coreShowNotebook ||
+      coreShowManual ||
+      coreShowApiKeyModal ||
+      coreShowSaveLoadModal ||
+      coreShowLinkManager
+  );
+  const isModalBlockingRef = useRef(isModalBlockingWorker);
+  isModalBlockingRef.current = isModalBlockingWorker;
+
+  const isSoftPausedNow = () =>
+    Boolean(isModalBlockingRef.current || interactiveAiCountRef.current > 0);
+
+  const getPauseReasonNow = () => {
+    if (coreRef.current?.showNotebook) return 'notebook';
+    if (isModalBlockingRef.current) return 'modal';
+    if (interactiveAiCountRef.current > 0) return 'interactive';
+    return '';
+  };
+
+  // Trạng thái nội bộ Worker Đơn luồng
+  const isWorkerRunningRef = useRef(false);
+  const workerSessionRef = useRef(0);
+  /** @type {import('react').MutableRefObject<AbortController | null>} */
+  const bgAbortControllerRef = useRef(null);
   /** @type {import('react').MutableRefObject<string | null>} */
-  const inFlightEnrichTermRef = useRef(null);
-  const isProcessingEnrichQueue = useRef(false);
+  const inFlightEnrichKeyRef = useRef(null);
+  /** @type {import('react').MutableRefObject<Promise<boolean> | null>} */
+  const inFlightEnrichPromiseRef = useRef(null);
 
-  // Cờ theo dõi trạng thái Bật/Tắt thực tế của Học AI để chỉ gọi abort() khi chuyển Bật -> Tắt
-  const wasLearnAiActiveRef = useRef(false);
+  // Bộ nhớ theo vòng cho Công tắc 2 (Vòng lặp Vô hạn) & Công tắc 1 (PA 1)
+  const passNumberRef = useRef(1);
+  const passSuccessCountRef = useRef(0);
+  const stagnantPassCountRef = useRef(0);
+  /** @type {import('react').MutableRefObject<Set<string>>} */
+  const passSkippedRef = useRef(new Set());
+  /** @type {import('react').MutableRefObject<Set<string>>} */
+  const smartSkippedRef = useRef(new Set());
 
-  // [VER 1.4 - DIỆT BUG-5] Hủy tức thì các timer ngủ đông theo kênh ('ai' | 'enrich' | 'all')
+  // [F13] Chống cháy Token cho trường không thể sinh (VD: sinoViet cho "KTV")
+  /** @type {import('react').MutableRefObject<Map<string, number>>} */
+  const zeroDeltaAttemptsRef = useRef(new Map());
+  /** @type {import('react').MutableRefObject<Map<string, string>>} */
+  const unfillableSignatureRef = useRef(new Map());
+
+  // [PA 1] Quản lý Dwell 900ms khi đổi thẻ (0ms khi vừa bật Công tắc 1)
+  const smartDwellUntilRef = useRef(0);
+  const prevSmartModeRef = useRef(false);
+  const prevSmartIndexRef = useRef(currentCardIndex);
+
+  // Phát hiện đổi ngữ cảnh để Auto-Stop Công tắc 2 (không tính isShuffle)
+  const deckContextKey = buildDeckContextKey(
+    coreLang,
+    coreDataMode,
+    coreCurrentLevel,
+    coreCurrentTopic,
+    coreIsStudyingNotebook,
+    coreStudySourceName
+  );
+  const prevDeckContextKeyRef = useRef(deckContextKey);
+  const prevSoftPausedRef = useRef(false);
+
+  // Helper cập nhật status nhẹ (bỏ qua re-render thừa nếu mọi trường giống hệt)
+  const updateWorkerStatus = useCallback(
+    /** @param {Partial<EnrichWorkerStatus>} patch */
+    (patch) => {
+      if (!isMountedRef.current) return;
+      setEnrichWorkerStatus((prev) => {
+        const next = { ...prev, ...patch };
+        if (
+          prev.status === next.status &&
+          prev.mode === next.mode &&
+          prev.passNumber === next.passNumber &&
+          prev.completedCount === next.completedCount &&
+          prev.totalCount === next.totalCount &&
+          prev.skippedInPassCount === next.skippedInPassCount &&
+          prev.currentTerm === next.currentTerm &&
+          prev.waitSec === next.waitSec &&
+          prev.pauseReason === next.pauseReason
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  // Hủy tức thì các timer ngủ đông theo kênh ('ai' | 'enrich' | 'dwell' | 'all')
   const cancelSleepTimersByChannel = useCallback(
-    /** @param {'ai' | 'enrich' | 'all'} channel */
+    /** @param {'ai' | 'enrich' | 'dwell' | 'all'} channel */
     (channel) => {
       const entries = Array.from(activeSleepTimersRef.current);
       entries.forEach((entry) => {
@@ -492,7 +862,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     []
   );
 
-  // [VER 1.2 - DIỆT S12] Hủy toàn bộ timer & giải phóng tức thì mọi Promise đang chờ của Auto-Play
+  // Hủy toàn bộ timer & giải phóng tức thì mọi Promise đang chờ của Auto-Play
   const cancelPendingAutoPlayWait = useCallback(() => {
     if (autoPlayTimeoutRef?.current) {
       clearTimeout(autoPlayTimeoutRef.current);
@@ -510,18 +880,18 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     }
   }, [autoPlayTimeoutRef]);
 
-  // [VER 1.4 - DIỆT TS2810, S13 & BUG-5] Hàm ngủ có thể hủy tức thì theo kênh hoặc khi Unmount
+  // Hàm ngủ có thể hủy tức thì theo kênh hoặc khi Unmount (0 TS2810)
   const cancellableQueueDelay = useCallback(
     /**
      * @param {number} ms
-     * @param {'ai' | 'enrich'} [channel='ai']
+     * @param {'ai' | 'enrich' | 'dwell'} [channel='ai']
      * @returns {Promise<void>}
      */
     (ms, channel = 'ai') => {
       if (!isMountedRef.current || ms <= 0) return Promise.resolve();
       return /** @type {Promise<void>} */ (
         new Promise((resolve) => {
-          /** @type {{ id: ReturnType<typeof setTimeout>, resolve: () => void, channel: 'ai' | 'enrich' }} */
+          /** @type {{ id: ReturnType<typeof setTimeout>, resolve: () => void, channel: 'ai' | 'enrich' | 'dwell' }} */
           const entry = {
             id: /** @type {any} */ (null),
             resolve: () => {},
@@ -544,19 +914,63 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     []
   );
 
-  // Dọn dẹp toàn bộ timers & Promise đang chờ khi unmount (hỗ trợ remount StrictMode)
+  // Khai báo bắt đầu / kết thúc tác vụ AI tương tác (báo Soft-Pause ngay 0ms cho Worker ngầm)
+  const beginInteractiveAi = useCallback(() => {
+    interactiveAiCountRef.current += 1;
+    needsResumeCooldownRef.current = true;
+    // Hủy ngay timer chờ Dwell / Cooldown / Backoff của Worker ngầm để nhường khóa tức thì
+    cancelSleepTimersByChannel('dwell');
+    cancelSleepTimersByChannel('enrich');
+    setInteractiveBusySeq((n) => n + 1);
+  }, [cancelSleepTimersByChannel]);
+
+  const endInteractiveAi = useCallback(() => {
+    interactiveAiCountRef.current = Math.max(0, interactiveAiCountRef.current - 1);
+    setInteractiveBusySeq((n) => n + 1);
+  }, []);
+
+  // Kiểm tra 1 thẻ có đang bị khóa unfillable (F13) với đúng tập trường thiếu hiện tại hay không
+  const isCardUnfillableNow = useCallback(
+    /**
+     * @param {string} cardKey
+     * @param {string[]} missingFields
+     * @returns {boolean}
+     */
+    (cardKey, missingFields) => {
+      const savedSig = unfillableSignatureRef.current.get(cardKey);
+      if (!savedSig) return false;
+      const currentSig = missingFields.join(',');
+      if (savedSig !== currentSig) {
+        // Người dùng vừa xóa thêm trường khác -> tự động mở khóa để làm giàu lại!
+        unfillableSignatureRef.current.delete(cardKey);
+        zeroDeltaAttemptsRef.current.delete(cardKey);
+        return false;
+      }
+      return true;
+    },
+    []
+  );
+
+  // Dọn dẹp toàn bộ timers, AbortController & Promise đang chờ khi unmount (hỗ trợ remount StrictMode)
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      workerSessionRef.current += 1;
       cancelPendingAutoPlayWait();
-      enrichQueueRef.current = [];
-      inFlightEnrichTermRef.current = null;
+      if (bgAbortControllerRef.current) {
+        try {
+          bgAbortControllerRef.current.abort('Component unmounted');
+        } catch {
+          // Bỏ qua lỗi abort an toàn
+        }
+        bgAbortControllerRef.current = null;
+      }
       cancelSleepTimersByChannel('all');
     };
   }, [cancelPendingAutoPlayWait, cancelSleepTimersByChannel]);
 
-  // [VER 1.2 - DIỆT C4] Thực thi ghi FcDB / Utils.safeLocalStorageSet sau khi React commit xong
+  // Thực thi ghi FcDB / Utils.safeLocalStorageSet sau khi React commit xong (StrictMode-safe)
   useEffect(() => {
     if (pendingPersistMapRef.current.size === 0) return;
     const tasks = Array.from(pendingPersistMapRef.current.values());
@@ -573,9 +987,9 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     });
   }, [persistSeq]);
 
-  // [VER 1.4 - DIỆT BUG-1, BUG-6, BUG-7, C4, S9, S10]
+  // [VER 1.5 - FIELD-LEVEL MERGE & ZERO BUMP MASTER VERSION]
   // Đồng bộ dữ liệu thẻ bất biến xuyên 5 kho + Kho Master Lai (RAM Mirror <-> FcDB)
-  // TUYỆT ĐỐI KHÔNG gọi `bumpMasterDataVersion()` khi vá thẻ tại chỗ (đồng bộ quy ước AppContext & useStudyProgress)
+  // TUYỆT ĐỐI KHÔNG gọi `bumpMasterDataVersion()` khi vá thẻ tại chỗ
   const syncCardAcrossPools = useCallback(
     /**
      * @param {string} cardTerm
@@ -588,10 +1002,18 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
 
       const liveCore = coreRef.current || {};
       const liveState = latestStateRef?.current || {};
-      const activeLang = normalizeLearningLang(liveCore.lang ?? liveState.lang ?? coreLang);
-      const activeMode = normalizeDataMode(liveCore.dataMode ?? liveState.dataMode ?? coreDataMode);
-      const resolvedLang = targetLang ? normalizeLearningLang(targetLang) : activeLang;
-      const resolvedMode = targetMode ? normalizeDataMode(targetMode) : activeMode;
+      const activeLang = normalizeLearningLang(
+        liveCore.lang ?? liveState.lang ?? coreLang
+      );
+      const activeMode = normalizeDataMode(
+        liveCore.dataMode ?? liveState.dataMode ?? coreDataMode
+      );
+      const resolvedLang = targetLang
+        ? normalizeLearningLang(targetLang)
+        : activeLang;
+      const resolvedMode = targetMode
+        ? normalizeDataMode(targetMode)
+        : activeMode;
       const isSameActiveLang = activeLang === resolvedLang;
       const isSameActiveMode = activeMode === resolvedMode;
       const isReviewMode = Boolean(
@@ -602,15 +1024,17 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
       );
       const isShuffleNow = Boolean(liveCore.isShuffle ?? liveState.isShuffle);
 
-      // [DIỆT BUG-6] Chỉ ghi đè toàn bộ fc_data_${lang} khi đang ở màn hình chính, đúng ngôn ngữ/chế độ & KHÔNG bật Shuffle
       const canOverwriteMainCardsLs =
         isSameActiveLang && isSameActiveMode && !isReviewMode && !isShuffleNow;
 
-      const sampleCfg = resolvedLang === 'zh' ? CONFIG_SAMPLES?.zh : CONFIG_SAMPLES?.en;
+      const sampleCfg =
+        resolvedLang === 'zh' ? CONFIG_SAMPLES?.zh : CONFIG_SAMPLES?.en;
       const dataStorageKey = sampleCfg?.dataKey || `fc_data_${resolvedLang}`;
       const notebookDbKey = `fc_notebook_${resolvedLang}`;
       const masteredDbKey = `fc_mastered_${resolvedLang}`;
-      const incorrectDbKey = `${STORAGE_KEYS?.INCORRECT_LIST || 'fc_incorrect_list'}_${resolvedLang}`;
+      const incorrectDbKey = `${
+        STORAGE_KEYS?.INCORRECT_LIST || 'fc_incorrect_list'
+      }_${resolvedLang}`;
 
       /**
        * Đẩy tác vụ ghi sau commit vào Map (idempotent dưới StrictMode)
@@ -624,7 +1048,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
       };
 
       /**
-       * Pure updater: không thực thi side-effect I/O trực tiếp trong thân updater
+       * Pure updater dùng Field-Level Merge (không thực thi I/O trực tiếp trong updater)
        * @param {any[]} prev
        * @param {string | null} [dbKey=null]
        * @param {string | null} [lsKey=null]
@@ -634,27 +1058,39 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         const idx = findCardIndex(prev, cardTerm);
         if (idx === -1) return prev;
         const next = [...prev];
-        next[idx] = { ...next[idx], ...patchData };
+        next[idx] = mergeCardFieldsSafely(next[idx], patchData);
         if (dbKey) enqueuePersist('db', dbKey, next);
         if (lsKey) enqueuePersist('ls', lsKey, next);
         return next;
       };
 
       if (isSameActiveLang && isMountedRef.current) {
-        if ((isSameActiveMode || isReviewMode) && typeof setCards === 'function') {
+        if (
+          (isSameActiveMode || isReviewMode) &&
+          typeof setCards === 'function'
+        ) {
           setCards((/** @type {any[]} */ prev) =>
-            updateList(prev, null, canOverwriteMainCardsLs ? dataStorageKey : null)
+            updateList(
+              prev,
+              null,
+              canOverwriteMainCardsLs ? dataStorageKey : null
+            )
           );
         }
-        // [DIỆT S10] Sổ tay, Đã thuộc, Lỗi sai CHỈ lưu vào FcDB (IndexedDB), không rò rỉ ra localStorage
         if (typeof setNotebook === 'function') {
-          setNotebook((/** @type {any[]} */ prev) => updateList(prev, notebookDbKey, null));
+          setNotebook((/** @type {any[]} */ prev) =>
+            updateList(prev, notebookDbKey, null)
+          );
         }
         if (typeof setMastered === 'function') {
-          setMastered((/** @type {any[]} */ prev) => updateList(prev, masteredDbKey, null));
+          setMastered((/** @type {any[]} */ prev) =>
+            updateList(prev, masteredDbKey, null)
+          );
         }
         if (typeof setIncorrectList === 'function') {
-          setIncorrectList((/** @type {any[]} */ prev) => updateList(prev, incorrectDbKey, null));
+          setIncorrectList((/** @type {any[]} */ prev) =>
+            updateList(prev, incorrectDbKey, null)
+          );
         }
         setPersistSeq((n) => n + 1);
       } else {
@@ -668,25 +1104,34 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
               const idx = findCardIndex(stored, cardTerm);
               if (idx === -1) return;
               const next = [...stored];
-              next[idx] = { ...next[idx], ...patchData };
+              next[idx] = mergeCardFieldsSafely(next[idx], patchData);
               await FcDB.set(dbKey, next);
             } catch (err) {
-              console.warn(`[useAiLogic] Lỗi đồng bộ chéo ngôn ngữ (${dbKey}):`, err);
+              console.warn(
+                `[useAiLogic] Lỗi đồng bộ chéo ngôn ngữ (${dbKey}):`,
+                err
+              );
             }
           })
         ).catch(() => {});
       }
 
-      // [DIỆT BUG-6] Khi đang Shuffle, Review Mode hoặc chuyển tab: vá cục bộ đúng 1 thẻ trong fc_data_${resolvedLang}
-      // để giữ nguyên 100% thứ tự gốc khi tắt Shuffle và không mất dữ liệu vừa làm giàu khi thoát Review Mode
-      if (!canOverwriteMainCardsLs && Utils?.safeJsonParse && Utils?.safeLocalStorageSet) {
+      // Khi đang Shuffle, Review Mode hoặc chuyển tab: vá cục bộ đúng 1 thẻ trong fc_data_${resolvedLang}
+      if (
+        !canOverwriteMainCardsLs &&
+        Utils?.safeJsonParse &&
+        Utils?.safeLocalStorageSet
+      ) {
         try {
           const savedFlat = Utils.safeJsonParse(dataStorageKey, null);
           if (Array.isArray(savedFlat) && savedFlat.length > 0) {
             const flatIdx = findCardIndex(savedFlat, cardTerm);
             if (flatIdx !== -1) {
               const nextFlat = [...savedFlat];
-              nextFlat[flatIdx] = { ...nextFlat[flatIdx], ...patchData };
+              nextFlat[flatIdx] = mergeCardFieldsSafely(
+                nextFlat[flatIdx],
+                patchData
+              );
               Utils.safeLocalStorageSet(dataStorageKey, nextFlat);
             }
           }
@@ -695,21 +1140,29 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         }
       }
 
-      // [DIỆT BUG-1, BUG-6 & S9] Đồng bộ bất biến Kho Master Lai (RAM Mirror 0ms <-> IndexedDB)
-      // - Review Mode quét đủ 2 chế độ [resolvedMode, otherMode] đồng bộ 1:1 với useStudyProgress.js
-      // - TUYỆT ĐỐI KHÔNG gọi bumpMasterDataVersion() (tránh kích nổ Động cơ "Vòi Nước" đẩy về Thẻ 1!)
+      // Đồng bộ bất biến Kho Master Lai (RAM Mirror 0ms <-> IndexedDB) — KHÔNG gọi bumpMasterDataVersion()
       const otherMode = resolvedMode === 'sentence' ? 'vocab' : 'sentence';
-      const modesToSync = isReviewMode ? [resolvedMode, otherMode] : [resolvedMode];
+      const modesToSync = isReviewMode
+        ? [resolvedMode, otherMode]
+        : [resolvedMode];
 
       (async () => {
         for (const mode of modesToSync) {
           const masterDataKey = `fc_master_data_${resolvedLang}_${mode}`;
           try {
             let masterData = getMasterDataCache(masterDataKey);
-            if (!masterData || typeof masterData !== 'object' || Array.isArray(masterData)) {
+            if (
+              !masterData ||
+              typeof masterData !== 'object' ||
+              Array.isArray(masterData)
+            ) {
               masterData = await FcDB.get(masterDataKey);
             }
-            if (!masterData || typeof masterData !== 'object' || Array.isArray(masterData)) {
+            if (
+              !masterData ||
+              typeof masterData !== 'object' ||
+              Array.isArray(masterData)
+            ) {
               continue;
             }
 
@@ -723,7 +1176,10 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
               const mIdx = findCardIndex(levelArr, cardTerm);
               if (mIdx !== -1) {
                 const nextLevelArr = [...levelArr];
-                nextLevelArr[mIdx] = { ...nextLevelArr[mIdx], ...patchData };
+                nextLevelArr[mIdx] = mergeCardFieldsSafely(
+                  nextLevelArr[mIdx],
+                  patchData
+                );
                 nextMaster[levelKey] = nextLevelArr;
                 updatedMaster = true;
               }
@@ -734,7 +1190,10 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
               await FcDB.set(masterDataKey, nextMaster);
             }
           } catch (err) {
-            console.warn(`[useAiLogic] Lỗi đồng bộ Kho Master Lai (${masterDataKey}):`, err);
+            console.warn(
+              `[useAiLogic] Lỗi đồng bộ Kho Master Lai (${masterDataKey}):`,
+              err
+            );
           }
         }
       })();
@@ -751,7 +1210,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
   );
 
   // ==================================================================================
-  // 1. CÁC HÀM TRÌ HOÃN (DELAYS — CHỐNG RÒ RỈ PROMISE TREO & SẠCH 0 TS2810)
+  // 1. CÁC HÀM TRÌ HOÃN CHO AUTO-PLAY (CHỐNG RÒ RỈ PROMISE TREO & SẠCH 0 TS2810)
   // ==================================================================================
   const wait = useCallback(
     /**
@@ -816,7 +1275,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
       const live = latestStateRef.current;
       const idx = live.currentCardIndex;
       const settings = live.settings;
-      // [DIỆT S11] Ưu tiên state.cards[idx] (bảo toàn Shuffle), fallback getActiveCardsArray nếu rỗng
       const card = live.cards?.[idx] || getActiveCardsArray(live)?.[idx];
 
       if (!card) {
@@ -877,7 +1335,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
           }
         });
 
-        // Tính toán thời gian động dựa trên độ dài văn bản (150ms/ký tự, tối thiểu 10 giây)
         const dynamicTimeoutMs = Math.max(
           10000,
           (textToSpeak ? String(textToSpeak).length : 0) * 150
@@ -885,7 +1342,10 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         /** @type {ReturnType<typeof setTimeout> | null} */
         let speakTimeoutId = null;
         const timeoutPromise = new Promise((resolve) => {
-          speakTimeoutId = setTimeout(() => resolve('timeout'), dynamicTimeoutMs);
+          speakTimeoutId = setTimeout(
+            () => resolve('timeout'),
+            dynamicTimeoutMs
+          );
         });
 
         try {
@@ -953,7 +1413,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
   }, [latestStateRef, setIsFlipped, setIsContentHidden, wait]);
 
   // [EFFECT MASTER] - Khóa chặt dependency [isAutoPlaying, currentCardIndex] theo đúng Block 6.2 gốc
-  // Tuyệt đối không đưa runAutoPlay/callbacks vào dependency để tránh hủy timer khi lật thẻ (setIsFlipped)
   useEffect(() => {
     cancelPendingAutoPlayWait();
 
@@ -976,7 +1435,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
   }, [isAutoPlaying, currentCardIndex]);
 
   // ==================================================================================
-  // 3. CÁC LOGIC KHÁC (AI QUEUE CHO SỔ TAY)
+  // 3. HÀNG ĐỢI AI CHO SỔ TAY (PRIORITY: 'high')
   // ==================================================================================
   const processAiQueue = useCallback(async () => {
     if (!isAiQueueProcessing || !aiQueueRef) return;
@@ -987,15 +1446,19 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     let globalPauseRetries = 0;
     let abortRetries = 0;
 
-    // Bọc try...finally ngoài vòng while đảm bảo 0% nguy cơ deadlock khóa hàng đợi
+    beginInteractiveAi();
     try {
       while (isMountedRef.current && aiQueueRef.current.length > 0) {
         const term = aiQueueRef.current[0];
         const currentApiKey = resolveActiveApiKey(apiKey);
         const liveCore = coreRef.current || {};
         const liveState = latestStateRef?.current || {};
-        const reqLang = normalizeLearningLang(liveCore.lang ?? liveState.lang ?? coreLang);
-        const reqMode = normalizeDataMode(liveCore.dataMode ?? liveState.dataMode ?? coreDataMode);
+        const reqLang = normalizeLearningLang(
+          liveCore.lang ?? liveState.lang ?? coreLang
+        );
+        const reqMode = normalizeDataMode(
+          liveCore.dataMode ?? liveState.dataMode ?? coreDataMode
+        );
 
         let shouldDelay = false;
         let shouldRemove = true;
@@ -1013,31 +1476,17 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
           const noteIdx = findCardIndex(currentNotebook, term);
           const noteCard = noteIdx !== -1 ? currentNotebook[noteIdx] : null;
 
-          // Chỉ bắt buộc 'image' ở chế độ Từ vựng (!isSentence)
-          const requiredFields = buildRequiredFields(reqLang, reqMode);
-
-          const missingFields = noteCard
-            ? requiredFields.filter((field) => {
-                const val = noteCard[field];
-                if (field === 'grammar_type') {
-                  return (
-                    !val ||
-                    (Array.isArray(val) && val.length === 0) ||
-                    (typeof val === 'string' && val.trim() === '')
-                  );
-                }
-                if (field === 'image') return !checkIsValidImage(val);
-                const strVal = val ? String(val).trim() : '';
-                return strVal === '';
-              })
-            : requiredFields;
+          const missingFields = computeMissingFields(
+            noteCard,
+            reqLang,
+            reqMode
+          );
 
           if (missingFields.length === 0) {
             continue;
           }
 
           shouldDelay = true;
-
           const levelContext = getDirectLevelContext(reqLang);
 
           const res = await callFillCardWithAi(
@@ -1047,7 +1496,8 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
             missingFields,
             reqMode,
             levelContext,
-            noteCard || null
+            noteCard || null,
+            { priority: 'high' }
           );
 
           if (!isMountedRef.current) break;
@@ -1071,11 +1521,22 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
               }
             }
 
+            if (
+              reqMode === 'sentence' &&
+              !Array.isArray(cleanRes.grammar_type)
+            ) {
+              cleanRes.grammar_type = Array.isArray(noteCard?.grammar_type)
+                ? noteCard.grammar_type
+                : [];
+            }
+
             syncCardAcrossPools(
               term,
               {
                 ...cleanRes,
-                ai_explanation: cleanRes.example || noteCard?.example || 'Enriched'
+                ai_explanation:
+                  cleanRes.example || noteCard?.example || 'Enriched',
+                is_enriched: true
               },
               reqLang,
               reqMode
@@ -1088,7 +1549,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         } catch (e) {
           const errMsg = getErrorMessage(e);
           if (isAbortError(e)) {
-            // Request bị cắt do người dùng vừa tắt công tắc Học AI ở màn hình chính -> thử lại nhẹ tối đa 2 lần
             abortRetries++;
             if (abortRetries <= 2) {
               shouldRemove = false;
@@ -1109,10 +1569,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
               break;
             }
             shouldRemove = false;
-            customDelayMs = 15500;
-            console.warn(
-              `[AI Queue] Tạm nghỉ 15.5s để né 429 (lần ${globalPauseRetries}/${MAX_GLOBAL_PAUSE_RETRIES})... Giữ lại từ: ${term}`
-            );
+            customDelayMs = GLOBAL_PAUSE_WAIT_MS;
           } else {
             shouldDelay = true;
             console.warn(`Auto-fill skipped for ${term}:`, e);
@@ -1129,7 +1586,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
             }
           }
         } finally {
-          // [VER 1.4 - DIỆT BUG-4] Xóa chính xác theo định danh, không dùng shift() mù
           if (shouldRemove) {
             const idxInQueue = aiQueueRef.current.indexOf(term);
             if (idxInQueue !== -1) {
@@ -1147,13 +1603,16 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
       }
     } finally {
       isAiQueueProcessing.current = false;
+      endInteractiveAi();
     }
   }, [
     aiQueueRef,
     apiKey,
+    beginInteractiveAi,
     cancellableQueueDelay,
     coreDataMode,
     coreLang,
+    endInteractiveAi,
     isAiQueueProcessing,
     latestStateRef,
     setTotalTokens,
@@ -1161,15 +1620,17 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
   ]);
 
   // ==================================================================================
-  // 4. LOGIC ENRICH CARD (Làm giàu thẻ học hiện tại)
+  // 4. LOGIC LÀM GIÀU THẺ & GIẢI THÍCH NGỮ PHÁP (HỖ TRỢ PRIORITY, DEDUPE & DELTA)
   // ==================================================================================
   /**
+   * Làm giàu 1 thẻ đơn lẻ (dùng chung cho bấm thủ công `priority: 'high'` & Worker ngầm `priority: 'background'`)
    * @param {any} indexOrCardOrEvent
    * @param {boolean} [silent=false]
+   * @param {Record<string, any> | undefined} [workerOptions=undefined]
    * @returns {Promise<boolean>}
    */
   const handleAiEnrichCard = useCallback(
-    async (indexOrCardOrEvent, silent = false) => {
+    async (indexOrCardOrEvent, silent = false, workerOptions = undefined) => {
       const notify = callbacksRef.current?.showToast;
       const effectiveKey = resolveActiveApiKey(apiKey);
       if (!effectiveKey) {
@@ -1182,8 +1643,15 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
       const liveCore = coreRef.current || {};
       const liveState = latestStateRef?.current || {};
       const state = { ...liveCore, ...liveState };
-      const reqLang = normalizeLearningLang(liveCore.lang ?? liveState.lang ?? coreLang);
-      const reqMode = normalizeDataMode(liveCore.dataMode ?? liveState.dataMode ?? coreDataMode);
+      const reqLang = normalizeLearningLang(
+        workerOptions?.lang ?? liveCore.lang ?? liveState.lang ?? coreLang
+      );
+      const reqMode = normalizeDataMode(
+        workerOptions?.dataMode ??
+          liveCore.dataMode ??
+          liveState.dataMode ??
+          coreDataMode
+      );
       const activeArr = getActiveCardsArray(state);
 
       /** @type {string | null} */
@@ -1208,8 +1676,33 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         return false;
       }
 
-      // [VER 1.3 - DIỆT D20] Khóa chống chạy trùng theo ngôn ngữ + chế độ + Unicode NFC
-      const processingKey = `${reqLang}:${reqMode}:${normalizeTermKey(cardTerm) || cardTerm}`;
+      const processingKey = buildCardProcessingKey(reqLang, reqMode, cardTerm);
+
+      // [V6.0 DEDUPLICATE] Nếu bấm làm giàu thủ công ĐÚNG thẻ Worker ngầm đang bay -> gộp chờ, 0 tốn đúp Token!
+      if (
+        !silent &&
+        inFlightEnrichKeyRef.current === processingKey &&
+        inFlightEnrichPromiseRef.current
+      ) {
+        if (isMountedRef.current) setIsAiLoading(true);
+        try {
+          const hit = await inFlightEnrichPromiseRef.current;
+          if (typeof notify === 'function') {
+            notify(
+              hit ? 'Đã bổ sung thông tin cơ bản!' : 'Thẻ đã đầy đủ!',
+              'success'
+            );
+          }
+          return hit;
+        } catch (err) {
+          if (typeof notify === 'function') {
+            notify('Lỗi AI: ' + getErrorMessage(err), 'error');
+          }
+          return false;
+        } finally {
+          if (isMountedRef.current) setIsAiLoading(false);
+        }
+      }
 
       if (processingCardsRef?.current?.has(processingKey)) {
         if (!silent && typeof notify === 'function') {
@@ -1219,27 +1712,24 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
       }
 
       processingCardsRef?.current?.add(processingKey);
-      if (!silent && isMountedRef.current) setIsAiLoading(true);
+      if (!silent) {
+        beginInteractiveAi();
+        if (isMountedRef.current) setIsAiLoading(true);
+      }
 
-      try {
-        const matchIdx = findCardIndex(activeArr, cardTerm);
-        const currentCard = matchIdx !== -1 ? activeArr[matchIdx] : null;
-        const requiredFields = buildRequiredFields(reqLang, reqMode);
+      const executeTask = async () => {
+        const freshCore = coreRef.current || {};
+        const freshState = { ...freshCore, ...(latestStateRef?.current || {}) };
+        const freshArr = getActiveCardsArray(freshState);
+        const matchIdx = findCardIndex(freshArr, cardTerm);
+        const currentCard = matchIdx !== -1 ? freshArr[matchIdx] : null;
+        const missingFields = computeMissingFields(
+          currentCard,
+          reqLang,
+          reqMode
+        );
 
-        const missingFields = requiredFields.filter((f) => {
-          const val = currentCard?.[f];
-          if (f === 'grammar_type') {
-            return (
-              !val ||
-              (Array.isArray(val) && val.length === 0) ||
-              (typeof val === 'string' && val.trim() === '')
-            );
-          }
-          if (f === 'image') return !checkIsValidImage(val);
-          return !val || String(val).trim() === '';
-        });
-
-        // Trả về false nếu không gọi API, giúp quá trình chạy ngầm quét 0ms
+        // Trả về false nếu thẻ đã đầy đủ -> Worker ngầm lướt qua 0ms, 0 Token
         if (missingFields.length === 0) {
           if (!silent && typeof notify === 'function') {
             notify('Thẻ đã đầy đủ!', 'success');
@@ -1249,6 +1739,19 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
 
         const levelContext = getDirectLevelContext(reqLang);
 
+        const requestOptions = silent
+          ? {
+              priority: 'background',
+              signal: workerOptions?.signal,
+              timeoutMs: workerOptions?.timeoutMs ?? ENRICH_HARD_TIMEOUT_MS,
+              skipRetryOnTimeout: true,
+              skipPostDelay: true
+            }
+          : {
+              priority: 'high',
+              skipPostDelay: false
+            };
+
         const enriched = await callFillCardWithAi(
           cardTerm,
           reqLang,
@@ -1256,7 +1759,8 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
           missingFields,
           reqMode,
           levelContext,
-          currentCard || null
+          currentCard || null,
+          requestOptions
         );
 
         if (!enriched || typeof enriched !== 'object') {
@@ -1281,11 +1785,46 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
           }
         }
 
+        if (reqMode === 'sentence') {
+          if (!Array.isArray(cleanEnriched.grammar_type)) {
+            if (
+              typeof cleanEnriched.grammar_type === 'string' &&
+              cleanEnriched.grammar_type.trim() !== ''
+            ) {
+              cleanEnriched.grammar_type = [cleanEnriched.grammar_type.trim()];
+            } else {
+              cleanEnriched.grammar_type = Array.isArray(
+                currentCard?.grammar_type
+              )
+                ? currentCard.grammar_type
+                : [];
+            }
+          }
+        }
+
         const enrichedData = {
           ...cleanEnriched,
-          ai_explanation: cleanEnriched.example || currentCard?.example || 'Enriched',
+          ai_explanation:
+            cleanEnriched.example || currentCard?.example || 'Enriched',
           is_enriched: true
         };
+
+        // [F13] Đo tiến triển Delta sau khi hợp nhất để chống cháy Token trên trường không tồn tại
+        const simulatedMerged = mergeCardFieldsSafely(
+          currentCard || { term: cardTerm },
+          enrichedData
+        );
+        const remainingAfter = computeMissingFields(
+          simulatedMerged,
+          reqLang,
+          reqMode
+        );
+        if (typeof workerOptions?.onDeltaEvaluated === 'function') {
+          workerOptions.onDeltaEvaluated({
+            beforeMissing: missingFields,
+            afterMissing: remainingAfter
+          });
+        }
 
         syncCardAcrossPools(cardTerm, enrichedData, reqLang, reqMode);
 
@@ -1293,6 +1832,16 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
           notify('Đã bổ sung thông tin cơ bản!', 'success');
         }
         return true;
+      };
+
+      const taskPromise = executeTask();
+      if (silent) {
+        inFlightEnrichKeyRef.current = processingKey;
+        inFlightEnrichPromiseRef.current = taskPromise;
+      }
+
+      try {
+        return await taskPromise;
       } catch (e) {
         if (!silent && typeof notify === 'function') {
           notify('Lỗi AI: ' + getErrorMessage(e), 'error');
@@ -1303,13 +1852,22 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         return false;
       } finally {
         processingCardsRef?.current?.delete(processingKey);
-        if (!silent && isMountedRef.current) setIsAiLoading(false);
+        if (silent && inFlightEnrichKeyRef.current === processingKey) {
+          inFlightEnrichKeyRef.current = null;
+          inFlightEnrichPromiseRef.current = null;
+        }
+        if (!silent) {
+          if (isMountedRef.current) setIsAiLoading(false);
+          endInteractiveAi();
+        }
       }
     },
     [
       apiKey,
+      beginInteractiveAi,
       coreDataMode,
       coreLang,
+      endInteractiveAi,
       latestStateRef,
       processingCardsRef,
       setIsAiLoading,
@@ -1319,6 +1877,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
   );
 
   /**
+   * Giải thích ngữ pháp mặt sau thẻ (luôn mang priority: 'high' chen đầu hàng đợi & báo Soft-Pause)
    * @param {number} [index]
    */
   const handleExplainGrammar = useCallback(
@@ -1333,15 +1892,21 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
       const liveCore = coreRef.current || {};
       const liveState = latestStateRef?.current || {};
       const state = { ...liveCore, ...liveState };
-      const reqLang = normalizeLearningLang(liveCore.lang ?? liveState.lang ?? coreLang);
-      const reqMode = normalizeDataMode(liveCore.dataMode ?? liveState.dataMode ?? coreDataMode);
+      const reqLang = normalizeLearningLang(
+        liveCore.lang ?? liveState.lang ?? coreLang
+      );
+      const reqMode = normalizeDataMode(
+        liveCore.dataMode ?? liveState.dataMode ?? coreDataMode
+      );
       const activeArr = getActiveCardsArray(state);
-      const targetIdx = typeof index === 'number' ? index : state.currentCardIndex;
+      const targetIdx =
+        typeof index === 'number' ? index : state.currentCardIndex;
       const targetCard = activeArr[targetIdx];
       const cardTerm = targetCard?.term;
 
       if (!cardTerm) return;
 
+      beginInteractiveAi();
       if (isMountedRef.current) setIsAiLoading(true);
       try {
         const levelContext = getDirectLevelContext(reqLang);
@@ -1353,12 +1918,18 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
           ['analysis'],
           reqMode,
           levelContext,
-          targetCard || null
+          targetCard || null,
+          { priority: 'high' }
         );
 
         if (result?.analysis) {
           safeAddTotalTokens(result._tokenUsage, setTotalTokens);
-          syncCardAcrossPools(cardTerm, { analysis: result.analysis }, reqLang, reqMode);
+          syncCardAcrossPools(
+            cardTerm,
+            { analysis: result.analysis },
+            reqLang,
+            reqMode
+          );
           if (typeof notify === 'function') notify('Phân tích xong!', 'success');
         }
       } catch (e) {
@@ -1367,12 +1938,15 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         }
       } finally {
         if (isMountedRef.current) setIsAiLoading(false);
+        endInteractiveAi();
       }
     },
     [
       apiKey,
+      beginInteractiveAi,
       coreDataMode,
       coreLang,
+      endInteractiveAi,
       latestStateRef,
       setIsAiLoading,
       setTotalTokens,
@@ -1381,6 +1955,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
   );
 
   /**
+   * AI tự điền trong hộp thoại Nhập thủ công (priority: 'high')
    * @param {string} term
    * @param {Record<string, any> | null} [existingData=null]
    * @returns {Promise<Record<string, any> | null>}
@@ -1396,9 +1971,14 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
 
       const liveCore = coreRef.current || {};
       const liveState = latestStateRef?.current || {};
-      const reqLang = normalizeLearningLang(liveCore.lang ?? liveState.lang ?? coreLang);
-      const reqMode = normalizeDataMode(liveCore.dataMode ?? liveState.dataMode ?? coreDataMode);
+      const reqLang = normalizeLearningLang(
+        liveCore.lang ?? liveState.lang ?? coreLang
+      );
+      const reqMode = normalizeDataMode(
+        liveCore.dataMode ?? liveState.dataMode ?? coreDataMode
+      );
 
+      beginInteractiveAi();
       if (isMountedRef.current) setIsAiLoading(true);
       try {
         const levelContext = getDirectLevelContext(reqLang);
@@ -1410,7 +1990,8 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
           null,
           reqMode,
           levelContext,
-          existingData
+          existingData,
+          { priority: 'high' }
         );
 
         if (res && typeof res === 'object') {
@@ -1436,238 +2017,790 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         return null;
       } finally {
         if (isMountedRef.current) setIsAiLoading(false);
+        endInteractiveAi();
       }
     },
-    [apiKey, coreDataMode, coreLang, latestStateRef, setIsAiLoading, setTotalTokens]
+    [
+      apiKey,
+      beginInteractiveAi,
+      coreDataMode,
+      coreLang,
+      endInteractiveAi,
+      latestStateRef,
+      setIsAiLoading,
+      setTotalTokens
+    ]
   );
 
   // ==================================================================================
-  // 5. ĐỘNG CƠ HÀNG ĐỢI LÀM GIÀU THẺ (ENRICH QUEUE WORKER — DIỆT BUG-3, BUG-4, BUG-5)
+  // 5. ĐỘNG CƠ LÀM GIÀU ĐƠN LUỒNG 2 CÔNG TẮC (V6.0 CONTINUOUS PASS + PA 1 + SOFT-PAUSE)
   // ==================================================================================
-  const processEnrichQueue = useCallback(async () => {
-    if (isProcessingEnrichQueue.current) return;
-    isProcessingEnrichQueue.current = true;
 
-    let consecutiveFailures = 0;
-    let globalPauseRetries = 0;
+  // Helper thống kê nhanh tiến độ bộ thẻ hiện tại (O(N), < 0.5ms)
+  const inspectDeckProgress = useCallback(() => {
+    const liveCore = coreRef.current || {};
+    const liveState = { ...liveCore, ...(latestStateRef?.current || {}) };
+    const activeCards = getActiveCardsArray(liveState);
+    const reqLang = normalizeLearningLang(liveCore.lang ?? liveState.lang);
+    const reqMode = normalizeDataMode(liveCore.dataMode ?? liveState.dataMode);
 
-    try {
+    let missingCount = 0;
+    let enrichableCount = 0;
+    /** @type {any} */
+    let firstUnskippedMissingCard = null;
+
+    for (let i = 0; i < activeCards.length; i++) {
+      const card = activeCards[i];
+      if (!card?.term) continue;
+      const missing = computeMissingFields(card, reqLang, reqMode);
+      if (missing.length === 0) continue;
+
+      const cardKey = buildCardProcessingKey(reqLang, reqMode, card.term);
+      if (isCardUnfillableNow(cardKey, missing)) continue;
+
+      missingCount += 1;
+      enrichableCount += 1;
+      if (!firstUnskippedMissingCard && !passSkippedRef.current.has(cardKey)) {
+        firstUnskippedMissingCard = { card, cardKey, missing };
+      }
+    }
+
+    const totalCount = activeCards.length;
+    const completedCount = Math.max(0, totalCount - missingCount);
+
+    return {
+      activeCards,
+      reqLang,
+      reqMode,
+      totalCount,
+      completedCount,
+      missingCount,
+      enrichableCount,
+      firstUnskippedMissingCard
+    };
+  }, [isCardUnfillableNow, latestStateRef]);
+
+  // Chữ ký tổng hợp số thẻ & số trường thiếu để đánh thức Standby ngay khi thêm/sửa thẻ (F16)
+  const activeDeckList = getActiveCardsArray(core);
+  const deckMissingFingerprint = useMemo(() => {
+    const safeLang = normalizeLearningLang(coreLang);
+    const safeMode = normalizeDataMode(coreDataMode);
+    let missingCards = 0;
+    let totalMissingFields = 0;
+    let firstMissingTerm = '';
+
+    for (let i = 0; i < activeDeckList.length; i++) {
+      const card = activeDeckList[i];
+      if (!card?.term) continue;
+      const missing = computeMissingFields(card, safeLang, safeMode);
+      if (missing.length > 0) {
+        missingCards += 1;
+        totalMissingFields += missing.length;
+        if (!firstMissingTerm) firstMissingTerm = normalizeTermKey(card.term);
+      }
+    }
+
+    return `${activeDeckList.length}|${missingCards}|${totalMissingFields}|${firstMissingTerm}`;
+  }, [activeDeckList, coreDataMode, coreLang]);
+
+  // Helper đếm ngược từng giây cho pha Backoff (5s -> 15s -> 30s -> 60s), hủy tức thì 0ms
+  const waitWithCountdown = useCallback(
+    /**
+     * @param {number} totalMs
+     * @param {number} sessionId
+     * @param {'all' | 'smart'} mode
+     * @param {number} completedCount
+     * @param {number} totalCount
+     */
+    async (totalMs, sessionId, mode, completedCount, totalCount) => {
+      const deadline = Date.now() + totalMs;
       while (
         isMountedRef.current &&
-        coreRef.current?.isAiModeLearn &&
-        coreRef.current?.viewMode === 'learn' &&
-        enrichQueueRef.current.length > 0
+        workerSessionRef.current === sessionId &&
+        !isSoftPausedNow()
       ) {
-        const termToEnrich = enrichQueueRef.current[0];
-        let shouldDelay = false;
-        let shouldRemove = true;
-        let customDelayMs = 0;
-        let shouldAbortLoop = false;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        const sec = Math.max(1, Math.ceil(remaining / 1000));
+        updateWorkerStatus({
+          status: 'backoff',
+          mode,
+          passNumber: passNumberRef.current,
+          completedCount,
+          totalCount,
+          skippedInPassCount: passSkippedRef.current.size,
+          currentTerm: '',
+          waitSec: sec,
+          pauseReason: ''
+        });
+        const stepMs = Math.min(1000, remaining);
+        await cancellableQueueDelay(stepMs, 'enrich');
+      }
+    },
+    [cancellableQueueDelay, updateWorkerStatus]
+  );
 
-        inFlightEnrichTermRef.current = termToEnrich;
-        try {
-          const apiHit = await handleAiEnrichCard({ term: termToEnrich }, true);
-          shouldDelay = apiHit;
-          consecutiveFailures = 0;
-          globalPauseRetries = 0;
-        } catch (e) {
-          // [VER 1.4 - DIỆT BUG-5] Không ngủ 5s và không đếm lỗi khi người dùng chủ động tắt công tắc AI
-          if (
-            isAbortError(e) ||
-            !coreRef.current?.isAiModeLearn ||
-            coreRef.current?.viewMode !== 'learn'
-          ) {
-            shouldDelay = false;
-            customDelayMs = 0;
-            shouldAbortLoop = true;
-          } else {
-            const errMsg = getErrorMessage(e);
-            if (errMsg.includes('GLOBAL_PAUSE')) {
-              globalPauseRetries++;
-              if (globalPauseRetries >= MAX_GLOBAL_PAUSE_RETRIES) {
-                if (typeof callbacksRef.current?.showToast === 'function') {
-                  callbacksRef.current.showToast(
-                    'Máy chủ AI đang giới hạn tần suất (429) kéo dài. Tiến trình Làm giàu thẻ tự động đã tạm dừng!',
-                    'error'
+  // Vòng lặp Worker Đơn luồng Duy nhất (phục vụ cả Công tắc 2 `all` lẫn Công tắc 1 `smart`)
+  const runEnrichWorker = useCallback(async () => {
+    if (isWorkerRunningRef.current) return;
+    isWorkerRunningRef.current = true;
+    const sessionId = ++workerSessionRef.current;
+
+    const getActiveWorkerMode = () => {
+      const liveCore = coreRef.current || {};
+      if (liveCore.viewMode !== 'learn') return 'none';
+      if (!resolveActiveApiKey(liveCore.apiKey ?? apiKey)) return 'none';
+      if (liveCore.isAiEnrichAll) return 'all';
+      if (liveCore.isAiModeLearn) return 'smart';
+      return 'none';
+    };
+
+    try {
+      while (isMountedRef.current && workerSessionRef.current === sessionId) {
+        const mode = getActiveWorkerMode();
+        if (mode === 'none') {
+          updateWorkerStatus(IDLE_WORKER_STATUS);
+          break;
+        }
+
+        // BƯỚC 0: KIỂM TRA CỔNG SOFT-PAUSE (Modal chắn mở hoặc đang có AI bấm tay)
+        if (isSoftPausedNow()) {
+          const snap = inspectDeckProgress();
+          updateWorkerStatus({
+            status: 'paused',
+            mode,
+            passNumber: passNumberRef.current,
+            completedCount: snap.completedCount,
+            totalCount: snap.totalCount,
+            skippedInPassCount: passSkippedRef.current.size,
+            currentTerm: '',
+            waitSec: 0,
+            pauseReason: getPauseReasonNow()
+          });
+          // Thoát vòng lặp gọn gàng (0% CPU) — useEffect sẽ gọi Auto-Resume khi cổng mở lại
+          break;
+        }
+
+        // Nếu vừa kết thúc tác vụ tương tác / đóng Modal chắn -> nghỉ 1.5s làm nguội trước khi chạy tiếp
+        if (needsResumeCooldownRef.current) {
+          needsResumeCooldownRef.current = false;
+          const snap = inspectDeckProgress();
+          updateWorkerStatus({
+            status: 'cooldown',
+            mode,
+            passNumber: passNumberRef.current,
+            completedCount: snap.completedCount,
+            totalCount: snap.totalCount,
+            skippedInPassCount: passSkippedRef.current.size,
+            currentTerm: '',
+            waitSec: ENRICH_COOLDOWN_MS / 1000,
+            pauseReason: ''
+          });
+          await cancellableQueueDelay(ENRICH_COOLDOWN_MS, 'enrich');
+          continue;
+        }
+
+        // ====================================================================
+        // NHÁNH A: CÔNG TẮC 2 (`all`) — LÀM GIÀU NGẦM VÒNG LẶP VÔ HẠN (V6.0)
+        // ====================================================================
+        if (mode === 'all') {
+          const snap = inspectDeckProgress();
+          if (snap.totalCount === 0) {
+            updateWorkerStatus({
+              status: 'standby',
+              mode: 'all',
+              passNumber: passNumberRef.current,
+              completedCount: 0,
+              totalCount: 0,
+              skippedInPassCount: 0,
+              currentTerm: '',
+              waitSec: 0,
+              pauseReason: ''
+            });
+            break;
+          }
+
+          const target = snap.firstUnskippedMissingCard;
+
+          // Hết thẻ chưa bỏ qua trong Vòng N -> đánh giá Standby vs Vòng N+1
+          if (!target) {
+            if (snap.enrichableCount === 0) {
+              // Đủ 100% bộ thẻ -> GIỮ CÔNG TẮC 2 BẬT & vào Standby 0% CPU
+              passSkippedRef.current.clear();
+              stagnantPassCountRef.current = 0;
+              passSuccessCountRef.current = 0;
+              updateWorkerStatus({
+                status: 'standby',
+                mode: 'all',
+                passNumber: passNumberRef.current,
+                completedCount: snap.totalCount,
+                totalCount: snap.totalCount,
+                skippedInPassCount: 0,
+                currentTerm: '',
+                waitSec: 0,
+                pauseReason: ''
+              });
+              break;
+            }
+
+            // Vẫn còn thẻ bị nghẽn/lỗi từ Vòng N -> mở khóa sang Vòng N+1!
+            const hadProgressInPass = passSuccessCountRef.current > 0;
+            passSkippedRef.current.clear();
+            passNumberRef.current += 1;
+            passSuccessCountRef.current = 0;
+
+            if (hadProgressInPass) {
+              stagnantPassCountRef.current = 0;
+              updateWorkerStatus({
+                status: 'cooldown',
+                mode: 'all',
+                passNumber: passNumberRef.current,
+                completedCount: snap.completedCount,
+                totalCount: snap.totalCount,
+                skippedInPassCount: 0,
+                currentTerm: '',
+                waitSec: ENRICH_COOLDOWN_MS / 1000,
+                pauseReason: ''
+              });
+              await cancellableQueueDelay(ENRICH_COOLDOWN_MS, 'enrich');
+            } else {
+              // Vòng trắng tay (0 thẻ thành công) -> giãn nhịp 5s -> 15s -> 30s -> 60s chống đốt RPD
+              const backoffIdx = Math.min(
+                stagnantPassCountRef.current,
+                STAGNANT_BACKOFF_SCHEDULE_MS.length - 1
+              );
+              const backoffMs = STAGNANT_BACKOFF_SCHEDULE_MS[backoffIdx];
+              stagnantPassCountRef.current += 1;
+              await waitWithCountdown(
+                backoffMs,
+                sessionId,
+                'all',
+                snap.completedCount,
+                snap.totalCount
+              );
+            }
+            continue;
+          }
+
+          // Thực thi đúng 1 thẻ duy nhất (trần 20s, priority: 'background', skipPostDelay: true)
+          updateWorkerStatus({
+            status: 'enriching',
+            mode: 'all',
+            passNumber: passNumberRef.current,
+            completedCount: snap.completedCount,
+            totalCount: snap.totalCount,
+            skippedInPassCount: passSkippedRef.current.size,
+            currentTerm: target.card.term,
+            waitSec: 0,
+            pauseReason: ''
+          });
+
+          const controller = new AbortController();
+          bgAbortControllerRef.current = controller;
+          let deltaImproved = false;
+          let remainingAfterCount = target.missing.length;
+          let shouldCooldownAfter = false;
+          let hitGlobalPause = false;
+
+          try {
+            const apiHit = await handleAiEnrichCard(
+              { term: target.card.term },
+              true,
+              {
+                lang: snap.reqLang,
+                dataMode: snap.reqMode,
+                signal: controller.signal,
+                timeoutMs: ENRICH_HARD_TIMEOUT_MS,
+                onDeltaEvaluated: ({ beforeMissing, afterMissing }) => {
+                  remainingAfterCount = Array.isArray(afterMissing)
+                    ? afterMissing.length
+                    : 0;
+                  deltaImproved =
+                    remainingAfterCount <
+                    (Array.isArray(beforeMissing) ? beforeMissing.length : 0);
+                }
+              }
+            );
+
+            if (apiHit) {
+              shouldCooldownAfter = true;
+              if (remainingAfterCount === 0 || deltaImproved) {
+                passSuccessCountRef.current += 1;
+                stagnantPassCountRef.current = 0;
+                zeroDeltaAttemptsRef.current.delete(target.cardKey);
+              } else {
+                // [F13] AI trả về 200 OK nhưng không cải thiện được thêm trường nào
+                const attempts =
+                  (zeroDeltaAttemptsRef.current.get(target.cardKey) || 0) + 1;
+                zeroDeltaAttemptsRef.current.set(target.cardKey, attempts);
+                passSkippedRef.current.add(target.cardKey);
+                if (attempts >= MAX_ZERO_DELTA_ATTEMPTS) {
+                  unfillableSignatureRef.current.set(
+                    target.cardKey,
+                    target.missing.join(',')
                   );
                 }
-                enrichQueueRef.current = [];
-                shouldAbortLoop = true;
-              } else {
-                shouldRemove = false;
-                customDelayMs = 15500;
-                console.warn(
-                  `[Enrich Queue] Tạm nghỉ 15.5s để né 429 (lần ${globalPauseRetries}/${MAX_GLOBAL_PAUSE_RETRIES})... Giữ lại từ: ${termToEnrich}`
+              }
+            }
+          } catch (err) {
+            // Hủy chủ động (tắt công tắc / đổi ngữ cảnh / unmount) -> thoát ngay 0ms
+            if (
+              isAbortError(err) ||
+              workerSessionRef.current !== sessionId ||
+              getActiveWorkerMode() !== 'all'
+            ) {
+              break;
+            }
+
+            const errMsg = getErrorMessage(err);
+            if (errMsg.includes('GLOBAL_PAUSE')) {
+              hitGlobalPause = true;
+            } else {
+              // Quá hạn 20s (REQUEST_TIMEOUT) hoặc lỗi mạng/429/503 -> bỏ qua trong vòng N, tự thử lại vòng N+1!
+              passSkippedRef.current.add(target.cardKey);
+              shouldCooldownAfter = true;
+              console.warn(
+                `[Enrich All V${passNumberRef.current}] Bỏ qua tạm thẻ "${target.card.term}" (${
+                  isRequestTimeoutError(err) ? 'Timeout > 20s' : errMsg
+                }) — sẽ thử lại ở vòng sau.`
+              );
+            }
+          } finally {
+            if (bgAbortControllerRef.current === controller) {
+              bgAbortControllerRef.current = null;
+            }
+          }
+
+          if (
+            !isMountedRef.current ||
+            workerSessionRef.current !== sessionId ||
+            getActiveWorkerMode() !== 'all'
+          ) {
+            break;
+          }
+
+          if (isSoftPausedNow()) {
+            // Cổng Soft-Pause vừa đóng trong lúc thẻ đang bay -> vòng lặp kế tiếp tự chuyển sang 'paused'
+            continue;
+          }
+
+          if (hitGlobalPause) {
+            const afterSnap = inspectDeckProgress();
+            await waitWithCountdown(
+              GLOBAL_PAUSE_WAIT_MS,
+              sessionId,
+              'all',
+              afterSnap.completedCount,
+              afterSnap.totalCount
+            );
+            continue;
+          }
+
+          if (shouldCooldownAfter) {
+            const afterSnap = inspectDeckProgress();
+            updateWorkerStatus({
+              status: 'cooldown',
+              mode: 'all',
+              passNumber: passNumberRef.current,
+              completedCount: afterSnap.completedCount,
+              totalCount: afterSnap.totalCount,
+              skippedInPassCount: passSkippedRef.current.size,
+              currentTerm: '',
+              waitSec: ENRICH_COOLDOWN_MS / 1000,
+              pauseReason: ''
+            });
+            await cancellableQueueDelay(ENRICH_COOLDOWN_MS, 'enrich');
+          }
+          continue;
+        }
+
+        // ====================================================================
+        // NHÁNH B: CHỈ CÔNG TẮC 1 (`smart`) — PA 1 (DWELL 900ms + FINISH-IN-FLIGHT)
+        // ====================================================================
+        const liveCore = coreRef.current || {};
+        const liveState = { ...liveCore, ...(latestStateRef?.current || {}) };
+        const activeCards = getActiveCardsArray(liveState);
+        if (activeCards.length === 0) {
+          updateWorkerStatus({
+            ...IDLE_WORKER_STATUS,
+            mode: 'smart',
+            status: 'idle'
+          });
+          break;
+        }
+
+        // Chờ đủ thời gian Dwell 900ms nếu người dùng vừa chuyển thẻ (0ms nếu vừa bật Công tắc 1)
+        const remainingDwellMs = smartDwellUntilRef.current - Date.now();
+        if (remainingDwellMs > 0) {
+          updateWorkerStatus({
+            status: 'dwell',
+            mode: 'smart',
+            passNumber: 1,
+            completedCount: 0,
+            totalCount: activeCards.length,
+            skippedInPassCount: 0,
+            currentTerm: '',
+            waitSec: 0,
+            pauseReason: ''
+          });
+          await cancellableQueueDelay(remainingDwellMs, 'dwell');
+          continue;
+        }
+
+        const reqLang = normalizeLearningLang(liveCore.lang ?? liveState.lang);
+        const reqMode = normalizeDataMode(
+          liveCore.dataMode ?? liveState.dataMode
+        );
+        const liveIndex =
+          typeof liveState.currentCardIndex === 'number' &&
+          liveState.currentCardIndex >= 0 &&
+          liveState.currentCardIndex < activeCards.length
+            ? liveState.currentCardIndex
+            : 0;
+
+        // Cửa sổ động [hiện tại, +1, +2]
+        /** @type {{ card: any, cardKey: string, missing: string[] } | null} */
+        let smartTarget = null;
+        const lookahead = Math.min(2, activeCards.length - 1);
+        for (let offset = 0; offset <= lookahead; offset++) {
+          const candidateIdx = (liveIndex + offset) % activeCards.length;
+          const candidateCard = activeCards[candidateIdx];
+          if (!candidateCard?.term) continue;
+
+          const missing = computeMissingFields(candidateCard, reqLang, reqMode);
+          if (missing.length === 0) continue;
+
+          const cardKey = buildCardProcessingKey(
+            reqLang,
+            reqMode,
+            candidateCard.term
+          );
+          if (smartSkippedRef.current.has(cardKey)) continue;
+          if (isCardUnfillableNow(cardKey, missing)) continue;
+
+          smartTarget = { card: candidateCard, cardKey, missing };
+          break;
+        }
+
+        if (!smartTarget) {
+          updateWorkerStatus({
+            status: 'idle',
+            mode: 'smart',
+            passNumber: 1,
+            completedCount: activeCards.length,
+            totalCount: activeCards.length,
+            skippedInPassCount: 0,
+            currentTerm: '',
+            waitSec: 0,
+            pauseReason: ''
+          });
+          break;
+        }
+
+        updateWorkerStatus({
+          status: 'enriching',
+          mode: 'smart',
+          passNumber: 1,
+          completedCount: 0,
+          totalCount: activeCards.length,
+          skippedInPassCount: 0,
+          currentTerm: smartTarget.card.term,
+          waitSec: 0,
+          pauseReason: ''
+        });
+
+        const smartController = new AbortController();
+        bgAbortControllerRef.current = smartController;
+        let smartShouldCooldown = false;
+        let smartHitGlobalPause = false;
+        let smartDeltaImproved = false;
+        let smartRemainingAfter = smartTarget.missing.length;
+
+        try {
+          const apiHit = await handleAiEnrichCard(
+            { term: smartTarget.card.term },
+            true,
+            {
+              lang: reqLang,
+              dataMode: reqMode,
+              signal: smartController.signal,
+              timeoutMs: ENRICH_HARD_TIMEOUT_MS,
+              onDeltaEvaluated: ({ beforeMissing, afterMissing }) => {
+                smartRemainingAfter = Array.isArray(afterMissing)
+                  ? afterMissing.length
+                  : 0;
+                smartDeltaImproved =
+                  smartRemainingAfter <
+                  (Array.isArray(beforeMissing) ? beforeMissing.length : 0);
+              }
+            }
+          );
+
+          if (apiHit) {
+            smartShouldCooldown = true;
+            if (smartRemainingAfter === 0 || smartDeltaImproved) {
+              zeroDeltaAttemptsRef.current.delete(smartTarget.cardKey);
+            } else {
+              const attempts =
+                (zeroDeltaAttemptsRef.current.get(smartTarget.cardKey) || 0) +
+                1;
+              zeroDeltaAttemptsRef.current.set(smartTarget.cardKey, attempts);
+              smartSkippedRef.current.add(smartTarget.cardKey);
+              if (attempts >= MAX_ZERO_DELTA_ATTEMPTS) {
+                unfillableSignatureRef.current.set(
+                  smartTarget.cardKey,
+                  smartTarget.missing.join(',')
                 );
               }
-            } else {
-              shouldDelay = true;
-              console.warn(`Background enrich error for ${termToEnrich}:`, e);
-              consecutiveFailures++;
-              if (consecutiveFailures >= 3) {
-                if (typeof callbacksRef.current?.showToast === 'function') {
-                  callbacksRef.current.showToast(
-                    'Máy chủ AI quá tải. Tiến trình Làm giàu thẻ tự động đã bị dừng!',
-                    'error'
-                  );
-                }
-                enrichQueueRef.current = [];
-                shouldAbortLoop = true;
-              }
             }
+          }
+        } catch (err) {
+          if (
+            isAbortError(err) ||
+            workerSessionRef.current !== sessionId ||
+            getActiveWorkerMode() !== 'smart'
+          ) {
+            break;
+          }
+
+          const errMsg = getErrorMessage(err);
+          if (errMsg.includes('GLOBAL_PAUSE')) {
+            smartHitGlobalPause = true;
+          } else {
+            smartSkippedRef.current.add(smartTarget.cardKey);
+            smartShouldCooldown = true;
+            console.warn(
+              `[Enrich Smart] Bỏ qua thẻ "${smartTarget.card.term}" (${
+                isRequestTimeoutError(err) ? 'Timeout > 20s' : errMsg
+              }).`
+            );
           }
         } finally {
-          if (inFlightEnrichTermRef.current === termToEnrich) {
-            inFlightEnrichTermRef.current = null;
-          }
-          // [VER 1.4 - DIỆT BUG-4] Xóa chính xác theo định danh chống xóa oan thẻ ưu tiên mới
-          if (shouldRemove) {
-            const idxInQueue = enrichQueueRef.current.indexOf(termToEnrich);
-            if (idxInQueue !== -1) {
-              enrichQueueRef.current.splice(idxInQueue, 1);
-            }
+          if (bgAbortControllerRef.current === smartController) {
+            bgAbortControllerRef.current = null;
           }
         }
 
         if (
-          shouldAbortLoop ||
           !isMountedRef.current ||
-          !coreRef.current?.isAiModeLearn ||
-          coreRef.current?.viewMode !== 'learn'
+          workerSessionRef.current !== sessionId ||
+          getActiveWorkerMode() !== 'smart'
         ) {
           break;
         }
 
-        // Chỉ ngủ đông giữa 2 thẻ khi thực sự vẫn còn thẻ kế tiếp cần làm giàu (tránh khóa 5s vô ích)
-        if (enrichQueueRef.current.length > 0) {
-          if (customDelayMs > 0) {
-            await cancellableQueueDelay(customDelayMs, 'enrich');
-          } else if (shouldDelay) {
-            await cancellableQueueDelay(getDynamicQueueDelayMs(5000), 'enrich');
-          }
+        if (isSoftPausedNow()) continue;
+
+        if (smartHitGlobalPause) {
+          await waitWithCountdown(
+            GLOBAL_PAUSE_WAIT_MS,
+            sessionId,
+            'smart',
+            0,
+            activeCards.length
+          );
+          continue;
+        }
+
+        if (smartShouldCooldown) {
+          updateWorkerStatus({
+            status: 'cooldown',
+            mode: 'smart',
+            passNumber: 1,
+            completedCount: 0,
+            totalCount: activeCards.length,
+            skippedInPassCount: 0,
+            currentTerm: '',
+            waitSec: ENRICH_COOLDOWN_MS / 1000,
+            pauseReason: ''
+          });
+          await cancellableQueueDelay(ENRICH_COOLDOWN_MS, 'enrich');
         }
       }
     } finally {
-      inFlightEnrichTermRef.current = null;
-      isProcessingEnrichQueue.current = false;
+      isWorkerRunningRef.current = false;
     }
-  }, [cancellableQueueDelay, handleAiEnrichCard]);
-
-  // Tự động làm sạch hàng đợi nền & đánh thức timer ngủ đông khi đổi ngôn ngữ, chế độ hoặc nguồn học
-  useEffect(() => {
-    enrichQueueRef.current = [];
-    cancelSleepTimersByChannel('enrich');
   }, [
-    coreLang,
-    coreDataMode,
-    coreIsStudyingNotebook,
-    coreStudySourceName,
-    cancelSleepTimersByChannel
+    apiKey,
+    cancellableQueueDelay,
+    handleAiEnrichCard,
+    inspectDeckProgress,
+    isCardUnfillableNow,
+    latestStateRef,
+    updateWorkerStatus,
+    waitWithCountdown
   ]);
 
-  // Tính số lượng thẻ hiện có của nguồn học đang active để làm dependency ổn định cho Effect
-  const activeCardsCount = getActiveCardsArray(core).length;
+  // Helper dừng sạch Worker ngầm & xóa bộ đếm vòng (khi tắt công tắc hoặc đổi ngữ cảnh)
+  const stopEnrichWorkerNow = useCallback(
+    /** @param {string} reason */
+    (reason) => {
+      workerSessionRef.current += 1;
+      if (bgAbortControllerRef.current) {
+        try {
+          bgAbortControllerRef.current.abort(reason);
+        } catch {
+          // Bỏ qua lỗi abort an toàn
+        }
+        bgAbortControllerRef.current = null;
+      }
+      cancelSleepTimersByChannel('dwell');
+      cancelSleepTimersByChannel('enrich');
+      passNumberRef.current = 1;
+      passSuccessCountRef.current = 0;
+      stagnantPassCountRef.current = 0;
+      passSkippedRef.current.clear();
+      smartSkippedRef.current.clear();
+      needsResumeCooldownRef.current = false;
+      updateWorkerStatus(IDLE_WORKER_STATUS);
+    },
+    [cancelSleepTimersByChannel, updateWorkerStatus]
+  );
 
-  // Effect: Batch Enrich (Cửa sổ trượt ưu tiên — Diệt BUG-3, BUG-5 & StrictMode S13)
+  // [V6.0 AUTO-STOP] Tự động tắt Công tắc 2 & làm sạch bộ nhớ vòng khi đổi ngữ cảnh / rời tab Learn / hết Key
+  const hasEffectiveApiKey = Boolean(resolveActiveApiKey(apiKey));
   useEffect(() => {
-    const combinedState = { ...(coreRef.current || {}), ...(latestStateRef?.current || {}) };
-    const activeCards = getActiveCardsArray(combinedState);
-    const hasEffectiveApiKey = Boolean(resolveActiveApiKey(apiKey));
-    const isLearnAiActive = Boolean(
+    const contextChanged = prevDeckContextKeyRef.current !== deckContextKey;
+    prevDeckContextKeyRef.current = deckContextKey;
+
+    if (contextChanged) {
+      zeroDeltaAttemptsRef.current.clear();
+      unfillableSignatureRef.current.clear();
+      stopEnrichWorkerNow('Deck context changed');
+      if (
+        coreRef.current?.isAiEnrichAll &&
+        typeof coreRef.current?.setIsAiEnrichAll === 'function'
+      ) {
+        coreRef.current.setIsAiEnrichAll(false);
+      }
+      return;
+    }
+
+    if (
+      coreIsAiEnrichAll &&
+      (coreViewMode !== 'learn' || !hasEffectiveApiKey)
+    ) {
+      stopEnrichWorkerNow('Left learn view or missing API key');
+      if (typeof coreRef.current?.setIsAiEnrichAll === 'function') {
+        coreRef.current.setIsAiEnrichAll(false);
+      }
+    }
+  }, [
+    coreIsAiEnrichAll,
+    coreViewMode,
+    deckContextKey,
+    hasEffectiveApiKey,
+    stopEnrichWorkerNow
+  ]);
+
+  // [V6.0 SOFT-PAUSE GATE] Theo dõi đóng/mở Modal chắn (Notebook, Manual, ApiKey, SaveLoad, LinkManager)
+  useEffect(() => {
+    const wasPaused = prevSoftPausedRef.current;
+    const nowPaused = isModalBlockingWorker || interactiveAiCountRef.current > 0;
+    prevSoftPausedRef.current = nowPaused;
+
+    if (nowPaused && !wasPaused) {
+      // Hủy ngay các timer chờ của Worker ngầm để nhường băng thông 0ms
+      cancelSleepTimersByChannel('dwell');
+      cancelSleepTimersByChannel('enrich');
+      const liveCore = coreRef.current || {};
+      const activeMode = liveCore.isAiEnrichAll
+        ? 'all'
+        : liveCore.isAiModeLearn
+        ? 'smart'
+        : 'none';
+      if (activeMode !== 'none' && !inFlightEnrichKeyRef.current) {
+        const snap = inspectDeckProgress();
+        updateWorkerStatus({
+          status: 'paused',
+          mode: activeMode,
+          passNumber: passNumberRef.current,
+          completedCount: snap.completedCount,
+          totalCount: snap.totalCount,
+          skippedInPassCount: passSkippedRef.current.size,
+          currentTerm: '',
+          waitSec: 0,
+          pauseReason: getPauseReasonNow()
+        });
+      }
+    } else if (!nowPaused && wasPaused) {
+      // Vừa đóng Modal chắn hoặc xong tác vụ tương tác -> áp dụng nghỉ 1.5s trước khi Auto-Resume
+      needsResumeCooldownRef.current = true;
+    }
+  }, [
+    cancelSleepTimersByChannel,
+    inspectDeckProgress,
+    interactiveBusySeq,
+    isModalBlockingWorker,
+    updateWorkerStatus
+  ]);
+
+  // [V6.0 EFFECT ĐIỀU PHỐI TRUNG TÂM] Khởi động / Đánh thức / Dừng Worker Đơn luồng
+  useEffect(() => {
+    const isAllActive = Boolean(
+      coreViewMode === 'learn' && coreIsAiEnrichAll && hasEffectiveApiKey
+    );
+    const isSmartActive = Boolean(
       coreViewMode === 'learn' &&
+        !isAllActive &&
         coreIsAiModeLearn &&
-        activeCards.length > 0 &&
         hasEffectiveApiKey
     );
 
-    if (isLearnAiActive) {
-      wasLearnAiActiveRef.current = true;
-
-      if (
-        typeof window !== 'undefined' &&
-        (!window.__currentGameAbortController ||
-          window.__currentGameAbortController.signal.aborted)
-      ) {
-        window.__currentGameAbortController = new AbortController();
-      }
-
-      const currentTerm = activeCards[currentCardIndex]?.term;
-      if (!currentTerm) return undefined;
-
-      // Trì hoãn 80ms để React 18 StrictMode không kích hoạt 2 luồng Gemini song song lúc mount
-      const bootTimer = setTimeout(() => {
-        if (!isMountedRef.current || !coreRef.current?.isAiModeLearn) return;
-        const freshState = { ...(coreRef.current || {}), ...(latestStateRef?.current || {}) };
-        const latestCards = getActiveCardsArray(freshState);
-        if (latestCards.length === 0) return;
-
-        const liveIndex =
-          typeof freshState.currentCardIndex === 'number' &&
-          freshState.currentCardIndex >= 0 &&
-          freshState.currentCardIndex < latestCards.length
-            ? freshState.currentCardIndex
-            : currentCardIndex;
-
-        // [VER 1.4 - DIỆT BUG-3] Tái cấu trúc hàng đợi theo cửa sổ trượt [inFlight, Thẻ hiện tại, +1, +2]
-        /** @type {string[]} */
-        const windowTerms = [];
-        const liveTerm = latestCards[liveIndex]?.term;
-        if (liveTerm) windowTerms.push(liveTerm);
-
-        const lookahead = Math.min(2, latestCards.length - 1);
-        for (let i = 1; i <= lookahead; i++) {
-          const nextIdx = (liveIndex + i) % latestCards.length;
-          const nextTerm = latestCards[nextIdx]?.term;
-          if (nextTerm && !windowTerms.includes(nextTerm)) {
-            windowTerms.push(nextTerm);
-          }
-        }
-
-        /** @type {string[]} */
-        const rebuiltQueue = [];
-        const activeInFlight = inFlightEnrichTermRef.current;
-        if (activeInFlight) {
-          rebuiltQueue.push(activeInFlight);
-        }
-        windowTerms.forEach((term) => {
-          if (!rebuiltQueue.includes(term)) {
-            rebuiltQueue.push(term);
-          }
-        });
-
-        enrichQueueRef.current = rebuiltQueue;
-        processEnrichQueue();
-      }, 80);
-
-      return () => clearTimeout(bootTimer);
+    // 1. Cả 2 công tắc đều TẮT (hoặc thoát Learn / mất Key) -> Dừng ngay 0ms
+    if (!isAllActive && !isSmartActive) {
+      prevSmartModeRef.current = false;
+      prevSmartIndexRef.current = currentCardIndex;
+      stopEnrichWorkerNow('User toggled off AI enrich');
+      return undefined;
     }
 
-    // Dọn dẹp hàng đợi & hủy ngay giấc ngủ Enrich nếu tắt tính năng hoặc thoát màn hình Learn
-    enrichQueueRef.current = [];
-    cancelSleepTimersByChannel('enrich');
+    // 2. Xử lý Dwell 900ms vs 0ms cho Công tắc 1 (PA 1)
+    if (isSmartActive) {
+      const justTurnedOnSmart = !prevSmartModeRef.current;
+      const indexChanged = prevSmartIndexRef.current !== currentCardIndex;
 
-    // CHỈ kích hoạt Kill Switch khi chế độ Học AI thực sự chuyển từ Bật -> Tắt
-    if (wasLearnAiActiveRef.current) {
-      wasLearnAiActiveRef.current = false;
-      if (typeof window !== 'undefined' && window.__currentGameAbortController) {
-        window.__currentGameAbortController.abort('User toggled off AI');
-        window.__currentGameAbortController = new AbortController();
+      if (justTurnedOnSmart) {
+        smartDwellUntilRef.current = 0; // Tinh chỉnh 1: vừa bấm bật -> chạy ngay 0ms!
+        smartSkippedRef.current.clear();
+      } else if (indexChanged) {
+        smartDwellUntilRef.current = Date.now() + SMART_DWELL_MS; // Đổi thẻ -> đợi dừng chân 900ms!
+        cancelSleepTimersByChannel('dwell');
       }
+      prevSmartModeRef.current = true;
+      prevSmartIndexRef.current = currentCardIndex;
+    } else {
+      // Công tắc 2 đang BẬT: Độc lập hoàn toàn với currentCardIndex & Shuffle!
+      prevSmartModeRef.current = false;
+      prevSmartIndexRef.current = currentCardIndex;
     }
-    return undefined;
+
+    // 3. Nếu đang bị Soft-Pause -> không đánh thức cho đến khi cổng mở lại
+    if (isModalBlockingWorker || interactiveAiCountRef.current > 0) {
+      return undefined;
+    }
+
+    // 4. Trì hoãn 0ms (1 macrotask) để tương thích tuyệt đối React 18 StrictMode double-mount
+    //    mà vẫn đảm bảo chạy tức thì (0ms) ngay khi người dùng bấm công tắc!
+    const bootTimer = setTimeout(() => {
+      if (!isMountedRef.current) return;
+      if (isSoftPausedNow()) return;
+      runEnrichWorker();
+    }, 0);
+
+    return () => clearTimeout(bootTimer);
   }, [
-    currentCardIndex,
+    cancelSleepTimersByChannel,
+    coreIsAiEnrichAll,
     coreIsAiModeLearn,
     coreViewMode,
-    coreIsStudyingNotebook,
-    coreStudySourceName,
-    coreLang,
-    coreDataMode,
-    activeCardsCount,
-    apiKey,
-    latestStateRef,
-    processEnrichQueue,
-    cancelSleepTimersByChannel
+    currentCardIndex,
+    deckMissingFingerprint,
+    hasEffectiveApiKey,
+    interactiveBusySeq,
+    isModalBlockingWorker,
+    runEnrichWorker,
+    stopEnrichWorkerNow
   ]);
 
   return {
@@ -1675,7 +2808,8 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     processAiQueue,
     handleAiEnrichCard,
     handleExplainGrammar,
-    handleManualAiFill
+    handleManualAiFill,
+    enrichWorkerStatus
   };
 };
 

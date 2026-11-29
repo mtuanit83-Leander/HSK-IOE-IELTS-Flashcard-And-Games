@@ -1,31 +1,31 @@
 // ============================================================================
 // FILE 14/85: src/services/geminiApi.js
 // NGUỒN GỐC: Tầng 2 - Block 2.1c (Gemini API Service V4.23)
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 26/11/2026 - 15:29 (GMT+7)
-// NHIỆM VỤ: Trạm điều phối Gemini API hợp nhất (executeGeminiRequest, Mutex Lock,
-//           Radar RPD có markExhausted, 7 tầng Proxy có Timeout 8s & lọc HTML lỗi,
-//           cách ly tuyệt đối Paid Key làm chốt chặn cuối & Ma trận Thị giác
-//           Song ngữ Anh – Trung tách nhánh).
-//           Nâng cấp Ver 1.2 (Lượt 4.1 — Diệt 7/7 HIGH Radar & 0 Problems tsc):
-//           1. Diệt 7/7 HIGH Radar (R05): Thay toàn bộ `localStorage.setItem` trần
-//              bằng `safeLocalStorageSet`, bọc `try/catch` toàn bộ lệnh đọc Storage.
-//           2. Diệt C1 & C2: Gỡ 3 named import chết (`getPrompt`, `cleanText`,
-//              `detectSentence`) khỏi `helpers.js`; sửa regex lọc ngoặc tròn
-//              `/.*?/g` cho `sinoViet`.
-//           3. Diệt S1 (Chống đốt tiền Paid Key): Tách `resolveEffectiveKeyPool`
-//              thành `{ freeKeys, paidKey }` (Paid Key chỉ chạy chốt chặn cuối,
-//              không trộn vòng xoay, không bị bóp RPD free, không ghi đè slot Key chính).
-//           4. Diệt S2, S3 & S4: Phân tách HTTP `400 API_KEY_INVALID` (phạt 24h & đổi key)
-//              vs `400 Bad Request` (dừng ngay); `encodeURIComponent(cleanK)`; lọc Proxy
-//              trả HTTP 200 kèm HTML rác ở `fetchWithFallback`; đồng bộ trả về cả
-//              `tokenMetadata` lẫn `_tokenUsage` ở `callGeminiApi`.
-//           5. Diệt F1 -> F5 & 0 Problems tsc: Chống `NaN` ở `fc_key_pointer` /
-//              `fc_global_api_pause`, mở rộng `advKeywords` đủ 9 cấp + Array Armor
-//              `levelContext`, chặn `null` từ `parseAiJson`, gỡ `window.IoeDataEngine`
-//              và xóa nhánh `'vi'` trong `fetchAiDistractorsBatch`.
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 29/11/2026 - 12:15 (GMT+7)
+// NHIỆM VỤ: Trạm điều phối Gemini API hợp nhất (executeGeminiRequest, Priority
+//           Mutex Lock 2 mức, Radar RPD có markExhausted, 7 tầng Proxy có
+//           Timeout 8s & lọc HTML lỗi, cách ly tuyệt đối Paid Key làm chốt chặn
+//           cuối & Ma trận Thị giác Song ngữ Anh – Trung tách nhánh).
+//           Nâng cấp Ver 1.3 (Chặng 1/7 — Nền tảng Worker Làm giàu Ngầm V6.0):
+//           1. [F4 + F7] Nâng cấp `withApiLock(taskFn, { priority, signal })` thành
+//              Hàng đợi Ưu tiên 2 Mức (`high` > `background`) có lắng nghe `signal`
+//              rút khỏi hàng đợi `0ms` khi tắt công tắc, tương thích ngược 100%.
+//           2. [F2 + F3 + F7] Bổ sung hợp đồng `requestOptions` (`priority`, `signal`,
+//              `timeoutMs`, `skipRetryOnTimeout`, `skipPostDelay`) trên
+//              `executeGeminiRequest`, `callGeminiApi` và `fillCardWithAi`:
+//              - Tổng đồng hồ trần `requestDeadline` CHỈ bấm giờ sau khi giành được
+//                khóa `withApiLock`, cắt cứng đúng `20.0s` ném `err.code='REQUEST_TIMEOUT'`
+//                và thoát tức thì cả 2 vòng lặp Key/Model (0 retry).
+//              - `skipPostDelay: true` nhả khóa ngay lập tức cho `priority: 'high'`
+//                và giao nhịp làm nguội `1.5s` cho `useAiLogic.js` kiểm soát.
+//              - Cách ly `requestOptions.signal` khỏi `window.__currentGameAbortController`.
+//           3. [F8] Vá bẫy 2 API Key Free `AQ.*`: giảm cooldown xoay vòng từ `5000ms`
+//              xuống `2500ms` và tự chờ ngắn `<= 5500ms` (hủy `0ms` theo `signal`)
+//              thay vì văng lỗi `[API_COOLDOWN]` giả.
+//           4. [F4 / C2] Vá dứt điểm regex `sinoViet` `.replace(/\(.*?\)/g, '')`
+//              (chặn xóa trắng nhầm âm Hán Việt), giữ vững Radar 0/0/0/0 & 0 tsc.
 // ============================================================================
-
 
 import { STORAGE_KEYS, AI_MODELS, IoeEnumRegistry } from '../config/constants.js';
 import { DEFAULT_PROMPTS } from '../config/prompts.js';
@@ -38,11 +38,18 @@ import {
 } from '../utils/helpers.js';
 import { IoeDataEngine } from '../engines/pedagogyEngine.js';
 
+/**
+ * @typedef {Object} GeminiRequestOptions
+ * @property {'high' | 'background'} [priority='high']
+ * @property {AbortSignal | null} [signal=null]
+ * @property {number | null} [timeoutMs=null]
+ * @property {boolean} [skipRetryOnTimeout=false]
+ * @property {boolean} [skipPostDelay=false]
+ */
 
 // ============================================================================
-// 0.0 CÁC HÀM PHÒNG THỦ STORAGE, CHUẨN HÓA KEY & NHẬN DIỆN CÂU NỘI BỘ
+// 0.0 CÁC HÀM PHÒNG THỦ STORAGE, CHUẨN HÓA KEY, LỖI HỦY & NHẬN DIỆN CÂU
 // ============================================================================
-
 
 /**
  * Đọc localStorage an toàn (không crash ở Safari ẩn danh / SSR / Vitest)
@@ -60,7 +67,6 @@ const safeStorageGet = (key, fallback = '') => {
   }
 };
 
-
 /**
  * Làm sạch chuỗi API Key (loại bỏ dấu nháy, khoảng trắng, ký tự điều khiển)
  * @param {any} rawKey
@@ -71,6 +77,84 @@ const cleanApiKey = (rawKey) => {
   return rawKey.replace(/["'\s]/g, '').trim();
 };
 
+/**
+ * Tạo lỗi AbortError chuẩn tương thích cả Trình duyệt lẫn jsdom/Vitest
+ * @param {string} [message='Người dùng đã hủy thao tác']
+ * @returns {Error}
+ */
+const createAbortError = (message = 'Người dùng đã hủy thao tác') => {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException(message, 'AbortError');
+  }
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+};
+
+/**
+ * Tạo lỗi quá hạn trần mạng chuẩn có mã `REQUEST_TIMEOUT` (F3)
+ * @param {number} timeoutMs
+ * @returns {Error & { code?: string, isTimeout?: boolean }}
+ */
+const createRequestTimeoutError = (timeoutMs) => {
+  /** @type {Error & { code?: string, isTimeout?: boolean }} */
+  const err = new Error(
+    `Hết thời gian chờ ${Math.round(timeoutMs / 1000)}s (Bị treo ở tầng Network).`
+  );
+  err.code = 'REQUEST_TIMEOUT';
+  err.isTimeout = true;
+  return err;
+};
+
+/**
+ * Hàm ngủ ngắn có thể hủy tức thì `0ms` theo AbortSignal (không rò rỉ listener)
+ * @param {number} ms
+ * @param {AbortSignal | null} [signal=null]
+ * @returns {Promise<void>}
+ */
+const cancellableAbortableDelay = (ms, signal = null) => {
+  if (signal && signal.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return Promise.resolve(undefined);
+  }
+  return /** @type {Promise<void>} */ (
+    new Promise((resolve, reject) => {
+      let settled = false;
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let timerId = null;
+
+      const cleanup = () => {
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+        if (signal) {
+          signal.removeEventListener('abort', onAbort);
+        }
+      };
+
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(createAbortError());
+      };
+
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      timerId = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(undefined);
+      }, ms);
+    })
+  );
+};
 
 /**
  * Nhận diện chuỗi là Câu văn hay Từ vựng (Hỗ trợ chuẩn EN & CJK — Diệt C1)
@@ -87,7 +171,6 @@ const isSentenceText = (text) => {
   const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
   return wordCount >= 4 || /[.!?]$/.test(trimmed);
 };
-
 
 /**
  * Dựng prompt từ kho mẫu chuẩn (thay thế named import hỏng `getPrompt` — Diệt C1)
@@ -113,10 +196,10 @@ const resolvePromptTemplate = (promptKey, vars = {}) => {
     (fallbackAliasMap[promptKey] ? promptMap[fallbackAliasMap[promptKey]] : '') ||
     '';
 
-
   if (!template) {
     if (promptKey === 'grammar') {
-      template = 'Hãy giải thích chi tiết cấu trúc ngữ pháp của câu sau bằng Tiếng Việt: "{sentence}" (Ngôn ngữ: {lang}).';
+      template =
+        'Hãy giải thích chi tiết cấu trúc ngữ pháp của câu sau bằng Tiếng Việt: "{sentence}" (Ngôn ngữ: {lang}).';
     } else if (promptKey.startsWith('quiz')) {
       template =
         'Tạo 3 đáp án nhiễu hợp lý cho mục tiêu "{baseText}" (Đáp án đúng: "{targetText}"). Trả về JSON { "distractors": [...] }.';
@@ -126,14 +209,12 @@ const resolvePromptTemplate = (promptKey, vars = {}) => {
     }
   }
 
-
   for (const [k, v] of Object.entries(vars || {})) {
     const replacement = v === undefined || v === null ? '' : String(v);
     template = template.replace(new RegExp(`\\{${k}\\}`, 'g'), replacement);
   }
   return template;
 };
-
 
 /**
  * Làm sạch văn bản phản hồi từ AI (thay thế named import hỏng `cleanText` — Diệt C1)
@@ -151,7 +232,6 @@ const cleanAiText = (rawText) => {
     .replace(/\s*```$/i, '')
     .trim();
 };
-
 
 /**
  * Kiểm tra phản hồi lỗi 400 có phải do API Key không hợp lệ (S2)
@@ -177,33 +257,108 @@ const isInvalidApiKeyError = (errObj, msgLower) => {
   );
 };
 
-
 // ============================================================================
-// 0.A CƠ CHẾ KHÓA ĐA LUỒNG (GLOBAL MUTEX LOCK) - CHỐNG RACE CONDITION
+// 0.A KHÓA ĐA LUỒNG ƯU TIÊN 2 MỨC (PRIORITY MUTEX LOCK — F4 + F7)
+// - 'high' (mặc định cho mọi tương tác người dùng / Modal / Game) luôn chen
+//   lên đầu trước 'background' (Worker làm giàu ngầm).
+// - Hỗ trợ rút khỏi hàng đợi tức thì 0ms khi AbortSignal kích hoạt.
 // ============================================================================
-let apiMutex = Promise.resolve();
+/** @type {Array<{ run: () => void }>} */
+const highPriorityQueue = [];
+/** @type {Array<{ run: () => void }>} */
+const backgroundPriorityQueue = [];
+let isApiLockActive = false;
 
+const drainApiLockQueue = () => {
+  if (isApiLockActive) return;
+  const nextEntry = highPriorityQueue.shift() || backgroundPriorityQueue.shift();
+  if (!nextEntry) return;
+  isApiLockActive = true;
+  nextEntry.run();
+};
 
 /**
  * @template T
  * @param {() => Promise<T>} taskFn
+ * @param {{ priority?: 'high' | 'background', signal?: AbortSignal | null } | null} [options=null]
  * @returns {Promise<T>}
  */
-export const withApiLock = async (taskFn) => {
-  const previousLock = apiMutex;
-  /** @type {() => void} */
-  let releaseLock = () => {};
-  apiMutex = new Promise((resolve) => {
-    releaseLock = () => resolve();
-  });
-  await previousLock.catch(() => {});
-  try {
-    return await taskFn();
-  } finally {
-    releaseLock();
-  }
-};
+export const withApiLock = (taskFn, options = null) => {
+  const priority = options?.priority === 'background' ? 'background' : 'high';
+  const signal = options?.signal || null;
 
+  if (signal && signal.aborted) {
+    return Promise.reject(createAbortError());
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let started = false;
+    const targetQueue =
+      priority === 'background' ? backgroundPriorityQueue : highPriorityQueue;
+
+    /** @type {{ run: () => void }} */
+    const entry = {
+      run: () => {
+        if (signal) {
+          signal.removeEventListener('abort', onQueueAbort);
+        }
+        if (settled) {
+          isApiLockActive = false;
+          drainApiLockQueue();
+          return;
+        }
+        if (signal && signal.aborted) {
+          settled = true;
+          isApiLockActive = false;
+          reject(createAbortError());
+          drainApiLockQueue();
+          return;
+        }
+
+        started = true;
+        Promise.resolve()
+          .then(() => taskFn())
+          .then((result) => {
+            if (!settled) {
+              settled = true;
+              resolve(result);
+            }
+          })
+          .catch((err) => {
+            if (!settled) {
+              settled = true;
+              reject(err);
+            }
+          })
+          .finally(() => {
+            isApiLockActive = false;
+            drainApiLockQueue();
+          });
+      }
+    };
+
+    const onQueueAbort = () => {
+      if (started || settled) return;
+      settled = true;
+      const idx = targetQueue.indexOf(entry);
+      if (idx !== -1) {
+        targetQueue.splice(idx, 1);
+      }
+      if (signal) {
+        signal.removeEventListener('abort', onQueueAbort);
+      }
+      reject(createAbortError());
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', onQueueAbort, { once: true });
+    }
+
+    targetQueue.push(entry);
+    drainApiLockQueue();
+  });
+};
 
 // ============================================================================
 // 0.B HỆ THỐNG QUẢN LÝ ÁN PHẠT API, CẤU HÌNH ĐỘNG & CẦU DAO TOÀN CỤC
@@ -216,7 +371,6 @@ export const getPersistentCooldowns = () => {
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
 };
 
-
 /**
  * @param {string} key
  * @param {number} durationMs
@@ -224,13 +378,14 @@ export const getPersistentCooldowns = () => {
 export const setKeyCooldown = (key, durationMs) => {
   const cleanK = cleanApiKey(key);
   if (!cleanK) return;
-  const safeDuration = Number.isFinite(Number(durationMs)) ? Math.max(0, Number(durationMs)) : 0;
+  const safeDuration = Number.isFinite(Number(durationMs))
+    ? Math.max(0, Number(durationMs))
+    : 0;
   const cooldowns = getPersistentCooldowns();
   const now = Date.now();
   cooldowns[cleanK] = { startedAt: now, expireAt: now + safeDuration };
   safeLocalStorageSet('fc_api_cooldowns', cooldowns);
 };
-
 
 /**
  * @returns {Record<string, { startedAt: number, expireAt: number }>}
@@ -241,7 +396,12 @@ export const cleanExpiredCooldowns = () => {
   const now = Date.now();
   for (const k of Object.keys(cooldowns)) {
     const entry = cooldowns[k];
-    if (!entry || typeof entry.expireAt !== 'number' || !Number.isFinite(entry.expireAt) || now > entry.expireAt) {
+    if (
+      !entry ||
+      typeof entry.expireAt !== 'number' ||
+      !Number.isFinite(entry.expireAt) ||
+      now > entry.expireAt
+    ) {
       delete cooldowns[k];
       changed = true;
     }
@@ -252,7 +412,6 @@ export const cleanExpiredCooldowns = () => {
   return cooldowns;
 };
 
-
 /**
  * @returns {boolean}
  */
@@ -261,15 +420,15 @@ export const isGlobalPaused = () => {
   return Number.isFinite(pauseUntil) && Date.now() < pauseUntil;
 };
 
-
 /**
  * @param {number} [durationMs=15000]
  */
 export const triggerGlobalPause = (durationMs = 15000) => {
-  const safeMs = Number.isFinite(Number(durationMs)) ? Math.max(1000, Number(durationMs)) : 15000;
+  const safeMs = Number.isFinite(Number(durationMs))
+    ? Math.max(1000, Number(durationMs))
+    : 15000;
   safeLocalStorageSet('fc_global_api_pause', String(Date.now() + safeMs));
 };
-
 
 /**
  * @returns {number}
@@ -280,7 +439,6 @@ export const getCooldown429Ms = () => {
   const safeMinutes = Number.isFinite(minutes) && minutes > 0 ? minutes : 120;
   return safeMinutes * 60 * 1000;
 };
-
 
 // Helper nội bộ: Đọc động thời gian chờ timeout mạng từ fc_ai_config
 const getConfiguredTimeoutMs = () => {
@@ -296,7 +454,6 @@ const getConfiguredTimeoutMs = () => {
   return 25000;
 };
 
-
 // Helper nội bộ: Đọc động thời gian nghỉ giữa 2 lượt gọi API từ fc_ai_config
 const getConfiguredDelayMs = () => {
   try {
@@ -311,7 +468,6 @@ const getConfiguredDelayMs = () => {
   return 2500;
 };
 
-
 /**
  * [VER 1.2 - DIỆT S1] Tập hợp kho Key chuẩn hóa:
  * - Khử sạch dấu nháy/khoảng trắng & khử trùng tuyệt đối bằng Set.
@@ -324,10 +480,8 @@ const resolveEffectiveKeyPool = (apiKeyOverride = null) => {
   const paidKeyCandidate = cleanApiKey(safeStorageGet('fc_paid_apikey', ''));
   const paidKey = paidKeyCandidate.length >= 10 ? paidKeyCandidate : '';
 
-
   /** @type {Set<string>} */
   const freeSet = new Set();
-
 
   /** @param {any} rawK */
   const addFreeKey = (rawK) => {
@@ -337,22 +491,17 @@ const resolveEffectiveKeyPool = (apiKeyOverride = null) => {
     }
   };
 
-
-  // Đọc danh sách key dự phòng & key chính
   const rawPool = safeJsonParse('fc_apikey_pool', []);
   if (Array.isArray(rawPool)) {
     rawPool.forEach(addFreeKey);
   }
 
-
   if (apiKeyOverride) addFreeKey(apiKeyOverride);
-
 
   const primaryStorageKey = STORAGE_KEYS?.API_KEY || 'fc_gemini_api_key';
   addFreeKey(safeStorageGet(primaryStorageKey, ''));
   addFreeKey(safeStorageGet('fc_apikey', ''));
   addFreeKey(safeStorageGet('fc_gemini_api_key', ''));
-
 
   return {
     freeKeys: Array.from(freeSet),
@@ -360,12 +509,11 @@ const resolveEffectiveKeyPool = (apiKeyOverride = null) => {
   };
 };
 
-
 // Helper nội bộ: Dựng danh sách Model Cascade ưu tiên model chính lên đầu
 const resolveCascadeModels = () => {
   const primaryModelId =
-    safeStorageGet(STORAGE_KEYS?.AI_MODEL || 'fc_ai_model', '') || 'gemini-3.5-flash-lite';
-
+    safeStorageGet(STORAGE_KEYS?.AI_MODEL || 'fc_ai_model', '') ||
+    'gemini-3.5-flash-lite';
 
   const modelsPool =
     Array.isArray(AI_MODELS) && AI_MODELS.length > 0
@@ -381,7 +529,6 @@ const resolveCascadeModels = () => {
           { id: 'gemini-2.5-flash', rpdLimit: 20 }
         ];
 
-
   /** @type {Array<{ id: string, rpdLimit: number, name?: string }>} */
   const cascadeModels = [];
   const primaryObj = modelsPool.find((m) => m.id === primaryModelId);
@@ -391,7 +538,6 @@ const resolveCascadeModels = () => {
   });
   return cascadeModels;
 };
-
 
 // ============================================================================
 // 0.C BỘ ĐẾM RPD (REQUESTS PER DAY) THÔNG MINH - MA TRẬN 2 CHIỀU
@@ -411,25 +557,27 @@ export const RPDTracker = {
     return `${yyyy}-${mm}-${dd}`;
   },
 
-
   _load: function () {
     const key = STORAGE_KEYS?.QUOTA_TRACKER || 'fc_quota_tracker';
     let data = safeJsonParse(key, null);
     const currentQuotaDay = this._getQuotaDay();
-    if (!data || typeof data !== 'object' || data.quotaDay !== currentQuotaDay || !data.usage) {
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      data.quotaDay !== currentQuotaDay ||
+      !data.usage
+    ) {
       data = { quotaDay: currentQuotaDay, usage: {} };
       safeLocalStorageSet(key, data);
     }
     return data;
   },
 
-
   /** @param {{ quotaDay: string, usage: Record<string, Record<string, number>> }} data */
   _save: function (data) {
     const key = STORAGE_KEYS?.QUOTA_TRACKER || 'fc_quota_tracker';
     safeLocalStorageSet(key, data);
   },
-
 
   /**
    * @param {string} [key]
@@ -443,7 +591,6 @@ export const RPDTracker = {
     const cleanK = cleanApiKey(String(key));
     return data.usage[cleanK]?.[modelId] || data.usage[key]?.[modelId] || 0;
   },
-
 
   /**
    * @param {string} key
@@ -459,7 +606,6 @@ export const RPDTracker = {
     this._save(data);
   },
 
-
   /**
    * Alias tương thích Mapping.md
    * @param {string} key
@@ -468,7 +614,6 @@ export const RPDTracker = {
   increment: function (key, modelId) {
     return this.incrementUsage(key, modelId);
   },
-
 
   /**
    * Đánh dấu cạn hạn ngạch ngày cho cặp (Key, Model) khi Google báo 429 Quota
@@ -496,7 +641,6 @@ export const RPDTracker = {
     }
   },
 
-
   /**
    * @param {string} key
    * @param {string} modelId
@@ -515,7 +659,6 @@ export const RPDTracker = {
     const limit = modelObj?.rpdLimit || 500;
     return used >= limit;
   },
-
 
   /**
    * @param {string[]} [keys=[]]
@@ -540,338 +683,438 @@ export const RPDTracker = {
   }
 };
 
-
 // ============================================================================
 // 0.D ĐỘNG CƠ LÕI GỌI MẠNG GEMINI (HỢP NHẤT DRY: FREE POOL -> PAID FALLBACK)
+// - Hỗ trợ Priority Mutex Lock, Tổng đồng hồ trần `requestDeadline` bấm giờ sau
+//   khi giành khóa (F3/F7), `skipPostDelay` (F2) & vá bẫy 2 API Key Free (F8).
 // ============================================================================
 /**
  * @param {Record<string, any>} payload
  * @param {string | null} [apiKeyOverride=null]
  * @param {string} [contextTag='API']
+ * @param {GeminiRequestOptions | null} [requestOptions=null]
  */
-const executeGeminiRequest = async (payload, apiKeyOverride = null, contextTag = 'API') => {
-  return withApiLock(async () => {
-    if (isGlobalPaused()) {
-      throw new Error('[GLOBAL_PAUSE] Mạng đang tạm nghỉ 15s để chống bộ lọc IP Spam.');
-    }
+const executeGeminiRequest = async (
+  payload,
+  apiKeyOverride = null,
+  contextTag = 'API',
+  requestOptions = null
+) => {
+  const opts =
+    requestOptions && typeof requestOptions === 'object' ? requestOptions : {};
+  const priority = opts.priority === 'background' ? 'background' : 'high';
+  const hasExplicitSignal = Boolean(opts.signal);
+  /** @type {AbortSignal | null} */
+  const effectiveSignal = hasExplicitSignal
+    ? opts.signal || null
+    : typeof window !== 'undefined' && window.__currentGameAbortController
+      ? window.__currentGameAbortController.signal
+      : null;
 
+  const hasCustomTimeout =
+    typeof opts.timeoutMs === 'number' &&
+    Number.isFinite(opts.timeoutMs) &&
+    opts.timeoutMs > 0;
+  const skipRetryOnTimeout = Boolean(opts.skipRetryOnTimeout || hasCustomTimeout);
+  const skipPostDelay = Boolean(opts.skipPostDelay);
 
-    const { freeKeys, paidKey } = resolveEffectiveKeyPool(apiKeyOverride);
-    const freeCount = freeKeys.length;
-    if (freeCount === 0 && !paidKey) {
-      throw new Error('Chưa nhập API Key (Vui lòng cấu hình trong Settings)');
-    }
-
-
-    const abortSignal =
-      typeof window !== 'undefined' && window.__currentGameAbortController
-        ? window.__currentGameAbortController.signal
-        : null;
-    if (abortSignal && abortSignal.aborted) {
-      throw new DOMException('Người dùng đã hủy thao tác', 'AbortError');
-    }
-
-
-    const dynamicTimeoutMs = getConfiguredTimeoutMs();
-    const rawPointer = parseInt(safeStorageGet('fc_key_pointer', '0'), 10);
-    const safePointer =
-      Number.isFinite(rawPointer) && rawPointer >= 0 && freeCount > 0
-        ? rawPointer % freeCount
-        : 0;
-
-
-    const isAuto = safeStorageGet('fc_is_auto_cascade', 'true') !== 'false';
-    const isPremium = safeStorageGet('fc_is_premium_key', 'false') === 'true';
-    const cascadeModels = resolveCascadeModels();
-
-
-    // Xây dựng danh sách ứng viên: xoay tròn Free Keys trước, Paid Key ở cuối tuyệt đối (S1)
-    /** @type {Array<{ key: string, isPaid: boolean, freeIndex: number }>} */
-    const keyCandidates = [];
-    for (let i = 0; i < freeCount; i++) {
-      const idx = (safePointer + i) % freeCount;
-      keyCandidates.push({ key: freeKeys[idx], isPaid: false, freeIndex: idx });
-    }
-    if (paidKey) {
-      keyCandidates.push({ key: paidKey, isPaid: true, freeIndex: -1 });
-    }
-
-
-    /** @type {any} */
-    let finalData = null;
-    /** @type {string | null} */
-    let usedModelId = null;
-    /** @type {string | null} */
-    let usedApiKey = null;
-    let usedIsPaid = false;
-    /** @type {any} */
-    let lastError = null;
-    let shortestWaitMs = Infinity;
-    let hitGlobalPause = false;
-    let fatalBadRequest = false;
-
-
-    cleanExpiredCooldowns();
-    const activeCooldowns = getPersistentCooldowns();
-
-
-    for (const candidate of keyCandidates) {
-      const cleanK = candidate.key;
-      if (!cleanK || cleanK.length < 10) continue;
-
-
-      const cdData = activeCooldowns[cleanK];
-      const cooldownUntil = cdData ? cdData.expireAt : 0;
-      const waitMs = cooldownUntil - Date.now();
-
-
-      if (waitMs > 0) {
-        if (waitMs < shortestWaitMs) shortestWaitMs = waitMs;
-        continue;
+  return withApiLock(
+    async () => {
+      if (effectiveSignal && effectiveSignal.aborted) {
+        throw createAbortError();
       }
 
+      if (isGlobalPaused()) {
+        throw new Error(
+          '[GLOBAL_PAUSE] Mạng đang tạm nghỉ 15s để chống bộ lọc IP Spam.'
+        );
+      }
 
-      const effectiveIsPremium = isPremium || candidate.isPaid;
-      const modelsToTry = isAuto ? cascadeModels : [cascadeModels[0]];
+      const { freeKeys, paidKey } = resolveEffectiveKeyPool(apiKeyOverride);
+      const freeCount = freeKeys.length;
+      if (freeCount === 0 && !paidKey) {
+        throw new Error('Chưa nhập API Key (Vui lòng cấu hình trong Settings)');
+      }
 
+      // [F3 + F7] Tổng đồng hồ trần CHỈ bắt đầu bấm giờ SAU KHI giành được khóa withApiLock
+      const configuredTimeoutMs = getConfiguredTimeoutMs();
+      const totalTimeoutMs = hasCustomTimeout
+        ? Number(opts.timeoutMs)
+        : configuredTimeoutMs;
+      const requestDeadline = hasCustomTimeout ? Date.now() + totalTimeoutMs : null;
 
-      for (const model of modelsToTry) {
-        const currentRpd = Number(RPDTracker.getUsage(cleanK, model.id)) || 0;
-        if (!effectiveIsPremium && currentRpd >= model.rpdLimit) {
-          lastError = new Error(
-            `[Cạn Quota] Mô hình ${model.id} của Key ...${cleanK.slice(-4)}`
-          );
-          continue;
+      const rawPointer = parseInt(safeStorageGet('fc_key_pointer', '0'), 10);
+      const safePointer =
+        Number.isFinite(rawPointer) && rawPointer >= 0 && freeCount > 0
+          ? rawPointer % freeCount
+          : 0;
+
+      const isAuto = safeStorageGet('fc_is_auto_cascade', 'true') !== 'false';
+      const isPremium = safeStorageGet('fc_is_premium_key', 'false') === 'true';
+      const cascadeModels = resolveCascadeModels();
+
+      // Xây dựng danh sách ứng viên: xoay tròn Free Keys trước, Paid Key ở cuối tuyệt đối (S1)
+      /** @type {Array<{ key: string, isPaid: boolean, freeIndex: number }>} */
+      const keyCandidates = [];
+      for (let i = 0; i < freeCount; i++) {
+        const idx = (safePointer + i) % freeCount;
+        keyCandidates.push({ key: freeKeys[idx], isPaid: false, freeIndex: idx });
+      }
+      if (paidKey) {
+        keyCandidates.push({ key: paidKey, isPaid: true, freeIndex: -1 });
+      }
+
+      /** @type {any} */
+      let finalData = null;
+      /** @type {string | null} */
+      let usedModelId = null;
+      /** @type {string | null} */
+      let usedApiKey = null;
+      let usedIsPaid = false;
+      /** @type {any} */
+      let lastError = null;
+      let shortestWaitMs = Infinity;
+      let hitGlobalPause = false;
+      let fatalBadRequest = false;
+      let fatalTimeout = false;
+
+      // Cho phép tự chờ tối đa 1 nhịp cooldown xoay vòng ngắn <= 5500ms (F8)
+      for (let cooldownAttempt = 0; cooldownAttempt <= 1; cooldownAttempt++) {
+        if (effectiveSignal && effectiveSignal.aborted) {
+          throw createAbortError();
+        }
+        if (requestDeadline !== null && requestDeadline - Date.now() <= 0) {
+          fatalTimeout = true;
+          lastError = createRequestTimeoutError(totalTimeoutMs);
+          break;
         }
 
+        shortestWaitMs = Infinity;
+        cleanExpiredCooldowns();
+        const activeCooldowns = getPersistentCooldowns();
 
-        const controller = new AbortController();
-        const onAbort = () => controller.abort();
-        let isTimedOut = false;
-        /** @type {ReturnType<typeof setTimeout> | null} */
-        let timeoutId = null;
-
-
-        if (abortSignal) abortSignal.addEventListener('abort', onAbort);
-
-
-        try {
-          timeoutId = setTimeout(() => {
-            isTimedOut = true;
-            controller.abort();
-          }, dynamicTimeoutMs);
-
-
-          const res = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-              model.id
-            )}:generateContent?key=${encodeURIComponent(cleanK)}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload),
-              signal: controller.signal
-            }
-          );
-
-
-          // Đọc thân phản hồi JSON TRƯỚC khi phân nhánh để bảo toàn logic chống Spam 429
-          const contentType = (res.headers.get('content-type') || '').toLowerCase();
-          /** @type {any} */
-          let data = null;
-          try {
-            data = await res.json();
-          } catch {
-            data = null;
+        for (const candidate of keyCandidates) {
+          if (effectiveSignal && effectiveSignal.aborted) {
+            throw createAbortError();
+          }
+          if (requestDeadline !== null && requestDeadline - Date.now() <= 0) {
+            fatalTimeout = true;
+            lastError = createRequestTimeoutError(totalTimeoutMs);
+            break;
           }
 
+          const cleanK = candidate.key;
+          if (!cleanK || cleanK.length < 10) continue;
 
-          if (!res.ok || data?.error) {
-            const errObj = data?.error || {};
-            const errCode = errObj.code || res.status;
-            const errStatus = String(errObj.status || '').toUpperCase();
-            const errMsg = String(errObj.message || '');
-            const msgLower = errMsg.toLowerCase();
+          const cdData = activeCooldowns[cleanK];
+          const cooldownUntil = cdData ? cdData.expireAt : 0;
+          const waitMs = cooldownUntil - Date.now();
 
+          if (waitMs > 0) {
+            if (waitMs < shortestWaitMs) shortestWaitMs = waitMs;
+            continue;
+          }
 
-            // 1. Nhánh 429 / Cạn Quota / Spam RPM
-            if (
-              res.status === 429 ||
-              errCode === 429 ||
-              errStatus === 'RESOURCE_EXHAUSTED' ||
-              msgLower.includes('quota') ||
-              msgLower.includes('rate limit')
-            ) {
-              if (
-                msgLower.includes('per minute') ||
-                msgLower.includes('rate limit') ||
-                msgLower.includes('load balancer') ||
-                msgLower.includes('rpm')
-              ) {
-                setKeyCooldown(cleanK, 5 * 60 * 1000);
-                triggerGlobalPause(15000);
-                hitGlobalPause = true;
-                lastError = new Error(
-                  `[GLOBAL_PAUSE] [Spam 429] Key ...${cleanK.slice(-4)} gọi quá nhanh (RPM).`
-                );
-                break;
-              } else {
-                if (!effectiveIsPremium) {
-                  RPDTracker.markExhausted(cleanK, model.id, model.rpdLimit);
-                }
-                lastError = new Error(`429: Cạn Quota mô hình ${model.id}`);
-                continue;
-              }
+          const effectiveIsPremium = isPremium || candidate.isPaid;
+          const modelsToTry = isAuto ? cascadeModels : [cascadeModels[0]];
+
+          for (const model of modelsToTry) {
+            if (effectiveSignal && effectiveSignal.aborted) {
+              throw createAbortError();
             }
 
+            const attemptTimeoutMs =
+              requestDeadline !== null
+                ? requestDeadline - Date.now()
+                : configuredTimeoutMs;
 
-            // 2. Nhánh 404 (Model không tồn tại / đã ngừng hỗ trợ)
-            if (res.status === 404 || errCode === 404 || errStatus === 'NOT_FOUND') {
-              lastError = new Error(`404: Mô hình ${model.id} không khả dụng.`);
-              continue;
-            }
-
-
-            // 3. Nhánh 503 / 500 (Quá tải máy chủ Google)
-            if (
-              res.status === 503 ||
-              res.status === 500 ||
-              errCode === 503 ||
-              errCode === 500 ||
-              msgLower.includes('overloaded') ||
-              msgLower.includes('unavailable')
-            ) {
-              lastError = new Error(`${errCode}: Nghẽn mô hình ${model.id}`);
-              continue;
-            }
-
-
-            // 4. Nhánh 403 (API Key bị vô hiệu hóa / sai quyền)
-            if (
-              res.status === 403 ||
-              errCode === 403 ||
-              msgLower.includes('unregistered') ||
-              msgLower.includes('permission')
-            ) {
-              setKeyCooldown(cleanK, 24 * 60 * 60 * 1000);
-              lastError = new Error(`403: Key ...${cleanK.slice(-4)} bị vô hiệu hóa.`);
+            if (requestDeadline !== null && attemptTimeoutMs <= 0) {
+              fatalTimeout = true;
+              lastError = createRequestTimeoutError(totalTimeoutMs);
               break;
             }
 
+            const currentRpd = Number(RPDTracker.getUsage(cleanK, model.id)) || 0;
+            if (!effectiveIsPremium && currentRpd >= model.rpdLimit) {
+              lastError = new Error(
+                `[Cạn Quota] Mô hình ${model.id} của Key ...${cleanK.slice(-4)}`
+              );
+              continue;
+            }
 
-            // 5. Nhánh 400 — Phân tách rõ API_KEY_INVALID vs Bad Request cú pháp (S2)
-            if (res.status === 400 || errCode === 400) {
-              if (isInvalidApiKeyError(errObj, msgLower)) {
-                setKeyCooldown(cleanK, 24 * 60 * 60 * 1000);
-                lastError = new Error(`400: Key ...${cleanK.slice(-4)} không hợp lệ.`);
-                break; // Chuyển sang key tiếp theo
+            const controller = new AbortController();
+            const onAbort = () => controller.abort();
+            let isTimedOut = false;
+            /** @type {ReturnType<typeof setTimeout> | null} */
+            let timeoutId = null;
+
+            if (effectiveSignal) {
+              if (effectiveSignal.aborted) {
+                throw createAbortError();
               }
-              fatalBadRequest = true;
-              lastError = new Error(`400: Lỗi cú pháp - ${errMsg || 'Bad Request'}`);
-              break; // Dừng ngay cả 2 vòng lặp, không gửi lặp sang key khác
+              effectiveSignal.addEventListener('abort', onAbort, { once: true });
             }
 
+            try {
+              timeoutId = setTimeout(() => {
+                isTimedOut = true;
+                controller.abort();
+              }, Math.max(1, attemptTimeoutMs));
 
-            // 6. Các lỗi HTTP không phải JSON hoặc lỗi khác
-            if (!data && !contentType.includes('application/json')) {
-              throw new Error(`HTTP ${res.status}: Lỗi mạng không xác định (Non-JSON)`);
+              const res = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+                  model.id
+                )}:generateContent?key=${encodeURIComponent(cleanK)}`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(payload),
+                  signal: controller.signal
+                }
+              );
+
+              // Đọc thân phản hồi JSON TRƯỚC khi phân nhánh để bảo toàn logic chống Spam 429
+              const contentType = (
+                res.headers.get('content-type') || ''
+              ).toLowerCase();
+              /** @type {any} */
+              let data = null;
+              try {
+                data = await res.json();
+              } catch {
+                data = null;
+              }
+
+              if (!res.ok || data?.error) {
+                const errObj = data?.error || {};
+                const errCode = errObj.code || res.status;
+                const errStatus = String(errObj.status || '').toUpperCase();
+                const errMsg = String(errObj.message || '');
+                const msgLower = errMsg.toLowerCase();
+
+                // 1. Nhánh 429 / Cạn Quota / Spam RPM
+                if (
+                  res.status === 429 ||
+                  errCode === 429 ||
+                  errStatus === 'RESOURCE_EXHAUSTED' ||
+                  msgLower.includes('quota') ||
+                  msgLower.includes('rate limit')
+                ) {
+                  if (
+                    msgLower.includes('per minute') ||
+                    msgLower.includes('rate limit') ||
+                    msgLower.includes('load balancer') ||
+                    msgLower.includes('rpm')
+                  ) {
+                    setKeyCooldown(cleanK, 5 * 60 * 1000);
+                    triggerGlobalPause(15000);
+                    hitGlobalPause = true;
+                    lastError = new Error(
+                      `[GLOBAL_PAUSE] [Spam 429] Key ...${cleanK.slice(
+                        -4
+                      )} gọi quá nhanh (RPM).`
+                    );
+                    break;
+                  } else {
+                    if (!effectiveIsPremium) {
+                      RPDTracker.markExhausted(cleanK, model.id, model.rpdLimit);
+                    }
+                    lastError = new Error(`429: Cạn Quota mô hình ${model.id}`);
+                    continue;
+                  }
+                }
+
+                // 2. Nhánh 404 (Model không tồn tại / đã ngừng hỗ trợ)
+                if (
+                  res.status === 404 ||
+                  errCode === 404 ||
+                  errStatus === 'NOT_FOUND'
+                ) {
+                  lastError = new Error(`404: Mô hình ${model.id} không khả dụng.`);
+                  continue;
+                }
+
+                // 3. Nhánh 503 / 500 (Quá tải máy chủ Google)
+                if (
+                  res.status === 503 ||
+                  res.status === 500 ||
+                  errCode === 503 ||
+                  errCode === 500 ||
+                  msgLower.includes('overloaded') ||
+                  msgLower.includes('unavailable')
+                ) {
+                  lastError = new Error(`${errCode}: Nghẽn mô hình ${model.id}`);
+                  continue;
+                }
+
+                // 4. Nhánh 403 (API Key bị vô hiệu hóa / sai quyền)
+                if (
+                  res.status === 403 ||
+                  errCode === 403 ||
+                  msgLower.includes('unregistered') ||
+                  msgLower.includes('permission')
+                ) {
+                  setKeyCooldown(cleanK, 24 * 60 * 60 * 1000);
+                  lastError = new Error(
+                    `403: Key ...${cleanK.slice(-4)} bị vô hiệu hóa.`
+                  );
+                  break;
+                }
+
+                // 5. Nhánh 400 — Phân tách rõ API_KEY_INVALID vs Bad Request cú pháp (S2)
+                if (res.status === 400 || errCode === 400) {
+                  if (isInvalidApiKeyError(errObj, msgLower)) {
+                    setKeyCooldown(cleanK, 24 * 60 * 60 * 1000);
+                    lastError = new Error(
+                      `400: Key ...${cleanK.slice(-4)} không hợp lệ.`
+                    );
+                    break;
+                  }
+                  fatalBadRequest = true;
+                  lastError = new Error(
+                    `400: Lỗi cú pháp - ${errMsg || 'Bad Request'}`
+                  );
+                  break;
+                }
+
+                // 6. Các lỗi HTTP không phải JSON hoặc lỗi khác
+                if (!data && !contentType.includes('application/json')) {
+                  throw new Error(
+                    `HTTP ${res.status}: Lỗi mạng không xác định (Non-JSON)`
+                  );
+                }
+                throw new Error(
+                  errMsg || `HTTP ${res.status}: Lỗi phản hồi từ Gemini API`
+                );
+              }
+
+              if (!data?.candidates?.[0]?.content?.parts?.[0]?.text) {
+                throw new Error('AI không trả về nội dung (Response rỗng)');
+              }
+
+              finalData = data;
+              usedModelId = model.id;
+              usedApiKey = cleanK;
+              usedIsPaid = candidate.isPaid;
+
+              if (!candidate.isPaid && freeCount > 0) {
+                safeLocalStorageSet(
+                  'fc_key_pointer',
+                  String((candidate.freeIndex + 1) % freeCount)
+                );
+              }
+              break;
+            } catch (e) {
+              if (isTimedOut) {
+                const timeoutErr = createRequestTimeoutError(totalTimeoutMs);
+                if (skipRetryOnTimeout) {
+                  fatalTimeout = true;
+                  lastError = timeoutErr;
+                  break;
+                }
+                throw timeoutErr;
+              }
+              const errName =
+                e && typeof e === 'object' && 'name' in e ? String(e.name) : '';
+              const errMsg = e instanceof Error ? e.message : String(e || '');
+              if (
+                (effectiveSignal && effectiveSignal.aborted) ||
+                errName === 'AbortError' ||
+                errMsg.includes('Người dùng đã hủy')
+              ) {
+                throw e;
+              }
+              lastError = e;
+            } finally {
+              if (timeoutId) clearTimeout(timeoutId);
+              if (effectiveSignal) {
+                effectiveSignal.removeEventListener('abort', onAbort);
+              }
             }
-            throw new Error(errMsg || `HTTP ${res.status}: Lỗi phản hồi từ Gemini API`);
           }
 
-
-          if (!data?.candidates?.[0]?.content?.parts?.[0]?.text) {
-            throw new Error('AI không trả về nội dung (Response rỗng)');
+          if (finalData || hitGlobalPause || fatalBadRequest || fatalTimeout) {
+            break;
           }
+        }
 
-
-          finalData = data;
-          usedModelId = model.id;
-          usedApiKey = cleanK;
-          usedIsPaid = candidate.isPaid;
-
-
-          if (!candidate.isPaid && freeCount > 0) {
-            safeLocalStorageSet(
-              'fc_key_pointer',
-              String((candidate.freeIndex + 1) % freeCount)
-            );
-          }
+        if (finalData || hitGlobalPause || fatalBadRequest || fatalTimeout) {
           break;
-        } catch (e) {
-          if (isTimedOut) {
-            throw new Error(
-              `Hết thời gian chờ ${Math.round(dynamicTimeoutMs / 1000)}s (Bị treo ở tầng Network).`
-            );
-          }
-          const errName = e && typeof e === 'object' && 'name' in e ? String(e.name) : '';
-          const errMsg = e instanceof Error ? e.message : String(e || '');
-          if (
-            (abortSignal && abortSignal.aborted) ||
-            errName === 'AbortError' ||
-            errMsg.includes('Người dùng đã hủy')
-          ) {
-            throw e;
-          }
-          lastError = e;
-        } finally {
-          if (timeoutId) clearTimeout(timeoutId);
-          if (abortSignal) abortSignal.removeEventListener('abort', onAbort);
+        }
+
+        // [F8] Tự chờ ngắn khi cả kho Key chỉ đang bị cooldown xoay vòng ngắn <= 5.5s
+        const canWaitShortCooldown =
+          cooldownAttempt === 0 &&
+          shortestWaitMs > 0 &&
+          shortestWaitMs <= 5500 &&
+          (requestDeadline === null ||
+            requestDeadline - Date.now() > shortestWaitMs + 1500);
+
+        if (canWaitShortCooldown) {
+          await cancellableAbortableDelay(shortestWaitMs + 60, effectiveSignal);
+          continue;
+        }
+
+        break;
+      }
+
+      if (!finalData || !usedApiKey || !usedModelId) {
+        if (fatalTimeout && lastError) {
+          throw lastError;
+        }
+        if (
+          shortestWaitMs !== Infinity &&
+          shortestWaitMs > 0 &&
+          !hitGlobalPause &&
+          !fatalBadRequest
+        ) {
+          throw new Error(
+            `[API_COOLDOWN] ${contextTag}: Toàn bộ kho Key đang đóng băng. Thử lại sau ${Math.ceil(
+              shortestWaitMs / 60000
+            )} phút.`
+          );
+        }
+        if (lastError) throw lastError;
+        throw new Error('Không có Key & Mô hình AI nào khả dụng.');
+      }
+
+      RPDTracker.incrementUsage(usedApiKey, usedModelId);
+
+      // [F8] Giảm cooldown xoay vòng nhẹ giữa nhiều Free Keys từ 5000ms -> 2500ms
+      // (Vẫn > 1500ms để xoay vòng đều Key 1 <-> Key 2 mà không gây kẹt ở thẻ #3)
+      if (!usedIsPaid && freeCount > 1) {
+        setKeyCooldown(usedApiKey, 2500);
+      }
+
+      // [S1] Tuyệt đối KHÔNG ghi đè Paid Key lên slot API Key chính `fc_gemini_api_key`
+      if (!usedIsPaid) {
+        const activeStorageKey = STORAGE_KEYS?.API_KEY || 'fc_gemini_api_key';
+        if (usedApiKey !== safeStorageGet(activeStorageKey, '')) {
+          safeLocalStorageSet(activeStorageKey, usedApiKey);
         }
       }
 
-
-      if (finalData || hitGlobalPause || fatalBadRequest) break;
-    }
-
-
-    if (!finalData || !usedApiKey || !usedModelId) {
-      if (shortestWaitMs !== Infinity && shortestWaitMs > 0 && !hitGlobalPause && !fatalBadRequest) {
-        throw new Error(
-          `[API_COOLDOWN] ${contextTag}: Toàn bộ kho Key đang đóng băng. Thử lại sau ${Math.ceil(
-            shortestWaitMs / 60000
-          )} phút.`
-        );
+      // [F2] Bỏ qua ngủ cứng 2.5s trong khóa khi caller (Worker làm giàu) tự quản lý nhịp 1.5s
+      if (!skipPostDelay) {
+        const delayMs = getConfiguredDelayMs();
+        if (delayMs > 0) {
+          await /** @type {Promise<void>} */ (
+            new Promise((r) => setTimeout(() => r(undefined), delayMs))
+          );
+        }
       }
-      if (lastError) throw lastError;
-      throw new Error('Không có Key & Mô hình AI nào khả dụng.');
-    }
 
-
-    RPDTracker.incrementUsage(usedApiKey, usedModelId);
-
-
-    // Chỉ gán cooldown nhẹ 5s giữa các key khi đang xoay vòng nhiều Free Keys
-    if (!usedIsPaid && freeCount > 1) {
-      setKeyCooldown(usedApiKey, 5000);
-    }
-
-
-    // [S1] Tuyệt đối KHÔNG ghi đè Paid Key lên slot API Key chính `fc_gemini_api_key`
-    if (!usedIsPaid) {
-      const activeStorageKey = STORAGE_KEYS?.API_KEY || 'fc_gemini_api_key';
-      if (usedApiKey !== safeStorageGet(activeStorageKey, '')) {
-        safeLocalStorageSet(activeStorageKey, usedApiKey);
-      }
-    }
-
-
-    const delayMs = getConfiguredDelayMs();
-    if (delayMs > 0) {
-      await new Promise((r) => setTimeout(r, delayMs));
-    }
-
-
-    return {
-      data: finalData,
-      text: finalData.candidates[0].content.parts[0].text,
-      tokenMetadata: finalData.usageMetadata || null,
-      usedModelId,
-      usedApiKey
-    };
-  });
+      return {
+        data: finalData,
+        text: finalData.candidates[0].content.parts[0].text,
+        tokenMetadata: finalData.usageMetadata || null,
+        usedModelId,
+        usedApiKey
+      };
+    },
+    { priority, signal: effectiveSignal }
+  );
 };
-
 
 // ============================================================================
 // 1. TẢI DỮ LIỆU TỪ GOOGLE SHEETS BẰNG MẠNG LƯỚI 7 PROXY THÔNG MINH (TIMEOUT 8S)
@@ -883,7 +1126,6 @@ const executeGeminiRequest = async (payload, apiKeyOverride = null, contextTag =
 export const fetchWithFallback = async (url) => {
   if (!url) throw new Error('Đường dẫn URL trống');
 
-
   // Trích xuất chính xác gid trước khi thay thế /edit -> /export?format=csv
   let finalUrl = String(url).trim();
   if (finalUrl.includes('docs.google.com') && finalUrl.includes('/edit')) {
@@ -892,16 +1134,18 @@ export const fetchWithFallback = async (url) => {
     finalUrl = finalUrl.replace(/\/edit.*$/, `/export?format=csv&gid=${gid}`);
   }
 
-
   const expectsCsv = /[?&](format|output)=csv/i.test(finalUrl);
-  const cacheBuster = finalUrl.includes('?') ? `&cb=${Date.now()}` : `?cb=${Date.now()}`;
-
+  const cacheBuster = finalUrl.includes('?')
+    ? `&cb=${Date.now()}`
+    : `?cb=${Date.now()}`;
 
   const strategies = [
     { name: 'Direct', url: finalUrl },
     {
       name: 'AllOrigins',
-      url: `https://api.allorigins.win/raw?url=${encodeURIComponent(finalUrl + cacheBuster)}`
+      url: `https://api.allorigins.win/raw?url=${encodeURIComponent(
+        finalUrl + cacheBuster
+      )}`
     },
     {
       name: 'CorsProxyIO',
@@ -916,7 +1160,6 @@ export const fetchWithFallback = async (url) => {
     { name: 'CorsSH', url: `https://proxy.cors.sh/${finalUrl}` }
   ];
 
-
   for (const s of strategies) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
@@ -926,20 +1169,23 @@ export const fetchWithFallback = async (url) => {
         // [S3] Chặn Proxy trả HTTP 200 kèm trang HTML lỗi / captcha khi đang yêu cầu CSV
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         if (expectsCsv && ct.includes('text/html')) {
-          console.warn(`[Proxy Fallback] ${s.name} trả về HTML thay vì CSV, thử node tiếp theo...`);
+          console.warn(
+            `[Proxy Fallback] ${s.name} trả về HTML thay vì CSV, thử node tiếp theo...`
+          );
           continue;
         }
         return res;
       }
     } catch {
-      console.warn(`[Proxy Fallback] ${s.name} thất bại/quá hạn 8s, thử node tiếp theo...`);
+      console.warn(
+        `[Proxy Fallback] ${s.name} thất bại/quá hạn 8s, thử node tiếp theo...`
+      );
     } finally {
       clearTimeout(timeoutId);
     }
   }
   throw new Error('Lỗi tải dữ liệu mạng (Tất cả Proxy đều bị chặn hoặc quá hạn)');
 };
-
 
 // ============================================================================
 // 2. THĂM DÒ XUNG KÍCH (HEURISTIC PROBING - RADAR)
@@ -955,11 +1201,10 @@ export const pingGeminiKey = async (apiKey) => {
     const k = cleanApiKey(apiKey);
     if (!k) return { status: 400, ok: false, error: 'API Key trống' };
 
-
     const body = { contents: [{ parts: [{ text: "Hãy trả lời 'OK'" }] }] };
     const primaryModelId =
-      safeStorageGet(STORAGE_KEYS?.AI_MODEL || 'fc_ai_model', '') || 'gemini-3.5-flash-lite';
-
+      safeStorageGet(STORAGE_KEYS?.AI_MODEL || 'fc_ai_model', '') ||
+      'gemini-3.5-flash-lite';
 
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -972,7 +1217,6 @@ export const pingGeminiKey = async (apiKey) => {
         signal: controller.signal
       }
     );
-
 
     if (res.status === 429) {
       setKeyCooldown(k, getCooldown429Ms());
@@ -1002,7 +1246,6 @@ export const pingGeminiKey = async (apiKey) => {
   }
 };
 
-
 // ============================================================================
 // 3. GỌI API GEMINI VẠN NĂNG (HỖ TRỢ ĐẦY ĐỦ OPTIONS & ĐỒNG BỘ _tokenUsage)
 // ============================================================================
@@ -1023,13 +1266,13 @@ export const callGeminiApi = async (
   const payload = { contents: [{ parts: [{ text: prompt }] }] };
   /** @type {Record<string, any>} */
   const genConfig = {};
-
+  /** @type {GeminiRequestOptions | null} */
+  let requestOptions = null;
 
   if (schema) {
     genConfig.responseMimeType = 'application/json';
     genConfig.responseSchema = schema;
   }
-
 
   if (options && typeof options === 'object') {
     if (options.systemInstruction) {
@@ -1047,19 +1290,37 @@ export const callGeminiApi = async (
     if (typeof options.maxOutputTokens === 'number') {
       genConfig.maxOutputTokens = options.maxOutputTokens;
     }
-  }
 
+    if (
+      options.priority !== undefined ||
+      options.signal !== undefined ||
+      options.timeoutMs !== undefined ||
+      options.skipRetryOnTimeout !== undefined ||
+      options.skipPostDelay !== undefined
+    ) {
+      requestOptions = {
+        priority: options.priority,
+        signal: options.signal,
+        timeoutMs: options.timeoutMs,
+        skipRetryOnTimeout: options.skipRetryOnTimeout,
+        skipPostDelay: options.skipPostDelay
+      };
+    }
+  }
 
   if (Object.keys(genConfig).length > 0) {
     payload.generationConfig = genConfig;
   }
 
-
-  const { text, tokenMetadata } = await executeGeminiRequest(payload, apiKeyOverride, 'CallAPI');
+  const { text, tokenMetadata } = await executeGeminiRequest(
+    payload,
+    apiKeyOverride,
+    'CallAPI',
+    requestOptions
+  );
   // [S4] Trả về đồng thời `tokenMetadata` và `_tokenUsage` để khớp 100% mọi caller
   return { text, tokenMetadata, _tokenUsage: tokenMetadata };
 };
-
 
 // ============================================================================
 // 4. LÀM GIÀU THẺ TỰ ĐỘNG BẰNG AI (DYNAMIC SCHEMA & MA TRẬN THỊ GIÁC TÁCH NHÁNH)
@@ -1072,6 +1333,7 @@ export const callGeminiApi = async (
  * @param {string} [dataMode='vocab']
  * @param {string[] | string} [levelContext=[]]
  * @param {Record<string, any> | null} [existingData=null]
+ * @param {GeminiRequestOptions | null} [requestOptions=null]
  * @returns {Promise<Record<string, any>>}
  */
 export const fillCardWithAi = async (
@@ -1081,19 +1343,18 @@ export const fillCardWithAi = async (
   targetFields = null,
   dataMode = 'vocab',
   levelContext = [],
-  existingData = null
+  existingData = null,
+  requestOptions = null
 ) => {
   const safeLang = lang === 'zh' ? 'zh' : 'en';
   const cleanTermForAi = term ? String(term).replace(/\u0332/g, '') : '';
   const isSentence = dataMode === 'sentence';
   const typeLabel = isSentence ? 'CÂU VĂN' : 'TỪ VỰNG';
 
-
   const activePedagogyEngine = IoeDataEngine || null;
   const levelDictionary = /** @type {Record<string, string>} */ (
     activePedagogyEngine?.LEVEL_DICTIONARY || {}
   );
-
 
   // [F5] Multi-select Array Armor cho levelContext (chấp nhận cả string lẫn string[])
   const normalizedLevels = Array.isArray(levelContext)
@@ -1102,11 +1363,9 @@ export const fillCardWithAi = async (
       ? [levelContext.trim()]
       : [];
 
-
   /** @type {string[]} */
   let translatedLevels = [];
   let isAdvancedLevel = false;
-
 
   if (normalizedLevels.length > 0) {
     translatedLevels = normalizedLevels.map((lvl) => levelDictionary[lvl] || lvl);
@@ -1143,9 +1402,7 @@ export const fillCardWithAi = async (
     ];
   }
 
-
   const posThresholdStr = isAdvancedLevel ? '10%' : '20%';
-
 
   // Lấy luật Sư phạm động từ Ma trận (Pedagogy Routing Matrix)
   const pedagogyRules = activePedagogyEngine?.getPedagogyMatrixRule
@@ -1155,7 +1412,6 @@ export const fillCardWithAi = async (
         definition:
           'Bản dịch Tiếng Việt trực tiếp, chuẩn xác. TUYỆT ĐỐI KHÔNG giải nghĩa kiểu từ điển bách khoa.'
       };
-
 
   /** @type {Record<string, any>} */
   let propertiesToFetch = {
@@ -1181,7 +1437,6 @@ export const fillCardWithAi = async (
     grammar_type: { type: 'ARRAY', items: { type: 'STRING' } }
   };
 
-
   let requiredFields = [
     'term',
     'pronunciation',
@@ -1196,7 +1451,6 @@ export const fillCardWithAi = async (
     'grammar_type'
   ];
 
-
   if (safeLang !== 'zh') {
     delete propertiesToFetch.sinoViet;
     requiredFields = requiredFields.filter((f) => f !== 'sinoViet');
@@ -1210,11 +1464,12 @@ export const fillCardWithAi = async (
     requiredFields = requiredFields.filter((f) => f !== 'grammar_type');
   }
 
-
   let isTrimming = false;
   if (targetFields && Array.isArray(targetFields) && targetFields.length > 0) {
     isTrimming = true;
-    const mappedTargetFields = targetFields.map((f) => (f === 'image' ? 'image_keyword' : f));
+    const mappedTargetFields = targetFields.map((f) =>
+      f === 'image' ? 'image_keyword' : f
+    );
     requiredFields = requiredFields.filter((f) => mappedTargetFields.includes(f));
     if (
       !isSentence &&
@@ -1227,7 +1482,6 @@ export const fillCardWithAi = async (
       requiredFields = ['term'];
     }
   }
-
 
   const strictOrder = [
     'posAnalysis',
@@ -1252,15 +1506,18 @@ export const fillCardWithAi = async (
   propertiesToFetch = orderedProperties;
   requiredFields.sort((a, b) => strictOrder.indexOf(a) - strictOrder.indexOf(b));
 
-
   const promptKey = isSentence ? 'enrich_sentence' : 'enrich_word';
   const promptMap = /** @type {Record<string, string>} */ (DEFAULT_PROMPTS || {});
   let basePrompt = promptMap[promptKey] || 'Phân tích {term} ({lang})';
-  basePrompt = basePrompt.replace(/{term}/g, cleanTermForAi).replace(/{lang}/g, safeLang);
-
+  basePrompt = basePrompt
+    .replace(/{term}/g, cleanTermForAi)
+    .replace(/{lang}/g, safeLang);
 
   let dynamicInstruction = '';
-  if (requiredFields.includes('pronunciation') || requiredFields.includes('sinoViet')) {
+  if (
+    requiredFields.includes('pronunciation') ||
+    requiredFields.includes('sinoViet')
+  ) {
     dynamicInstruction =
       safeLang === 'zh'
         ? ' Đối với pronunciation: BẮT BUỘC xuất Pinyin. ' +
@@ -1269,7 +1526,6 @@ export const fillCardWithAi = async (
             : '')
         : ' Đối với pronunciation: BẮT BUỘC xuất chuẩn quốc tế IPA. Tuyệt đối KHÔNG xuất trường sinoViet.';
   }
-
 
   let userQuery = '';
   if (isTrimming) {
@@ -1292,15 +1548,21 @@ export const fillCardWithAi = async (
     userQuery = `Hãy phân tích toàn diện ${typeLabel} này: "${cleanTermForAi}" (Ngôn ngữ: ${safeLang}). Bắt buộc xuất đầy đủ JSON Schema đã định nghĩa.${dynamicInstruction}\n`;
   }
 
-
   // Bơm ngữ cảnh hiện có của thẻ (nghĩa, từ loại, chủ đề) để chống lệch nghĩa từ đa nghĩa
   if (existingData && typeof existingData === 'object') {
     const ctxParts = [];
     if (existingData.definition && String(existingData.definition).trim() !== '') {
-      ctxParts.push(`Nghĩa tiếng Việt hiện có: "${String(existingData.definition).trim()}"`);
+      ctxParts.push(
+        `Nghĩa tiếng Việt hiện có: "${String(existingData.definition).trim()}"`
+      );
     }
-    if (existingData.partOfSpeech && String(existingData.partOfSpeech).trim() !== '') {
-      ctxParts.push(`Từ loại hiện có: "${String(existingData.partOfSpeech).trim()}"`);
+    if (
+      existingData.partOfSpeech &&
+      String(existingData.partOfSpeech).trim() !== ''
+    ) {
+      ctxParts.push(
+        `Từ loại hiện có: "${String(existingData.partOfSpeech).trim()}"`
+      );
     }
     if (existingData.topic && String(existingData.topic).trim() !== '') {
       ctxParts.push(`Chủ đề hiện có: "${String(existingData.topic).trim()}"`);
@@ -1312,11 +1574,11 @@ export const fillCardWithAi = async (
     }
   }
 
-
   // Luôn bơm Vắc-xin Ngữ pháp cho chế độ Từ vựng khi cần phân loại từ loại
   if (
     !isSentence &&
-    (requiredFields.includes('partOfSpeech') || requiredFields.includes('posAnalysis'))
+    (requiredFields.includes('partOfSpeech') ||
+      requiredFields.includes('posAnalysis'))
   ) {
     userQuery += `\n[CÁC LỖI NGỮ PHÁP NGHIÊM CẤM]:\n`;
     const grammarRule = activePedagogyEngine?.getMicroTierGrammarRule
@@ -1324,7 +1586,6 @@ export const fillCardWithAi = async (
       : `- Chỉ phân loại theo đúng ngữ pháp ngôn ngữ gốc, tuyệt đối không vay mượn ngữ pháp bản dịch Tiếng Việt.\n`;
     userQuery += grammarRule + '\n';
   }
-
 
   if (isTrimming) {
     if (!isSentence && requiredFields.includes('posAnalysis')) {
@@ -1338,7 +1599,6 @@ export const fillCardWithAi = async (
     }
     userQuery += `${dynamicInstruction}`;
   }
-
 
   let validTagsStr = '';
   if (IoeEnumRegistry && IoeEnumRegistry.LEVEL_TO_TRAPS) {
@@ -1362,7 +1622,6 @@ export const fillCardWithAi = async (
     validTagsStr = `Chỉ xuất mã nhãn hợp lệ hoặc mảng rỗng [].`;
   }
 
-
   let fieldRules = `\n[QUY TẮC CÁC TRƯỜNG]:\n`;
   if (requiredFields.includes('pronunciation') && isSentence) {
     fieldRules += `- 'pronunciation': Phiên âm (IPA/Pinyin) TOÀN BỘ CÂU VĂN.\n`;
@@ -1376,7 +1635,8 @@ export const fillCardWithAi = async (
   }
   if (requiredFields.includes('topic')) {
     const predefinedTopics =
-      Array.isArray(activePedagogyEngine?.TOPICS) && activePedagogyEngine.TOPICS.length > 0
+      Array.isArray(activePedagogyEngine?.TOPICS) &&
+      activePedagogyEngine.TOPICS.length > 0
         ? activePedagogyEngine.TOPICS
         : [
             'Self & Body',
@@ -1389,7 +1649,9 @@ export const fillCardWithAi = async (
             'Travel & Exploration',
             'Other'
           ];
-    fieldRules += `- 'topic': Chọn CHÍNH XÁC 1 từ khóa từ: [${predefinedTopics.join(', ')}].\n`;
+    fieldRules += `- 'topic': Chọn CHÍNH XÁC 1 từ khóa từ: [${predefinedTopics.join(
+      ', '
+    )}].\n`;
   }
   if (!isSentence && requiredFields.includes('posAnalysis')) {
     fieldRules += `- 'posAnalysis' (TỜ GIẤY NHÁP): Tư duy theo chuỗi. BẮT BUỘC viết phân tích chức năng ngữ pháp TRƯỚC, sau đó mới chốt lại tỉ lệ % ở cuối cùng. [LUẬT ÉP 0%]: Nếu vi phạm [CÁC LỖI NGỮ PHÁP NGHIÊM CẤM], lập tức ép % về 0.\n`;
@@ -1400,7 +1662,9 @@ export const fillCardWithAi = async (
     } else {
       const posDifficulty =
         translatedLevels.length > 0
-          ? ` Chỉ liệt kê từ loại phổ biến, phù hợp cấp độ [${translatedLevels.join(', ')}].`
+          ? ` Chỉ liệt kê từ loại phổ biến, phù hợp cấp độ [${translatedLevels.join(
+              ', '
+            )}].`
           : ` Chỉ liệt kê từ loại phổ biến trong giao tiếp.`;
       const posFormatRule = ` Dựa vào 'posAnalysis', CHỈ xuất các từ loại >${posThresholdStr}. Dịch tên từ loại sang Tiếng Việt.`;
       const combinedPosRules = [posDifficulty, posFormatRule].join('');
@@ -1422,7 +1686,6 @@ export const fillCardWithAi = async (
     if (isSentence) {
       fieldRules += `- 'image_keyword': Cụm 3 đến 6 từ TIẾNG ANH mô tả 1 khung cảnh/hành động hữu hình minh họa cho câu văn (VD: "student studying books at wooden desk"). TUYỆT ĐỐI CẤM xuất chữ Hán, Pinyin, tiếng Việt, URL hoặc chuỗi "none"/"null".\n`;
     } else if (safeLang === 'zh') {
-      // Nhánh Ma trận Thị giác chuyên biệt cho Tiếng Trung (Tiết kiệm Token)
       fieldRules += `- 'image_keyword': Cụm 3 đến 6 từ TIẾNG ANH mô tả 1 KHUNG CẢNH HOẶC VẬT THỂ HỮU HÌNH (concrete visual scene) minh họa trực tiếp cho nghĩa chính của từ Tiếng Trung.\n`;
       fieldRules += `  1. TUYỆT ĐỐI CẤM xuất chữ Hán, Pinyin, tiếng Việt, URL, chuỗi "none"/"null", hoặc 1 từ đơn trừu tượng.\n`;
       fieldRules += `  2. CHUYỂN HÓA THỊ GIÁC THEO TỪ LOẠI TIẾNG TRUNG:\n`;
@@ -1433,7 +1696,6 @@ export const fillCardWithAi = async (
       fieldRules += `     • Lượng từ (量词) & Hư từ: BẮT BUỘC ghép vào 1-2 vật thể đại diện điển hình nhất (VD: 条 -> "long winding river and swimming fish"; 双 -> "pair of red sneakers and wooden chopsticks").\n`;
       fieldRules += `     • Thành ngữ (成语): Vẽ hình tượng nghĩa đen tạo hình hoặc tình huống hành vi thực tế (VD: 井底之蛙 -> "green frog sitting inside deep stone well").\n`;
     } else {
-      // Nhánh Ma trận Thị giác chuyên biệt cho Tiếng Anh (Tiết kiệm Token)
       fieldRules += `- 'image_keyword': Cụm 3 đến 6 từ TIẾNG ANH mô tả 1 KHUNG CẢNH HOẶC VẬT THỂ HỮU HÌNH (concrete visual scene) minh họa trực tiếp cho nghĩa chính của từ Tiếng Anh.\n`;
       fieldRules += `  1. TUYỆT ĐỐI CẤM xuất tiếng Việt, URL, ký tự đặc biệt, chuỗi "none"/"null", hoặc chỉ lặp lại 1 từ đơn trừu tượng.\n`;
       fieldRules += `  2. CHUYỂN HÓA THỊ GIÁC THEO TỪ LOẠI TIẾNG ANH:\n`;
@@ -1462,7 +1724,6 @@ export const fillCardWithAi = async (
   }
   userQuery += fieldRules;
 
-
   const payload = {
     contents: [{ parts: [{ text: userQuery }] }],
     systemInstruction: {
@@ -1484,42 +1745,51 @@ export const fillCardWithAi = async (
     }
   };
 
-
-  const { text, tokenMetadata } = await executeGeminiRequest(payload, apiKey, 'SmartFill');
-
+  const { text, tokenMetadata } = await executeGeminiRequest(
+    payload,
+    apiKey,
+    'SmartFill',
+    requestOptions
+  );
 
   const parsedRaw = parseAiJson(text);
   /** @type {Record<string, any>} */
   const parsed =
-    parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw) ? parsedRaw : {};
+    parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)
+      ? parsedRaw
+      : {};
 
-
-  // [C2] Sửa đúng regex lọc ngoặc tròn nửa rộng & toàn rộng trong âm Hán Việt
+  // [F4 / C2] Sửa đúng regex lọc ngoặc tròn nửa rộng & toàn rộng trong âm Hán Việt
   if (safeLang === 'zh' && typeof parsed.sinoViet === 'string' && parsed.sinoViet) {
     parsed.sinoViet = parsed.sinoViet
-      .replace(/.*?/g, '')
+      .replace(/\(.*?\)/g, '')
       .replace(/（.*?）/g, '')
       .trim();
   }
 
-
   /** @type {Record<string, any>} */
   const finalResult = { ...parsed, term: term };
   for (const key of Object.keys(finalResult)) {
-    if (finalResult[key] === '' || finalResult[key] === null || finalResult[key] === undefined) {
+    if (
+      finalResult[key] === '' ||
+      finalResult[key] === null ||
+      finalResult[key] === undefined
+    ) {
       delete finalResult[key];
     }
   }
   delete finalResult.posAnalysis;
   delete finalResult.image;
 
-
   // Dựng URL ảnh sạch qua buildSmartImageUrl và xóa sạch biến nháp image_keyword
   const rawImageKeyword = finalResult.image_keyword;
   delete finalResult.image_keyword;
 
-
-  if (rawImageKeyword && typeof rawImageKeyword === 'string' && rawImageKeyword.trim() !== '') {
+  if (
+    rawImageKeyword &&
+    typeof rawImageKeyword === 'string' &&
+    rawImageKeyword.trim() !== ''
+  ) {
     const smartImgUrl = buildSmartImageUrl(
       rawImageKeyword,
       safeLang === 'zh' || isSentence ? '' : cleanTermForAi,
@@ -1530,15 +1800,12 @@ export const fillCardWithAi = async (
     }
   }
 
-
   if (tokenMetadata) {
     finalResult._tokenUsage = tokenMetadata;
   }
 
-
   return finalResult;
 };
-
 
 // ============================================================================
 // 5. TẠO NHIỄU CHO GAME (QUIZ / MATCH - GIỮ TƯƠNG THÍCH NGƯỢC KIỂU ARRAY)
@@ -1561,7 +1828,6 @@ const attachTokenMetadataNonEnumerable = (arr, tokenMetadata) => {
   return safeArr;
 };
 
-
 /**
  * @param {string} baseText
  * @param {string} targetText
@@ -1583,7 +1849,6 @@ export const fetchAiDistractors = async (baseText, targetText) => {
     definition: cleanTarget
   });
 
-
   try {
     const { text, tokenMetadata } = await callGeminiApi(prompt, schema);
     const res = parseAiJson(text);
@@ -1594,7 +1859,6 @@ export const fetchAiDistractors = async (baseText, targetText) => {
   }
 };
 
-
 /**
  * @param {Array<{ term?: string, definition?: string }>} items
  * @param {string} lang
@@ -1603,7 +1867,6 @@ export const fetchAiDistractors = async (baseText, targetText) => {
 export const fetchAiDistractorsBatch = async (items, lang) => {
   const safeItems = Array.isArray(items) ? items : [];
   if (safeItems.length === 0) return [];
-
 
   const schema = {
     type: 'object',
@@ -1614,12 +1877,15 @@ export const fetchAiDistractorsBatch = async (items, lang) => {
   const itemsText = safeItems
     .map((item, index) => {
       const cleanTerm = item?.term ? String(item.term).replace(/\u0332/g, '') : '';
-      return `${index + 1}. Mục tiêu: "${cleanTerm}" (Nghĩa đúng: "${item?.definition || ''}")`;
+      return `${index + 1}. Mục tiêu: "${cleanTerm}" (Nghĩa đúng: "${
+        item?.definition || ''
+      }")`;
     })
     .join('\n');
 
-
-  const firstTerm = safeItems[0]?.term ? String(safeItems[0].term).replace(/\u0332/g, '') : '';
+  const firstTerm = safeItems[0]?.term
+    ? String(safeItems[0].term).replace(/\u0332/g, '')
+    : '';
   const isSentenceMode = isSentenceText(firstTerm);
   const promptKey = isSentenceMode ? 'match_sentence' : 'match_word';
   const prompt = resolvePromptTemplate(promptKey, {
@@ -1627,7 +1893,6 @@ export const fetchAiDistractorsBatch = async (items, lang) => {
     fullLang,
     count: safeItems.length
   });
-
 
   try {
     const { text, tokenMetadata } = await callGeminiApi(prompt, schema);
@@ -1638,7 +1903,6 @@ export const fetchAiDistractorsBatch = async (items, lang) => {
     return [];
   }
 };
-
 
 // ============================================================================
 // 6. GIẢI THÍCH NGỮ PHÁP (GRAMMAR EXPLAIN)
@@ -1652,11 +1916,13 @@ export const fetchAiDistractorsBatch = async (items, lang) => {
 export const explainSentenceGrammar = async (sentence, lang, apiKey) => {
   const safeLang = lang === 'zh' ? 'zh' : 'en';
   const cleanSentence = sentence ? String(sentence).replace(/\u0332/g, '') : '';
-  const prompt = resolvePromptTemplate('grammar', { sentence: cleanSentence, lang: safeLang });
+  const prompt = resolvePromptTemplate('grammar', {
+    sentence: cleanSentence,
+    lang: safeLang
+  });
   const { text, tokenMetadata } = await callGeminiApi(prompt, null, apiKey);
   return { text: cleanAiText(text), _tokenUsage: tokenMetadata };
 };
-
 
 export const GeminiApiService = {
   withApiLock,
@@ -1676,13 +1942,10 @@ export const GeminiApiService = {
   explainSentenceGrammar
 };
 
-
 if (typeof window !== 'undefined') {
   window.GeminiApiService = GeminiApiService;
   window.RPDTracker = RPDTracker;
   window.Utils = Object.assign(window.Utils || {}, GeminiApiService);
 }
 
-
 export default GeminiApiService;
-

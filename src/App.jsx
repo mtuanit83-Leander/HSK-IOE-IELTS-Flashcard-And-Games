@@ -1,32 +1,34 @@
 // ============================================================================
 // FILE 84/85: src/App.jsx
 // NGUỒN GỐC: Tầng 7 (Block 7.1 - Version 1.15)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 24/11/2026 - 22:00 (GMT+7)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 29/11/2026 - 13:18 (GMT+7)
 // NHIỆM VỤ: Điểm lắp ráp chính (Main Entry Point), điều phối Layout
-//           (Trái/Giữa/Phải), Learn/Game View và hệ thống 15 Modals;
-//           vá trọn vẹn 3/3 lỗi Hợp đồng Props (ApiKeyModal, NotebookModal,
-//           LinkManagerModal), diệt 1/1 lỗi HIGH localStorage.setItem trần qua
-//           Utils.safeLocalStorageSet, tĩnh hóa nền Tailwind và gia cố Toast.
+//           (Trái/Giữa/Phải), Learn/Game View và hệ thống 15 Modals.
+//           Nâng cấp Ver 1.1 (Chốt V6.0 — Đồng bộ Công tắc 2 & Zero-TSC):
+//           1. Import bổ sung `AiEnrichAllSwitch` từ `Controls.jsx (Ver 1.0)`.
+//           2. Nối trọn vẹn 4 props mới (`AiEnrichAllSwitch`, `isAiEnrichAll`,
+//              `setIsAiEnrichAll`, `enrichWorkerStatus`) vào
+//              `FlashcardDisplay (Ver 1.2)`.
+//           3. Hoàn thiện JSDoc kiểu cho bảng màu tĩnh & callback chuẩn
+//              0 lỗi `tsc --noEmit` và giữ nguyên Radar 0/0/0/0.
+//           4. Kế thừa 100% Ver 1.0: Hợp đồng Props chuẩn 15 Modals,
+//              `Utils.safeLocalStorageSet`, tĩnh hóa nền Tailwind và Toast an toàn.
 // ============================================================================
-
 
 import React, { useContext } from 'react';
 import { AppContext, AppProvider, useAppContext } from '@/context/AppContext';
 import { Utils } from '@/utils/helpers';
 
-
-// Common & Layout Components (Giai đoạn 4A)
-import { AiModeSwitch } from '@/components/common/Controls';
+// Common & Layout Components (Giai đoạn 4A & V6.0)
+import { AiModeSwitch, AiEnrichAllSwitch } from '@/components/common/Controls';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { FlashcardDisplay } from '@/components/layout/FlashcardDisplay';
 import { ControlBar } from '@/components/layout/ControlBar';
 import { BottomNav } from '@/components/layout/BottomNav';
 
-
 // Game Router (Giai đoạn 5A)
 import { GameView } from '@/features/games/GameView';
-
 
 // Feature Modals (Giai đoạn 4B)
 import { HanziWriterModal } from '@/components/modals/HanziWriterModal';
@@ -43,22 +45,21 @@ import { WordSelectorModal, HanziSelectorModal } from '@/components/modals/Helpe
 import { HelpModal } from '@/components/modals/HelpModal';
 import { ExamPoolManagerModal } from '@/components/modals/ExamPoolManagerModal';
 
-
 // Bảng tra cứu tĩnh màu nền ứng dụng (chống Tailwind CSS purge class động)
+/** @type {Record<string, string>} */
 const APP_BG_CLASSES = {
   red: 'bg-red-50',
   sky: 'bg-sky-50'
 };
 
-
 // Bảng tra cứu tĩnh màu nền Toast
+/** @type {Record<string, string>} */
 const TOAST_BG_CLASSES = {
   error: 'bg-red-500',
   success: 'bg-green-500',
   warning: 'bg-orange-500',
   info: 'bg-gray-800'
 };
-
 
 const MainAppContent = () => {
   const {
@@ -71,7 +72,6 @@ const MainAppContent = () => {
     handleSmartBookmark,
     handleUpdateCards
   } = useAppContext();
-
 
   // ============================================================================
   // 1. CHỐT CHẶN CƠ SỞ DỮ LIỆU INDEXEDDB (EARLY RETURN)
@@ -87,13 +87,11 @@ const MainAppContent = () => {
     );
   }
 
-
   // ============================================================================
   // 2. TÍNH TOÁN RENDER, MÀU CHỦ ĐẠO & BỐ CỤC KHÔNG GIAN
   // ============================================================================
   const appMainColor = coreState.lang === 'zh' ? 'red' : 'sky';
   const appBgClass = APP_BG_CLASSES[appMainColor] || APP_BG_CLASSES.sky;
-
 
   const notebookCount = Array.isArray(coreState.notebook)
     ? coreState.notebook.length
@@ -105,13 +103,15 @@ const MainAppContent = () => {
     ? coreState.incorrectList.length
     : 0;
 
-
   // Fallback mở hộp thoại API Key an toàn cho Learn Mode
   const handleMissingKey =
     actions?.onMissingKey || (() => coreState.setShowApiKeyModal(true));
 
-
   // Lưu cài đặt liên kết qua Utils.safeLocalStorageSet (diệt lỗi HIGH Quota)
+  /**
+   * @param {string} key
+   * @param {any} value
+   */
   const handleSaveLinkSetting = (key, value) => {
     if (!key || typeof key !== 'string') return;
     const cleanValue =
@@ -120,7 +120,6 @@ const MainAppContent = () => {
         : value == null
         ? ''
         : value;
-
 
     const saved = Utils.safeLocalStorageSet(key, cleanValue);
     if (saved) {
@@ -133,13 +132,11 @@ const MainAppContent = () => {
     }
   };
 
-
   let alignClass = 'mx-auto';
   let mainParentClass =
     'flex-1 w-full max-w-7xl mx-auto p-4 flex flex-col overflow-y-scroll overflow-x-hidden custom-scrollbar pb-6';
   let bottomWrapperClass =
     'w-full max-w-4xl px-4 mb-3 transition-all duration-500 ease-in-out ';
-
 
   if (coreState.viewMode === 'learn' && coreState.layoutAlign) {
     if (coreState.layoutAlign === 'left') {
@@ -154,7 +151,6 @@ const MainAppContent = () => {
   }
   bottomWrapperClass += alignClass;
 
-
   // Chuẩn hóa an toàn dữ liệu Toast (chấp nhận cả chuỗi lẫn object { text, message, type })
   const toastContent =
     typeof coreState.toast === 'string'
@@ -166,12 +162,10 @@ const MainAppContent = () => {
       : 'info';
   const toastBgClass = TOAST_BG_CLASSES[toastType] || TOAST_BG_CLASSES.info;
 
-
   // ============================================================================
   // 3. VIEW ROUTING (LEARN MODE vs GAME MODE)
   // ============================================================================
   let mainContent = null;
-
 
   if (coreState.viewMode === 'game') {
     mainContent = (
@@ -179,7 +173,7 @@ const MainAppContent = () => {
         state={state}
         setters={setters}
         actions={actions}
-        t={actions?.t || ((k) => k)}
+        t={actions?.t || ((/** @type {string} */ k) => k)}
         mainColor="indigo"
         isAiMode={coreState.isAiModeGame}
         setAiMode={coreState.setIsAiModeGame}
@@ -252,6 +246,10 @@ const MainAppContent = () => {
             getCardStyle={actions?.getCardStyle}
             isAiMode={coreState.isAiModeLearn}
             setAiMode={coreState.setIsAiModeLearn}
+            isAiEnrichAll={coreState.isAiEnrichAll}
+            setIsAiEnrichAll={coreState.setIsAiEnrichAll}
+            AiEnrichAllSwitch={AiEnrichAllSwitch}
+            enrichWorkerStatus={state?.enrichWorkerStatus}
             t={actions?.t}
             onMissingKey={handleMissingKey}
             isLoading={coreState.isAiLoading}
@@ -275,7 +273,6 @@ const MainAppContent = () => {
       </div>
     );
   }
-
 
   // ============================================================================
   // 3.5. WIDGET TÙY CHỈNH LAYOUT CĂN LỀ (TRÁI / GIỮA / PHẢI)
@@ -310,7 +307,6 @@ const MainAppContent = () => {
           </svg>
         </button>
 
-
         <button
           type="button"
           onClick={() => coreState.setLayoutAlign('center')}
@@ -337,7 +333,6 @@ const MainAppContent = () => {
             <line x1={4} y1={18} x2={20} y2={18} />
           </svg>
         </button>
-
 
         <button
           type="button"
@@ -368,7 +363,6 @@ const MainAppContent = () => {
       </div>
     ) : null;
 
-
   // ============================================================================
   // 4. BẢNG ĐIỀU KHIỂN ĐÁY (CONTROL BAR + BOTTOM NAV)
   // ============================================================================
@@ -397,7 +391,7 @@ const MainAppContent = () => {
         </div>
       )}
       <BottomNav
-        onNavigate={(mode) => {
+        onNavigate={(/** @type {string} */ mode) => {
           if (mode === 'learn') coreState.setViewMode('learn');
           if (mode === 'game') coreState.setViewMode('game');
           if (mode === 'settings') coreState.setShowSettings(true);
@@ -411,7 +405,6 @@ const MainAppContent = () => {
     </div>
   ) : null;
 
-
   // ============================================================================
   // 5. MAIN LAYOUT & MODALS (KHỚP 100% HỢP ĐỒNG PROPS)
   // ============================================================================
@@ -422,7 +415,6 @@ const MainAppContent = () => {
       {layoutWidget}
       <div className={mainParentClass}>{mainContent}</div>
       {bottomArea}
-
 
       {coreState.showSettings && (
         <SettingsModal
@@ -447,7 +439,6 @@ const MainAppContent = () => {
         />
       )}
 
-
       {coreState.showApiKeyModal && (
         <ApiKeyModal
           isOpen={true}
@@ -459,7 +450,6 @@ const MainAppContent = () => {
           t={actions?.t}
         />
       )}
-
 
       {coreState.showNotebook && (
         <NotebookModal
@@ -479,7 +469,6 @@ const MainAppContent = () => {
           dataMode={coreState.dataMode}
         />
       )}
-
 
       {coreState.showLinkManager && (
         <LinkManagerModal
@@ -505,7 +494,6 @@ const MainAppContent = () => {
         />
       )}
 
-
       {coreState.showManual && (
         <ManualInputModal
           isOpen={true}
@@ -517,7 +505,6 @@ const MainAppContent = () => {
           mainColor={appMainColor}
         />
       )}
-
 
       {coreState.showIncorrectModal && (
         <IncorrectModal
@@ -533,7 +520,6 @@ const MainAppContent = () => {
         />
       )}
 
-
       {coreState.showMastered && (
         <MasteredModal
           isOpen={true}
@@ -545,7 +531,6 @@ const MainAppContent = () => {
           mainColor={appMainColor}
         />
       )}
-
 
       {coreState.showWordSelect && (
         <WordSelectorModal
@@ -559,7 +544,6 @@ const MainAppContent = () => {
         />
       )}
 
-
       {coreState.showHelp && (
         <HelpModal
           isOpen={true}
@@ -569,17 +553,14 @@ const MainAppContent = () => {
         />
       )}
 
-
       {coreState.showHanziSelector && (
         <HanziSelectorModal
           isOpen={true}
           onClose={actions?.handleCloseHanziSelector}
           text={coreState.wordSelectTarget}
           onSelect={actions?.handleStartWriting}
-        
         />
       )}
-
 
       {coreState.showHanziWriter && (
         <HanziWriterModal
@@ -590,7 +571,6 @@ const MainAppContent = () => {
           mainColor={appMainColor}
         />
       )}
-
 
       {coreState.showAiChat && (
         <AiChatModal
@@ -603,7 +583,6 @@ const MainAppContent = () => {
         />
       )}
 
-
       {coreState.showSaveLoadModal && (
         <SaveLoadModal
           isOpen={true}
@@ -615,7 +594,6 @@ const MainAppContent = () => {
         />
       )}
 
-
       {coreState.showExamPoolManager && (
         <ExamPoolManagerModal
           isOpen={true}
@@ -624,7 +602,6 @@ const MainAppContent = () => {
           examPoolData={examPoolData}
         />
       )}
-
 
       {coreState.showAiConfigModal && (
         <AiConfigModal
@@ -635,7 +612,6 @@ const MainAppContent = () => {
           mainColor={appMainColor}
         />
       )}
-
 
       {toastContent && (
         <div
@@ -650,7 +626,6 @@ const MainAppContent = () => {
   );
 };
 
-
 export const App = () => {
   const existingContext = useContext(AppContext);
   if (existingContext) {
@@ -663,6 +638,4 @@ export const App = () => {
   );
 };
 
-
 export default App;
-

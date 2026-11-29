@@ -1,24 +1,23 @@
 // ============================================================================
 // FILE 75/85: src/hooks/useCoreState.js
 // NGUỒN GỐC: Tầng 6 - Block 6.1 (Core State - Version 2.4)
-// PHIÊN BẢN: Ver 1.3
-// NGÀY GIỜ NÂNG CẤP: 28/11/2026 - 22:05 (GMT+7)
+// PHIÊN BẢN: Ver 1.4
+// NGÀY GIỜ NÂNG CẤP: 29/11/2026 - 12:35 (GMT+7)
 // NHIỆM VỤ: Quản lý toàn bộ State gốc, layoutAlign, khởi tạo & tự động di cư
 //           4 Kho Master Data sang IndexedDB + RAM Mirror 0ms (FcDB),
 //           vận hành Động cơ "Vòi nước" tách bạch tuyệt đối Từ Vựng <-> Câu Văn,
 //           chốt chặn chống ghi đè chéo EN <-> CN, bảo vệ uiLang ('vi'|'en'|'zh'),
 //           chống lỗi Regex link Publish CSV và giữ trạng thái Shuffle an toàn.
-//           Nâng cấp Ver 1.3 (Hotfix Tải API Key Google Sheet — Diệt KEY-1, KEY-2, KEY-4):
-//           1. [KEY-1] Thay Regex cũ chặn dấu "." trong Auto-load API Key bằng bộ lọc
-//              chuẩn `isValidApiKeyCandidate` & `extractApiKeysFromText`, hỗ trợ trọn vẹn
-//              cả API Key định dạng mới có dấu chấm (`AQ.Ab8RN...`) lẫn cũ (`AIzaSy...`),
-//              đồng thời chặn tiêu đề cột thuần chữ, chuỗi ngày giờ thuần số & tên file.
-//           2. [KEY-2] Nâng cấp `resolveApiKeySheetFetchUrl` gọt ngoặc kép/khoảng trắng
-//              hai đầu và bảo toàn tham số Tab `gid` (`&gid=...`) khi chuyển sang GViz CSV.
-//           3. [KEY-4] Đồng bộ fallback khóa URL Sheet về `'fc_apikey_sheet_url'` (giữ đọc
-//              dự phòng `'fc_apikey_sheet'`), bảo toàn Key đang chọn khi F5 nếu vẫn còn
-//              trong Pool, và đồng bộ dọn khóa legacy `'fc_apikey'` khi xóa sạch `apiKey`.
-//           4. Giữ nguyên 100% Ver 1.2: Radar 0/0/0/0, 0 lỗi tsc --noEmit, 100% ES Modules.
+//           Nâng cấp Ver 1.4 (Tính năng Công tắc 2 — Làm giàu Ngầm Vòng lặp Vô hạn V6.0):
+//           1. Bổ sung State độc lập `isAiEnrichAll` & `setIsAiEnrichAll` (mặc định
+//              `false`, không lưu localStorage để chống tự chạy đốt RPD sau F5),
+//              kèm chốt tự tắt an toàn ngay khi chuyển ngôn ngữ học (EN <-> ZH).
+//           2. Vá lỗi bỏ sót xuất khẩu 3 state Hanzi (`showHanziSelector`,
+//              `showHanziWriter`, `currentHanziChar`) trong object trả về của
+//              `useCoreState`, đồng bộ 100% với `App.jsx`, `useAppLogic.js` và
+//              cổng Soft-Pause của `useAiLogic.js`.
+//           3. Bảo toàn 100% Ver 1.3: Hotfix tải API Key `AQ.*` (`KEY-1/2/4`),
+//              Radar 0/0/0/0, 0 lỗi `tsc --noEmit` và 100% ES Modules.
 // ============================================================================
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -434,7 +433,9 @@ export const useCoreState = () => {
   const [isAiLoading, setIsAiLoading] = useState(false);
 
   // AI Modes & Pending Actions
+  // [Ver 1.4] isAiEnrichAll: Công tắc 2 — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (luôn reset false khi F5)
   const [isAiModeLearn, setIsAiModeLearn] = useState(false);
+  const [isAiEnrichAll, setIsAiEnrichAll] = useState(false);
   const [isAiModeGame, setIsAiModeGame] = useState(false);
   const [resetPending, setResetPending] = useState(false);
 
@@ -760,6 +761,7 @@ export const useCoreState = () => {
     // Cầu dao bảo vệ: Chỉ reset các trạng thái khi THỰC SỰ đổi ngôn ngữ
     if (isLangChanged) {
       setHydratedUserLang(null);
+      setIsAiEnrichAll(false);
       setCurrentCardIndex(0);
       setIsFlipped(false);
       setIsContentHidden(false);
@@ -1144,12 +1146,16 @@ export const useCoreState = () => {
     showAiChat,
     showHelp,
     showSaveLoadModal,
+    showHanziSelector,
+    showHanziWriter,
+    currentHanziChar,
     showExamPoolManager,
     showAiConfigModal,
     wordSelectTarget,
     toast,
     isAiLoading,
     isAiModeLearn,
+    isAiEnrichAll,
     isAiModeGame,
     resetPending,
     importUrl,
@@ -1208,6 +1214,7 @@ export const useCoreState = () => {
     setToast,
     setIsAiLoading,
     setIsAiModeLearn,
+    setIsAiEnrichAll,
     setIsAiModeGame,
     setResetPending,
     setImportUrl,

@@ -1,29 +1,33 @@
 // ============================================================================
 // FILE 32/85: src/components/layout/FlashcardDisplay.jsx
 // NGUỒN GỐC: tang_3.js (Block 3.2 - Version 1.13)
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 28/11/2026 - 06:36 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 29/11/2026 - 13:12 (GMT+7)
 // NHIỆM VỤ: Thẻ lật 3D, ô gõ kiểm tra từ vựng (vá lỗi placeholder Scramble),
 //           nhảy thẻ nhanh, hiển thị ảnh minh họa bổ trợ bằng React State
 //           (tự ẩn khung & căn giữa chữ khi lỗi, referrerPolicy="no-referrer",
 //           Thumbnail mặt sau tự nhường chỗ cho Analysis) và 4 nút SRS.
-//           Nâng cấp Ver 1.1 (Lượt 5.2 - Zero-TSC Polish):
-//           1. Diệt trọn 9/9 lỗi tsc --noEmit (8× TS2339 + 1× TS2559): chuẩn hóa
-//              JSDoc props & safeSettings, thu hẹp HTMLElement cho .blur(), và
-//              ép kiểu React.CSSProperties cho biến CSS '--fc-scale'.
-//           2. Diệt D1 (IME Protection): chặn kích hoạt chấm gõ phím / nhảy thẻ
-//              khi nhấn Enter xác nhận bộ gõ Tiếng Trung / Tiếng Việt (isComposing)
-//              và chuẩn hóa NFC trong handleCheckTyping.
-//           3. Diệt D2 (Cached Broken Image): tự phát hiện ảnh lỗi từ cache
-//              (imgEl.complete && imgEl.naturalWidth === 0) để ẩn khung pulse ngay.
-//           4. Diệt D3 (Tailwind JIT & Clean Architecture): tĩnh hóa toàn bộ màu
-//              sắc qua FLASHCARD_COLOR_THEMES, gỡ sạch fallback window.Utils.*,
-//              dọn sạch focus timer khi unmount và bổ sung type="button" A11y.
+//           Nâng cấp Ver 1.2 (Chốt V6.0 — 2 Công tắc AI & Nhãn Worker Mini):
+//           1. Tích hợp Công tắc 2 (`AiEnrichAllSwitch`) đặt gọn cạnh Công tắc 1
+//              (`AiModeSwitch`) tại góc trên bên phải mặt trước thẻ học.
+//           2. Bổ sung nhãn trạng thái siêu gọn (`enrichWorkerStatus`):
+//              - Chế độ Ngầm Vô hạn: `✨ V1 · 12/85`, `⏳ 1.5s · 12/85`,
+//                `⏸️ Nhường AI · 12/85`, `⏳ Thử lại 15s`, `✅ Đủ 85/85`.
+//              - Chế độ Thông minh PA 1: `✨ Đang xử lý...`, `⏳ Nghỉ 1.5s`,
+//                `⏸️ Nhường AI` (ẩn ở pha `dwell` chống nháy khi lướt thẻ).
+//           3. Tách bạch hoàn toàn `isLoading` của nút AI mặt sau khỏi Worker
+//              ngầm (F12): không bao giờ khóa nút Giải thích ngữ pháp khi Công
+//              tắc 2 đang chạy; bảo vệ chống đè chữ trên Mobile (F15).
+//           4. Kế thừa 100% Ver 1.1: 0/0/0/0 Radar, 0 lỗi tsc --noEmit, IME
+//              Protection, Cached Broken Image & bảng màu tĩnh Tailwind JIT.
 // ============================================================================
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Icons } from '../common/Icons';
-import { AiModeSwitch as DefaultAiModeSwitch } from '../common/Controls';
+import {
+  AiModeSwitch as DefaultAiModeSwitch,
+  AiEnrichAllSwitch as DefaultAiEnrichAllSwitch
+} from '../common/Controls';
 import {
   Utils,
   detectSentence,
@@ -122,6 +126,20 @@ const FLASHCARD_COLOR_THEMES = {
 };
 
 /**
+ * Bảng màu tĩnh cho nhãn trạng thái Worker AI mini (chống Tailwind JIT purge)
+ * @type {Record<string, string>}
+ */
+const WORKER_BADGE_THEMES = {
+  allEnriching: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  allCooldown: 'bg-emerald-50/80 text-emerald-600 border-emerald-200',
+  allStandby: 'bg-green-50 text-green-700 border-green-200',
+  allBackoff: 'bg-orange-50 text-orange-700 border-orange-200',
+  paused: 'bg-amber-50 text-amber-700 border-amber-200',
+  smartEnriching: 'bg-purple-50 text-purple-700 border-purple-200',
+  smartCooldown: 'bg-purple-50/80 text-purple-600 border-purple-200'
+};
+
+/**
  * Kiểm tra đường dẫn ảnh hợp lệ (hỗ trợ http/https/data:image)
  * @param {any} val
  * @returns {boolean}
@@ -195,6 +213,103 @@ const resolveCardImageUrl = (rawImage, isSentence) => {
 };
 
 /**
+ * Tính toán nhãn trạng thái siêu gọn cho Worker làm giàu tự động (V6.0)
+ * @param {boolean} isAiMode
+ * @param {boolean} isAiEnrichAll
+ * @param {Record<string, any> | null} workerStatus
+ * @returns {{ text: string, title: string, className: string } | null}
+ */
+const buildWorkerBadge = (isAiMode, isAiEnrichAll, workerStatus) => {
+  if ((!isAiMode && !isAiEnrichAll) || !workerStatus) return null;
+
+  const mode = String(workerStatus.mode || 'idle');
+  const status = String(workerStatus.status || 'idle');
+  if (status === 'idle' || status === 'dwell') return null;
+
+  const passNum = Number(workerStatus.passNumber) || 1;
+  const doneCnt = Number(workerStatus.completedCount) || 0;
+  const totalCnt = Number(workerStatus.totalCount) || 0;
+  const skippedCnt = Number(workerStatus.skippedInPassCount) || 0;
+  const currentTerm = String(workerStatus.currentTerm || '').trim();
+  const waitSec = Number(workerStatus.waitSec) || 0;
+  const waitLabel = waitSec > 0 ? `${waitSec}s` : '1.5s';
+
+  // Nhánh 1: Công tắc 2 (Làm giàu ngầm vòng lặp vô hạn)
+  if (isAiEnrichAll && mode === 'all') {
+    if (status === 'enriching') {
+      return {
+        text: `✨ V${passNum} · ${doneCnt}/${totalCnt}`,
+        title: currentTerm
+          ? `Vòng ${passNum} (${doneCnt}/${totalCnt}${
+              skippedCnt > 0 ? `, tạm bỏ qua ${skippedCnt}` : ''
+            }): Đang làm giàu "${currentTerm}"`
+          : `Vòng ${passNum}: Đang làm giàu (${doneCnt}/${totalCnt})`,
+        className: WORKER_BADGE_THEMES.allEnriching
+      };
+    }
+    if (status === 'cooldown') {
+      return {
+        text: `⏳ ${waitLabel} · ${doneCnt}/${totalCnt}`,
+        title: `Nghỉ làm nguội ${waitLabel} trước thẻ kế tiếp (Vòng ${passNum}, ${doneCnt}/${totalCnt})`,
+        className: WORKER_BADGE_THEMES.allCooldown
+      };
+    }
+    if (status === 'paused') {
+      return {
+        text: `⏸️ Nhường AI · ${doneCnt}/${totalCnt}`,
+        title:
+          'Đang tạm dừng mềm nhường AI tương tác / Hộp thoại (tự chạy tiếp khi hoàn tất)',
+        className: WORKER_BADGE_THEMES.paused
+      };
+    }
+    if (status === 'standby') {
+      return {
+        text: `✅ Đủ ${doneCnt}/${totalCnt}`,
+        title: `Đã làm giàu đủ ${doneCnt}/${totalCnt} thẻ — Đang chờ thẻ mới (0% CPU)`,
+        className: WORKER_BADGE_THEMES.allStandby
+      };
+    }
+    if (status === 'backoff') {
+      return {
+        text: `⏳ Thử lại ${waitLabel}`,
+        title: `Giãn nhịp chờ ${waitLabel} trước khi bắt đầu Vòng ${passNum} thử lại các thẻ nghẽn (${doneCnt}/${totalCnt})`,
+        className: WORKER_BADGE_THEMES.allBackoff
+      };
+    }
+    return null;
+  }
+
+  // Nhánh 2: Chỉ Công tắc 1 (Làm giàu thông minh PA 1)
+  if (isAiMode && !isAiEnrichAll && mode === 'smart') {
+    if (status === 'enriching') {
+      return {
+        text: '✨ Đang xử lý...',
+        title: currentTerm
+          ? `AI thông minh đang bổ sung cho "${currentTerm}"`
+          : 'AI thông minh đang bổ sung thẻ...',
+        className: WORKER_BADGE_THEMES.smartEnriching
+      };
+    }
+    if (status === 'cooldown') {
+      return {
+        text: `⏳ Nghỉ ${waitLabel}`,
+        title: `Nghỉ làm nguội ${waitLabel} trước thẻ kế tiếp`,
+        className: WORKER_BADGE_THEMES.smartCooldown
+      };
+    }
+    if (status === 'paused') {
+      return {
+        text: '⏸️ Nhường AI',
+        title: 'Đang tạm dừng mềm nhường AI tương tác / Hộp thoại',
+        className: WORKER_BADGE_THEMES.paused
+      };
+    }
+  }
+
+  return null;
+};
+
+/**
  * Component hiển thị Thẻ học 3D trung tâm (FlashcardDisplay)
  * @param {Record<string, any>} props
  */
@@ -210,10 +325,14 @@ export const FlashcardDisplay = ({
   getCardStyle = undefined,
   isAiMode = false,
   setAiMode = undefined,
+  isAiEnrichAll = false,
+  setIsAiEnrichAll = undefined,
+  enrichWorkerStatus = null,
   t = (/** @type {string} */ k) => k,
   onMissingKey = undefined,
   isLoading = false,
   AiModeSwitch = DefaultAiModeSwitch,
+  AiEnrichAllSwitch = DefaultAiEnrichAllSwitch,
   onEnrichCard = undefined,
   onNext = undefined,
   onPrev = undefined,
@@ -252,6 +371,21 @@ export const FlashcardDisplay = ({
   const resolvedImageUrl = useMemo(
     () => resolveCardImageUrl(currentCard?.image, isSentence),
     [currentCard?.image, isSentence]
+  );
+
+  // Nhãn trạng thái siêu gọn cho Worker AI (V6.0)
+  const workerBadge = useMemo(
+    () => buildWorkerBadge(Boolean(isAiMode), Boolean(isAiEnrichAll), enrichWorkerStatus),
+    [isAiMode, isAiEnrichAll, enrichWorkerStatus]
+  );
+
+  // Icon quay riêng cho Công tắc 1 (không bị kích hoạt khi Công tắc 2 đang chạy)
+  const isSmartSwitchLoading = Boolean(
+    isLoading ||
+      (isAiMode &&
+        !isAiEnrichAll &&
+        enrichWorkerStatus?.mode === 'smart' &&
+        enrichWorkerStatus?.status === 'enriching')
   );
 
   // Quản lý vòng đời tải ảnh bằng React State (xóa sổ lỗi khung trắng & lệch chữ)
@@ -496,7 +630,7 @@ export const FlashcardDisplay = ({
   };
 
   // Kích hoạt làm giàu hoặc phân tích ngữ pháp thông minh ở mặt sau thẻ
-  // Truyền silent = false khi bấm thủ công để bật loading, hiển thị Toast & không rò rỉ Rejection
+  // Truyền silent = false khi bấm thủ công để bật loading (priority: 'high'), hiển thị Toast & không rò rỉ Rejection
   /** @param {React.MouseEvent} e */
   const handleSmartBackAiAction = (e) => {
     e.stopPropagation();
@@ -675,16 +809,44 @@ export const FlashcardDisplay = ({
           }}
         >
           {/* ================= MẶT TRƯỚC (FRONT FACE) ================= */}
-          <div className="fc-face fc-front flex flex-col items-center justify-between p-6 border-2 border-gray-100">
-            {!isFlipped && AiModeSwitch && (
-              <AiModeSwitch
-                isAiMode={isAiMode}
-                setAiMode={setAiMode}
-                t={t}
-                onMissingKey={onMissingKey}
-                isLoading={isLoading}
-                className="absolute top-3 right-3 z-50"
-              />
+          <div className="fc-face fc-front relative flex flex-col items-center justify-between p-5 sm:p-6 border-2 border-gray-100">
+            {/* Cụm 2 Công tắc AI & Nhãn trạng thái Worker siêu gọn (Góc trên bên phải) */}
+            {!isFlipped && (AiModeSwitch || AiEnrichAllSwitch) && (
+              <div
+                data-testid="ai-switches-group"
+                className="absolute top-2.5 right-2.5 z-50 flex flex-col items-end gap-1 max-w-[70%]"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center gap-0.5 sm:gap-1">
+                  {AiModeSwitch && (
+                    <AiModeSwitch
+                      isAiMode={isAiMode}
+                      setAiMode={setAiMode}
+                      t={t}
+                      onMissingKey={onMissingKey}
+                      isLoading={isSmartSwitchLoading}
+                    />
+                  )}
+                  {AiEnrichAllSwitch && typeof setIsAiEnrichAll === 'function' && (
+                    <AiEnrichAllSwitch
+                      isEnrichAll={isAiEnrichAll}
+                      setIsEnrichAll={setIsAiEnrichAll}
+                      onMissingKey={onMissingKey}
+                      workerStatus={enrichWorkerStatus}
+                    />
+                  )}
+                </div>
+
+                {workerBadge && (
+                  <div
+                    data-testid="ai-worker-badge"
+                    title={workerBadge.title}
+                    className={`px-2 py-0.5 rounded-full border text-[10px] font-bold leading-tight shadow-sm truncate max-w-[170px] sm:max-w-[230px] select-none transition-colors ${workerBadge.className}`}
+                  >
+                    {workerBadge.text}
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Tính năng nhảy thẻ nhanh (Quick Jump) */}
@@ -732,8 +894,8 @@ export const FlashcardDisplay = ({
                 )}
             </div>
 
-            {/* Nội dung chính mặt trước */}
-            <div className="flex-1 flex flex-col md:flex-row items-center justify-center w-full relative min-h-[150px]">
+            {/* Nội dung chính mặt trước (chừa khoảng đệm an toàn phía trên chống che chữ trên Mobile) */}
+            <div className="flex-1 flex flex-col md:flex-row items-center justify-center w-full relative min-h-[150px] mt-4 sm:mt-2">
               {!delayedHidden ? (
                 <>
                   <div
@@ -847,7 +1009,7 @@ export const FlashcardDisplay = ({
 
           {/* ================= MẶT SAU (BACK FACE) ================= */}
           <div
-            className={`fc-face fc-back ${theme.backFace} flex flex-col items-center justify-between pt-6 px-6 pb-2 border-2`}
+            className={`fc-face fc-back relative ${theme.backFace} flex flex-col items-center justify-between pt-6 px-6 pb-2 border-2`}
           >
             {/* Huy hiệu chu kỳ SRS ở góc trên bên trái */}
             {isSrsEnabled && (

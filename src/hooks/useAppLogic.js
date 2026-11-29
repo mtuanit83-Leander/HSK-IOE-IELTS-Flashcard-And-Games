@@ -1,25 +1,27 @@
 // ============================================================================
 // FILE 82/85: src/hooks/useAppLogic.js
 // NGUỒN GỐC: Tầng 6 - Block 6.4 (Main Controller - Version 1.09)
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 21/11/2026 - 10:09 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 29/11/2026 - 13:16 (GMT+7)
 // NHIỆM VỤ: "Switchboard" điều phối toàn cục. Hợp nhất AI Logic (6.2),
 //           Data I/O (6.3), Study Progress (6.5), AI Curator (6.6),
 //           Mock Test Logic (6.7) và Exam Pool Logic (6.8).
-//           Nâng cấp Ver 1.1 theo Phác đồ 6 Hạng mục (DanhGiaCode.md):
-//           1. Đồng bộ khóa phiên mySessionId === speakSessionIdRef.current
-//              cho safeOnEnd() ở cả u.onend, u.onerror và catch (0% zombie).
-//           2. Tự động dừng Auto-Play & TTS khi chuyển ngữ cảnh (handleReviewWithGame,
-//              handleExitStudyMode, tắt Shuffle và chuyển tab rời Learn qua BottomNav).
-//           3. Chặn lặp phím (e.repeat) cho phím công tắc (gọi e.preventDefault()
-//              trước e.repeat với Space để chống cuộn trang khi giữ phím).
-//           4. Bọc try/catch đầy đủ cho toggleBatterySaver (WakeLock an toàn).
-//           5. Nâng cấp extractRetryKey & removeFromRetryBag theo từng gameType
-//              khớp 1:1 Validator của db.js (listening, reading, fillblank, oddoneout).
-//           6. Thay cờ đơn bằng pendingRetryPersistMapRef (Map<lang, bag>) chống
-//              race condition ghi đè chéo phân vùng ngôn ngữ trên IndexedDB.
+//           Nâng cấp Ver 1.2 (Chốt V6.0 — Đồng bộ Công tắc 2 & Zero-TSC):
+//           1. Xuất khẩu `enrichWorkerStatus` từ `useAiLogic (Ver 1.5)` vào
+//              `state` để `App.jsx` truyền xuống `FlashcardDisplay (Ver 1.2)`.
+//           2. Đồng bộ đầy đủ `isAiEnrichAll`, `isAiModeLearn`, `dataMode`,
+//              `currentLevel`, `currentTopic`, `viewMode`, `apiKey`, `aiConfig`
+//              vào `latestStateRef` (truy cập tức thì 0ms cho các Sub-Hooks).
+//           3. Chủ động tắt Công tắc 2 (`setIsAiEnrichAll(false)`) ngay 0ms
+//              khi đổi ngữ cảnh bộ thẻ (`handleReviewWithGame`,
+//              `handleExitStudyMode`, rời tab `learn`), nhưng giữ nguyên độc
+//              lập hoàn toàn khi Next/Prev/Jump/Shuffle/Auto-Play.
+//           4. Dọn sạch 100% fallback legacy `window.UI_TEXT` / `window.FcDB`
+//              sang ES Module thuần & bổ sung JSDoc chuẩn 0 lỗi `tsc --noEmit`.
+//           5. Kế thừa 100% Ver 1.1: Khiên WAV 15s + khóa phiên `speakSessionIdRef`,
+//              chặn `e.repeat`, `WakeLock` try/catch, Túi Nháp khớp 1:1 `db.js`
+//              & `pendingRetryPersistMapRef` chống race condition đa ngôn ngữ.
 // ============================================================================
-
 
 import { useRef, useEffect, useCallback, useMemo } from 'react';
 import { UI_TEXT } from '@/config/i18n';
@@ -33,12 +35,10 @@ import { useAiCurator } from './useAiCurator';
 import { useExamLogic } from './useExamLogic';
 import { useExamPoolLogic } from './useExamPoolLogic';
 
-
 // ============================================================================
 // MODULE HELPERS: CHUẨN HÓA UNICODE NFC & BỘ KHÓA TÚI NHÁP 10/10 MINI-GAMES
 // ============================================================================
 const HANZI_REGEX = /[\u4e00-\u9fff]/;
-
 
 const SPECIALIZED_RETRY_GAMES = new Set([
   'oddoneout',
@@ -48,20 +48,32 @@ const SPECIALIZED_RETRY_GAMES = new Set([
   'reading'
 ]);
 
-
+/**
+ * Chuẩn hóa khóa văn bản theo Unicode NFC + trim + lowercase
+ * @param {any} val
+ * @returns {string}
+ */
 const normalizeKey = (val) => {
   if (val === undefined || val === null) return '';
   const str = String(val).trim().toLowerCase();
   return typeof str.normalize === 'function' ? str.normalize('NFC') : str;
 };
 
-
+/**
+ * Chuẩn hóa chữ ký mảng từ (dùng phân biệt bộ từ trong game OddOneOut)
+ * @param {any} words
+ * @returns {string}
+ */
 const normalizeWordSignature = (words) => {
   if (!Array.isArray(words)) return '';
   return words.map((w) => normalizeKey(w)).join('|');
 };
 
-
+/**
+ * Chọn chuỗi không rỗng đầu tiên trong danh sách ứng viên
+ * @param {Array<any>} candidates
+ * @returns {string}
+ */
 const pickFirstNonEmptyString = (candidates) => {
   for (const val of candidates) {
     if (typeof val === 'string' && val.trim()) {
@@ -71,11 +83,14 @@ const pickFirstNonEmptyString = (candidates) => {
   return '';
 };
 
-
-// Trích xuất khóa định danh chính theo từng gameType — khớp 1:1 với db.js
+/**
+ * Trích xuất khóa định danh chính theo từng gameType — khớp 1:1 với db.js
+ * @param {any} item
+ * @param {string} [gameType='']
+ * @returns {string}
+ */
 const extractRetryKey = (item, gameType = '') => {
   if (!item || typeof item !== 'object') return '';
-
 
   switch (gameType) {
     case 'listening':
@@ -138,8 +153,12 @@ const extractRetryKey = (item, gameType = '') => {
   }
 };
 
-
-// Lấy tập toàn bộ khóa ứng viên chuẩn hóa NFC để removeFromRetryBag không bao giờ lệch khóa
+/**
+ * Lấy tập toàn bộ khóa ứng viên chuẩn hóa NFC để removeFromRetryBag không bao giờ lệch khóa
+ * @param {any} item
+ * @param {string} [gameType='']
+ * @returns {string[]}
+ */
 const getRetryCandidateKeys = (item, gameType = '') => {
   if (!item || typeof item !== 'object') return [];
   const rawList = [
@@ -155,6 +174,7 @@ const getRetryCandidateKeys = (item, gameType = '') => {
     item.questionText,
     item.passageContext
   ];
+  /** @type {Set<string>} */
   const keySet = new Set();
   for (const val of rawList) {
     const k = normalizeKey(val);
@@ -163,15 +183,20 @@ const getRetryCandidateKeys = (item, gameType = '') => {
   return Array.from(keySet);
 };
 
-
-// Tự động đẩy (hoist) top-level term & definition để tương thích 100% Validator dòng 41 của db.js
+/**
+ * Tự động đẩy (hoist) top-level term & definition để tương thích 100% Validator của db.js
+ * @param {string} gameType
+ * @param {Record<string, any>} questionData
+ * @returns {Record<string, any>}
+ */
 const normalizeRetryItem = (gameType, questionData) => {
   const cloned = { ...questionData };
   const nestedOrigin =
     cloned.origin && typeof cloned.origin === 'object' ? cloned.origin : null;
   const nestedQuestion =
-    cloned.question && typeof cloned.question === 'object' ? cloned.question : null;
-
+    cloned.question && typeof cloned.question === 'object'
+      ? cloned.question
+      : null;
 
   if (!SPECIALIZED_RETRY_GAMES.has(gameType)) {
     const rawTerm =
@@ -189,7 +214,6 @@ const normalizeRetryItem = (gameType, questionData) => {
       nestedOrigin?.meaning ||
       '';
 
-
     if (typeof rawTerm === 'string' && rawTerm.trim()) {
       cloned.term = rawTerm.trim();
     }
@@ -201,17 +225,20 @@ const normalizeRetryItem = (gameType, questionData) => {
     }
   }
 
-
   return cloned;
 };
-
 
 // ============================================================================
 // [AUDIO WAKE LOCK] KHIÊN SƯỞI ẤM ÂM THANH LIÊN TỤC (15s WAV LOOP)
 // ============================================================================
+/**
+ * Khởi tạo luồng WAV 10Hz siêu trầm lặp vô tận để giữ loa Bluetooth không bị ngủ
+ * @returns {HTMLAudioElement | null}
+ */
 const createTingAudio = () => {
-  if (typeof window !== 'undefined' && window.fc_tingAudio) {
-    return window.fc_tingAudio;
+  const win = typeof window !== 'undefined' ? /** @type {any} */ (window) : null;
+  if (win && win.fc_tingAudio) {
+    return win.fc_tingAudio;
   }
   try {
     const sampleRate = 44100;
@@ -220,13 +247,16 @@ const createTingAudio = () => {
     const buffer = new ArrayBuffer(44 + numSamples * 2);
     const view = new DataView(buffer);
 
-
-    const writeString = (dataView, offset, string) => {
-      for (let i = 0; i < string.length; i++) {
-        dataView.setUint8(offset + i, string.charCodeAt(i));
+    /**
+     * @param {DataView} dataView
+     * @param {number} offset
+     * @param {string} str
+     */
+    const writeString = (dataView, offset, str) => {
+      for (let i = 0; i < str.length; i++) {
+        dataView.setUint8(offset + i, str.charCodeAt(i));
       }
     };
-
 
     // Viết Header chuẩn cho file .WAV
     writeString(view, 0, 'RIFF');
@@ -243,7 +273,6 @@ const createTingAudio = () => {
     writeString(view, 36, 'data');
     view.setUint32(40, numSamples * 2, true);
 
-
     // Tạo sóng Sine 10Hz với âm lượng không đổi 5% (không fade-out)
     for (let i = 0; i < numSamples; i++) {
       const timeSec = i / sampleRate;
@@ -252,15 +281,14 @@ const createTingAudio = () => {
       view.setInt16(44 + i * 2, sample, true);
     }
 
-
     const blob = new Blob([buffer], { type: 'audio/wav' });
     const audio = new Audio(URL.createObjectURL(blob));
     audio.setAttribute('playsinline', 'true');
     audio.setAttribute('webkit-playsinline', 'true');
     audio.preload = 'auto';
     audio.loop = true; // Lặp vô tận tạo lớp Khiên bền vững
-    if (typeof window !== 'undefined') {
-      window.fc_tingAudio = audio;
+    if (win) {
+      win.fc_tingAudio = audio;
     }
     return audio;
   } catch (e) {
@@ -269,15 +297,15 @@ const createTingAudio = () => {
   }
 };
 
-
 const playTing = () => {
   try {
+    const win = typeof window !== 'undefined' ? /** @type {any} */ (window) : null;
     const audio = createTingAudio();
     if (audio) {
       // Hủy đồng hồ hẹn giờ tắt khiên (nếu có)
-      if (typeof window !== 'undefined' && window.fc_tingAudioTimeout) {
-        clearTimeout(window.fc_tingAudioTimeout);
-        window.fc_tingAudioTimeout = null;
+      if (win && win.fc_tingAudioTimeout) {
+        clearTimeout(win.fc_tingAudioTimeout);
+        win.fc_tingAudioTimeout = null;
       }
       // Chỉ gọi play() nếu luồng đang ngủ. Nếu đang mở thì tái sử dụng!
       if (audio.paused) {
@@ -295,38 +323,41 @@ const playTing = () => {
   }
 };
 
-
 // Hàm đóng khiên an toàn bằng kỹ thuật Debounce 3.5 giây
 const releaseShieldDebounced = () => {
   if (typeof window === 'undefined') return;
-  if (window.fc_tingAudioTimeout) clearTimeout(window.fc_tingAudioTimeout);
-  window.fc_tingAudioTimeout = setTimeout(() => {
-    window.fc_tingAudioTimeout = null;
-    if (window.fc_tingAudio) window.fc_tingAudio.pause();
+  const win = /** @type {any} */ (window);
+  if (win.fc_tingAudioTimeout) clearTimeout(win.fc_tingAudioTimeout);
+  win.fc_tingAudioTimeout = setTimeout(() => {
+    win.fc_tingAudioTimeout = null;
+    if (win.fc_tingAudio) win.fc_tingAudio.pause();
   }, 3500);
 };
-
 
 // Cắt khiên tức thời (dùng khi người dùng chủ động bấm Dừng / Mute / Unmount)
 const stopShieldImmediately = () => {
   if (typeof window === 'undefined') return;
-  if (window.fc_tingAudioTimeout) {
-    clearTimeout(window.fc_tingAudioTimeout);
-    window.fc_tingAudioTimeout = null;
+  const win = /** @type {any} */ (window);
+  if (win.fc_tingAudioTimeout) {
+    clearTimeout(win.fc_tingAudioTimeout);
+    win.fc_tingAudioTimeout = null;
   }
-  if (window.fc_tingAudio) {
+  if (win.fc_tingAudio) {
     try {
-      window.fc_tingAudio.pause();
+      win.fc_tingAudio.pause();
     } catch {
       // Bỏ qua an toàn
     }
   }
 };
 
-
 // ============================================================================
 // MAIN HOOK: useAppLogic
 // ============================================================================
+/**
+ * Tổng đài điều phối toàn cục (Switchboard) kết nối CoreState và 6 Sub-Hooks
+ * @param {Record<string, any>} core
+ */
 export const useAppLogic = (core) => {
   // 1. LẤY CORE STATE & STABLE SETTERS
   const {
@@ -358,6 +389,7 @@ export const useAppLogic = (core) => {
     setIsBatterySaverMode,
     setIsMuted,
     setIsShuffle,
+    setIsAiEnrichAll,
     setGlobalRetryBag,
     setIncorrectList,
     setShowIncorrectModal,
@@ -383,7 +415,6 @@ export const useAppLogic = (core) => {
     autoPlayTimeoutRef
   } = core;
 
-
   // Derived State
   const mainColor = lang === 'zh' ? 'red' : 'sky';
   const isCurrentCardInNotebookDerived = useMemo(() => {
@@ -392,14 +423,16 @@ export const useAppLogic = (core) => {
     return notebook.some((n) => normalizeKey(n?.term) === currentTermKey);
   }, [cards, currentCardIndex, notebook]);
 
-
   // Ref nội bộ quản lý phiên đọc đơn điệu, dừng chủ động, timer điều hướng & hàng đợi ghi Túi Nháp
   const speakSessionIdRef = useRef(0);
   const explicitStopRef = useRef(false);
-  const navTimeoutsRef = useRef(new Set());
-  const pendingRetryPersistMapRef = useRef(new Map());
+  const navTimeoutsRef = useRef(
+    /** @type {Set<ReturnType<typeof setTimeout>>} */ (new Set())
+  );
+  const pendingRetryPersistMapRef = useRef(
+    /** @type {Map<string, Record<string, any>>} */ (new Map())
+  );
   const prevViewModeRef = useRef(viewMode);
-
 
   // Theo dõi trạng thái mở Modal qua Ref để không phải gỡ/gắn lại keydown listener liên tục
   const isAnyModalOpenRef = useRef(false);
@@ -421,10 +454,20 @@ export const useAppLogic = (core) => {
       core.showAiConfigModal
   );
 
-
   // [VÁ LỖI ĐỨT CÁP THU HOẠCH] Proxy Pattern truyền hàm thu hoạch vào useExamLogic
-  const handleAutoHarvestToPoolRef = useRef(null);
+  const handleAutoHarvestToPoolRef = useRef(
+    /** @type {((item: any, targetLang?: any, level?: any, topic?: any, typeToHarvest?: any) => void) | null} */ (
+      null
+    )
+  );
   const harvestProxy = useCallback(
+    /**
+     * @param {any} item
+     * @param {any} targetLang
+     * @param {any} level
+     * @param {any} topic
+     * @param {any} typeToHarvest
+     */
     (item, targetLang, level, topic, typeToHarvest) => {
       if (handleAutoHarvestToPoolRef.current) {
         handleAutoHarvestToPoolRef.current(
@@ -439,10 +482,8 @@ export const useAppLogic = (core) => {
     []
   );
 
-
   // [MOCK TEST ERA] Khởi tạo ExamLogic tại cấp cao nhất để giữ State khi chuyển Tab
   const examLogic = useExamLogic(apiKey, harvestProxy);
-
 
   // Ref Isolation Pattern: Phong ấn State để dùng trong các hàm Async (Đồng bộ tức thời 0ms)
   const latestStateRef = useRef({
@@ -464,9 +505,16 @@ export const useAppLogic = (core) => {
     aiHarvestPool,
     globalRetryBag,
     isDbReady,
-    lang
+    lang,
+    dataMode: core.dataMode,
+    currentLevel: core.currentLevel,
+    currentTopic: core.currentTopic,
+    viewMode,
+    apiKey,
+    aiConfig: core.aiConfig,
+    isAiModeLearn: Boolean(core.isAiModeLearn),
+    isAiEnrichAll: Boolean(core.isAiEnrichAll)
   });
-
 
   latestStateRef.current = {
     cards,
@@ -487,9 +535,16 @@ export const useAppLogic = (core) => {
     aiHarvestPool,
     globalRetryBag,
     isDbReady,
-    lang
+    lang,
+    dataMode: core.dataMode,
+    currentLevel: core.currentLevel,
+    currentTopic: core.currentTopic,
+    viewMode,
+    apiKey,
+    aiConfig: core.aiConfig,
+    isAiModeLearn: Boolean(core.isAiModeLearn),
+    isAiEnrichAll: Boolean(core.isAiEnrichAll)
   };
-
 
   // Helper quản lý bộ hẹn giờ điều hướng thẻ 150ms (chống rò rỉ & stale snapshot)
   const clearPendingNavTimeouts = useCallback(() => {
@@ -497,25 +552,33 @@ export const useAppLogic = (core) => {
     navTimeoutsRef.current.clear();
   }, []);
 
-
-  const scheduleNavTimeout = useCallback((fn, delay = 150) => {
-    const id = setTimeout(() => {
-      navTimeoutsRef.current.delete(id);
-      fn();
-    }, delay);
-    navTimeoutsRef.current.add(id);
-    return id;
-  }, []);
-
+  const scheduleNavTimeout = useCallback(
+    /**
+     * @param {() => void} fn
+     * @param {number} [delay=150]
+     */
+    (fn, delay = 150) => {
+      const id = setTimeout(() => {
+        navTimeoutsRef.current.delete(id);
+        fn();
+      }, delay);
+      navTimeoutsRef.current.add(id);
+      return id;
+    },
+    []
+  );
 
   // ==========================================================================
   // 2. UTILITY FUNCTIONS (t, showToast, getCardStyle, speak, stopSpeaking)
   // ==========================================================================
   const t = useCallback(
+    /**
+     * @param {string} key
+     * @param {Record<string, any>} [params={}]
+     * @returns {string}
+     */
     (key, params = {}) => {
-      const textDict =
-        UI_TEXT || (typeof window !== 'undefined' ? window.UI_TEXT : null);
-      if (!textDict) return key;
+      const textDict = /** @type {Record<string, any>} */ (UI_TEXT || {});
       const dict = textDict[uiLang] || textDict.en || {};
       let text = dict[key] || key;
       if (typeof text === 'string' && params && typeof params === 'object') {
@@ -528,13 +591,16 @@ export const useAppLogic = (core) => {
     [uiLang]
   );
 
-
   // Chuẩn hóa Toast: luôn đảm bảo `text` là String thuần (diệt 100% bẫy Object crash React)
   const showToast = useCallback(
+    /**
+     * @param {any} message
+     * @param {string} [type='success']
+     */
     (message, type = 'success') => {
       let normalizedText = 'Thông báo';
-      let normalizedType = typeof type === 'string' && type.trim() ? type : 'success';
-
+      let normalizedType =
+        typeof type === 'string' && type.trim() ? type : 'success';
 
       if (typeof message === 'string') {
         normalizedText = message;
@@ -547,14 +613,16 @@ export const useAppLogic = (core) => {
         normalizedText = String(message);
       }
 
-
       setToast({ text: normalizedText, type: normalizedType, id: Date.now() });
     },
     [setToast]
   );
 
-
   const getCardStyle = useCallback(
+    /**
+     * @param {boolean} [isBack=false]
+     * @returns {Record<string, any>}
+     */
     (isBack = false) => {
       const fallbackSize = isBack ? 1.25 : 3;
       const rawSize = Number(
@@ -566,7 +634,7 @@ export const useAppLogic = (core) => {
           ? rawSize
           : fallbackSize;
 
-
+      /** @type {Record<string, any>} */
       const style = {
         fontSize: `${size}rem`,
         fontWeight: settings?.fontWeight || 'bold'
@@ -590,15 +658,19 @@ export const useAppLogic = (core) => {
     [settings]
   );
 
-
   // Đại phẫu speak(): chốt chặn safeRate/safePitch, smart overload callback & khóa phiên đơn điệu
   const speak = useCallback(
+    /**
+     * @param {any} text
+     * @param {any} [rate=null]
+     * @param {any} [voice=null]
+     * @param {any} [onEnd=null]
+     */
     (text, rate = null, voice = null, onEnd = null) => {
       // Tương thích ngược thông minh: nếu bất kỳ Mini-Game nào truyền nhầm callback vào vị trí 2/3
       let resolvedRate = rate;
       let resolvedVoice = voice;
       let resolvedOnEnd = onEnd;
-
 
       if (typeof resolvedRate === 'function') {
         resolvedOnEnd = resolvedRate;
@@ -608,7 +680,6 @@ export const useAppLogic = (core) => {
         resolvedOnEnd = resolvedVoice;
         resolvedVoice = null;
       }
-
 
       let ended = false;
       const safeOnEnd = () => {
@@ -623,16 +694,13 @@ export const useAppLogic = (core) => {
         }
       };
 
-
       explicitStopRef.current = false;
       const mySessionId = ++speakSessionIdRef.current;
-
 
       if (audioTimeoutRef?.current) {
         clearTimeout(audioTimeoutRef.current);
         audioTimeoutRef.current = null;
       }
-
 
       const cleanText =
         typeof text === 'string'
@@ -641,12 +709,10 @@ export const useAppLogic = (core) => {
           ? String(text)
           : '';
 
-
       if (!cleanText) {
         safeOnEnd();
         return;
       }
-
 
       if (latestStateRef.current.isMuted) {
         const simulatedDuration = 1200 + cleanText.length * 80;
@@ -664,12 +730,10 @@ export const useAppLogic = (core) => {
         return;
       }
 
-
       if (typeof window === 'undefined' || !window.speechSynthesis) {
         safeOnEnd();
         return;
       }
-
 
       // Kích hoạt "Khiên Sưởi Ấm Liên Tục" trước khi đọc TTS
       playTing();
@@ -680,13 +744,11 @@ export const useAppLogic = (core) => {
         // Bỏ qua an toàn
       }
 
-
       const createAndSpeak = () => {
         if (audioTimeoutRef) audioTimeoutRef.current = null;
         if (explicitStopRef.current || mySessionId !== speakSessionIdRef.current) {
           return;
         }
-
 
         const currentSettings = latestStateRef.current.settings || {};
         const defaultRate =
@@ -697,7 +759,6 @@ export const useAppLogic = (core) => {
             ? currentSettings.rate
             : 0.9;
 
-
         const safeRate =
           typeof resolvedRate === 'number' &&
           Number.isFinite(resolvedRate) &&
@@ -705,7 +766,6 @@ export const useAppLogic = (core) => {
           resolvedRate <= 2.5
             ? resolvedRate
             : defaultRate;
-
 
         const safePitch =
           typeof currentSettings.pitch === 'number' &&
@@ -715,14 +775,11 @@ export const useAppLogic = (core) => {
             ? currentSettings.pitch
             : 1;
 
-
         const u = new SpeechSynthesisUtterance(cleanText);
-        window.fc_currentUtterance = u;
-
+        /** @type {any} */ (window).fc_currentUtterance = u;
 
         const detectedLang = HANZI_REGEX.test(cleanText) ? 'zh-CN' : 'en-US';
         u.lang = detectedLang;
-
 
         const availableVoices =
           Array.isArray(voices) && voices.length > 0
@@ -731,7 +788,6 @@ export const useAppLogic = (core) => {
             ? window.speechSynthesis.getVoices() || []
             : [];
 
-
         let v =
           resolvedVoice &&
           typeof resolvedVoice === 'object' &&
@@ -739,14 +795,17 @@ export const useAppLogic = (core) => {
             ? resolvedVoice
             : null;
 
-
         if (!v && availableVoices.length > 0) {
           const langPrefix = detectedLang.split('-')[0];
           if (currentSettings.selectedVoice) {
             const pref = availableVoices.find(
               (vo) => vo && vo.name === currentSettings.selectedVoice
             );
-            if (pref && typeof pref.lang === 'string' && pref.lang.startsWith(langPrefix)) {
+            if (
+              pref &&
+              typeof pref.lang === 'string' &&
+              pref.lang.startsWith(langPrefix)
+            ) {
               v = pref;
             }
           }
@@ -754,22 +813,21 @@ export const useAppLogic = (core) => {
             v =
               availableVoices.find((x) => x && x.lang === detectedLang) ||
               availableVoices.find(
-                (x) => x && typeof x.lang === 'string' && x.lang.startsWith(langPrefix)
+                (x) =>
+                  x && typeof x.lang === 'string' && x.lang.startsWith(langPrefix)
               ) ||
               null;
           }
         }
 
-
         if (v) u.voice = v;
         u.rate = safeRate;
         u.pitch = safePitch;
 
-
         const handleSpeechSettled = () => {
           // Chỉ thu hồi Khiên WAV 15s & bắn callback nếu đây đúng là phiên đọc mới nhất!
           if (mySessionId === speakSessionIdRef.current) {
-            window.fc_currentUtterance = null;
+            /** @type {any} */ (window).fc_currentUtterance = null;
             releaseShieldDebounced();
             if (!explicitStopRef.current) {
               safeOnEnd();
@@ -777,10 +835,8 @@ export const useAppLogic = (core) => {
           }
         };
 
-
         u.onend = handleSpeechSettled;
         u.onerror = handleSpeechSettled;
-
 
         try {
           window.speechSynthesis.speak(u);
@@ -789,7 +845,6 @@ export const useAppLogic = (core) => {
           handleSpeechSettled();
         }
       };
-
 
       if (audioTimeoutRef) {
         audioTimeoutRef.current = setTimeout(createAndSpeak, 300);
@@ -800,12 +855,10 @@ export const useAppLogic = (core) => {
     [voices, audioTimeoutRef]
   );
 
-
   const stopSpeaking = useCallback(() => {
     explicitStopRef.current = true;
     speakSessionIdRef.current += 1;
     stopShieldImmediately();
-
 
     if (typeof window !== 'undefined') {
       try {
@@ -813,7 +866,7 @@ export const useAppLogic = (core) => {
       } catch {
         // Bỏ qua an toàn
       }
-      window.fc_currentUtterance = null;
+      /** @type {any} */ (window).fc_currentUtterance = null;
     }
     if (audioTimeoutRef?.current) {
       clearTimeout(audioTimeoutRef.current);
@@ -824,7 +877,6 @@ export const useAppLogic = (core) => {
       autoPlayTimeoutRef.current = null;
     }
   }, [audioTimeoutRef, autoPlayTimeoutRef]);
-
 
   // Dọn đồng bộ toàn bộ trạng thái Auto-Play / Lật thẻ / TTS của màn hình Học Thẻ
   const resetLearnPlaybackState = useCallback(() => {
@@ -843,15 +895,16 @@ export const useAppLogic = (core) => {
     stopSpeaking
   ]);
 
-
-  // Tự động dừng Auto-Play & TTS của màn hình Học Thẻ khi người dùng chuyển tab qua BottomNav
+  // Tự động dừng Auto-Play, TTS & Công tắc 2 (V6.0) khi người dùng rời màn hình Học Thẻ qua BottomNav
   useEffect(() => {
     if (prevViewModeRef.current === 'learn' && viewMode !== 'learn') {
       resetLearnPlaybackState();
+      if (typeof setIsAiEnrichAll === 'function') {
+        setIsAiEnrichAll(false);
+      }
     }
     prevViewModeRef.current = viewMode;
-  }, [viewMode, resetLearnPlaybackState]);
-
+  }, [viewMode, resetLearnPlaybackState, setIsAiEnrichAll]);
 
   // Cleanup toàn bộ timer & Khiên âm thanh khi unmount
   useEffect(() => {
@@ -860,7 +913,6 @@ export const useAppLogic = (core) => {
       stopSpeaking();
     };
   }, [clearPendingNavTimeouts, stopSpeaking]);
-
 
   // ==========================================================================
   // 3. NAVIGATION (ĐIỀU HƯỚNG THẺ & PLAYBACK CONTROLS)
@@ -871,7 +923,6 @@ export const useAppLogic = (core) => {
     setIsContentHidden(false);
     stopSpeaking();
 
-
     scheduleNavTimeout(() => {
       const {
         cards: currentCards,
@@ -879,9 +930,7 @@ export const useAppLogic = (core) => {
         currentCardIndex: idx
       } = latestStateRef.current;
 
-
       if (!Array.isArray(currentCards) || currentCards.length === 0) return;
-
 
       if (currentShuffle) {
         if (idx >= currentCards.length - 1) {
@@ -890,12 +939,12 @@ export const useAppLogic = (core) => {
           setCurrentCardIndex(0);
           showToast('Đã đi hết 1 vòng! Đang xáo trộn lại bộ bài.', 'info');
         } else {
-          setCurrentCardIndex((prev) =>
+          setCurrentCardIndex((/** @type {number} */ prev) =>
             Math.min(prev + 1, currentCards.length - 1)
           );
         }
       } else {
-        setCurrentCardIndex((prev) => (prev + 1) % currentCards.length);
+        setCurrentCardIndex((/** @type {number} */ prev) => (prev + 1) % currentCards.length);
       }
     }, 150);
   }, [
@@ -909,19 +958,17 @@ export const useAppLogic = (core) => {
     stopSpeaking
   ]);
 
-
   const handlePrev = useCallback(() => {
     clearPendingNavTimeouts();
     setIsFlipped(false);
     setIsContentHidden(false);
     stopSpeaking();
 
-
     scheduleNavTimeout(() => {
       const { cards: currentCards } = latestStateRef.current;
       if (!Array.isArray(currentCards) || currentCards.length === 0) return;
       const len = currentCards.length;
-      setCurrentCardIndex((prev) => (((prev - 1) % len) + len) % len);
+      setCurrentCardIndex((/** @type {number} */ prev) => (((prev - 1) % len) + len) % len);
     }, 150);
   }, [
     clearPendingNavTimeouts,
@@ -932,13 +979,13 @@ export const useAppLogic = (core) => {
     stopSpeaking
   ]);
 
-
   const handleJumpToCard = useCallback(
+    /** @param {string | number} inputNumber */
     (inputNumber) => {
       clearPendingNavTimeouts();
       const { cards: currentCards } = latestStateRef.current;
       if (!Array.isArray(currentCards) || currentCards.length === 0) return;
-      const targetIndex = parseInt(inputNumber, 10) - 1;
+      const targetIndex = parseInt(String(inputNumber), 10) - 1;
       if (
         !Number.isNaN(targetIndex) &&
         targetIndex >= 0 &&
@@ -958,7 +1005,6 @@ export const useAppLogic = (core) => {
       stopSpeaking
     ]
   );
-
 
   const toggleAutoPlay = useCallback(() => {
     if (latestStateRef.current.isAutoPlaying) {
@@ -985,13 +1031,11 @@ export const useAppLogic = (core) => {
     stopSpeaking
   ]);
 
-
   const handleStopAutoPlay = useCallback(() => {
     resetLearnPlaybackState();
     setCurrentCardIndex(0);
     showToast('Đã dừng và quay về đầu!', 'info');
   }, [resetLearnPlaybackState, setCurrentCardIndex, showToast]);
-
 
   const toggleBatterySaver = useCallback(async () => {
     try {
@@ -1012,7 +1056,6 @@ export const useAppLogic = (core) => {
     }
   }, [setIsBatterySaverMode, showToast]);
 
-
   // Loại bỏ 100% side-effect khỏi React state updater & cắt Khiên âm thanh đầy đủ khi Mute
   const handleToggleMute = useCallback(() => {
     const newState = !latestStateRef.current.isMuted;
@@ -1026,18 +1069,18 @@ export const useAppLogic = (core) => {
     );
   }, [setIsMuted, showToast, stopSpeaking]);
 
-
   // Tham chiếu ổn định vĩnh viễn (đọc từ latestStateRef chống re-bind keydown)
+  // Bảo toàn 100% Công tắc 2 đang chạy ngầm khi bật/tắt Shuffle (V6.0)
   const handleToggleShuffle = useCallback(() => {
     const s = latestStateRef.current;
     const nextState = !s.isShuffle;
     setIsShuffle(nextState);
 
-
     if (nextState) {
       showToast('Đã bật trộn bài', 'info');
     } else {
       resetLearnPlaybackState();
+      /** @type {Array<any>} */
       let originalData = [];
       if (s.studySourceName && s.studySourceName.includes('Sổ tay cần nhớ')) {
         originalData = Array.isArray(s.incorrectList) ? s.incorrectList : [];
@@ -1062,7 +1105,6 @@ export const useAppLogic = (core) => {
     showToast
   ]);
 
-
   // ==========================================================================
   // 4. RETRY BAG APIS (QUẢN LÝ TÚI NHÁP TOÀN CỤC — KHỚP 1:1 VỚI db.js)
   // ==========================================================================
@@ -1070,26 +1112,24 @@ export const useAppLogic = (core) => {
   useEffect(() => {
     if (!isDbReady || pendingRetryPersistMapRef.current.size === 0) return;
 
-
-    const dbInstance =
-      FcDB || (typeof window !== 'undefined' ? window.FcDB : null);
-    if (!dbInstance || typeof dbInstance.set !== 'function') return;
-
+    if (!FcDB || typeof FcDB.set !== 'function') return;
 
     const entries = Array.from(pendingRetryPersistMapRef.current.entries());
     pendingRetryPersistMapRef.current.clear();
 
-
     entries.forEach(([targetLang, bagSnapshot]) => {
       const safeTargetLang = targetLang === 'zh' ? 'zh' : 'en';
-      dbInstance
-        .set('fc_global_retry_bag_' + safeTargetLang, bagSnapshot)
-        .catch(() => {});
+      FcDB.set('fc_global_retry_bag_' + safeTargetLang, bagSnapshot).catch(
+        () => {}
+      );
     });
   }, [globalRetryBag, isDbReady]);
 
-
   const addToRetryBag = useCallback(
+    /**
+     * @param {string} gameType
+     * @param {Record<string, any>} questionData
+     */
     (gameType, questionData) => {
       if (!gameType || !questionData || typeof questionData !== 'object') return;
       const normalizedItem = normalizeRetryItem(gameType, questionData);
@@ -1097,18 +1137,15 @@ export const useAppLogic = (core) => {
       const targetKey = normalizeKey(termToCheck);
       if (!targetKey) return;
 
-
       const safeLang = latestStateRef.current.lang === 'zh' ? 'zh' : 'en';
 
-
-      setGlobalRetryBag((prev) => {
+      setGlobalRetryBag((/** @type {any} */ prev) => {
         const safePrev = prev && typeof prev === 'object' ? prev : {};
         const currentBag = Array.isArray(safePrev[gameType])
           ? safePrev[gameType]
           : [];
 
-
-        const isDup = currentBag.some((item) => {
+        const isDup = currentBag.some((/** @type {any} */ item) => {
           const itemKey = normalizeKey(extractRetryKey(item, gameType));
           if (!itemKey) return false;
           if (
@@ -1125,9 +1162,7 @@ export const useAppLogic = (core) => {
           return itemKey === targetKey;
         });
 
-
         if (isDup) return safePrev;
-
 
         // Giới hạn 100 thẻ gần nhất / loại game chống phình IndexedDB
         const updatedList = [...currentBag, normalizedItem].slice(-100);
@@ -1142,13 +1177,16 @@ export const useAppLogic = (core) => {
     [setGlobalRetryBag]
   );
 
-
   const removeFromRetryBag = useCallback(
+    /**
+     * @param {string} gameType
+     * @param {any} termToRemove
+     * @param {any} [extraData=null]
+     */
     (gameType, termToRemove, extraData = null) => {
       if (!gameType || !termToRemove) return;
       const targetKey = normalizeKey(termToRemove);
       if (!targetKey) return;
-
 
       const safeLang = latestStateRef.current.lang === 'zh' ? 'zh' : 'en';
       const extraPassageKey =
@@ -1160,18 +1198,15 @@ export const useAppLogic = (core) => {
           ? normalizeWordSignature(extraData)
           : '';
 
-
-      setGlobalRetryBag((prev) => {
+      setGlobalRetryBag((/** @type {any} */ prev) => {
         const safePrev = prev && typeof prev === 'object' ? prev : {};
         const currentBag = Array.isArray(safePrev[gameType])
           ? safePrev[gameType]
           : [];
         if (currentBag.length === 0) return safePrev;
 
-
-        const newBag = currentBag.filter((item) => {
+        const newBag = currentBag.filter((/** @type {any} */ item) => {
           const primaryKey = normalizeKey(extractRetryKey(item, gameType));
-
 
           if (
             gameType === 'oddoneout' &&
@@ -1187,7 +1222,6 @@ export const useAppLogic = (core) => {
             return true;
           }
 
-
           if (gameType === 'reading' && extraPassageKey) {
             const itemQuestionKey = normalizeKey(item?.questionText);
             const itemPassageKey = normalizeKey(item?.passageContext);
@@ -1200,14 +1234,11 @@ export const useAppLogic = (core) => {
             return true;
           }
 
-
           const candidateKeys = getRetryCandidateKeys(item, gameType);
           return !candidateKeys.includes(targetKey);
         });
 
-
         if (newBag.length === currentBag.length) return safePrev;
-
 
         const nextBag = {
           ...safePrev,
@@ -1220,7 +1251,6 @@ export const useAppLogic = (core) => {
     [setGlobalRetryBag]
   );
 
-
   // ==========================================================================
   // 5. LẮP RÁP CÁC MODULE (SUB-HOOKS ASSEMBLY)
   // ==========================================================================
@@ -1231,7 +1261,6 @@ export const useAppLogic = (core) => {
     stopSpeaking
   });
 
-
   const sharedCallbacks = {
     t,
     showToast,
@@ -1239,33 +1268,38 @@ export const useAppLogic = (core) => {
     processAiQueue: aiLogic.processAiQueue
   };
 
-
   const dataIO = useDataIO(core, latestStateRef, { t, showToast });
   const studyProgress = useStudyProgress(core, latestStateRef, sharedCallbacks);
   const aiCurator = useAiCurator(core, latestStateRef, { t, showToast });
   const examPoolLogic = useExamPoolLogic(core, sharedCallbacks);
 
-
   // Đồng bộ hàm thu hoạch vào Ref Proxy
   handleAutoHarvestToPoolRef.current = examPoolLogic.handleAutoHarvestToPool;
-
 
   // ==========================================================================
   // 6. UI ORCHESTRATION & UNIVERSAL REVIEW ROUTER (MEMOIZED)
   // ==========================================================================
-  const handleOpenSettings = useCallback(() => setShowSettings(true), [setShowSettings]);
-  const handleCloseSettings = useCallback(() => setShowSettings(false), [setShowSettings]);
-  const handleOpenAiConfig = useCallback(() => setShowAiConfigModal(true), [setShowAiConfigModal]);
-
+  const handleOpenSettings = useCallback(
+    () => setShowSettings(true),
+    [setShowSettings]
+  );
+  const handleCloseSettings = useCallback(
+    () => setShowSettings(false),
+    [setShowSettings]
+  );
+  const handleOpenAiConfig = useCallback(
+    () => setShowAiConfigModal(true),
+    [setShowAiConfigModal]
+  );
 
   const onMissingKey = useCallback(() => {
     showToast('Cần Google Gemini API Key', 'warning');
     setShowApiKeyModal(true);
   }, [setShowApiKeyModal, showToast]);
 
-
   const handleOpenWordSelector = useCallback(
-    (payload) => {
+    /** @param {any} [payload] */
+    (payload = undefined) => {
       let targetData;
       if (payload && typeof payload === 'object' && payload.isSmartTarget) {
         targetData = payload;
@@ -1281,7 +1315,6 @@ export const useAppLogic = (core) => {
     [setShowWordSelect, setWordSelectTarget]
   );
 
-
   const handleOpenIncorrect = useCallback(
     () => setShowIncorrectModal(true),
     [setShowIncorrectModal]
@@ -1291,33 +1324,36 @@ export const useAppLogic = (core) => {
     [setShowIncorrectModal]
   );
 
-
   const handleRemoveAllIncorrect = useCallback(() => {
     const safeLang = latestStateRef.current.lang === 'zh' ? 'zh' : 'en';
     setIncorrectList([]);
     const incorrectKey =
       (STORAGE_KEYS?.INCORRECT_LIST || 'fc_incorrect_list') + '_' + safeLang;
-    const dbInstance =
-      FcDB || (typeof window !== 'undefined' ? window.FcDB : null);
-    if (dbInstance && typeof dbInstance.set === 'function') {
-      dbInstance.set(incorrectKey, []).catch(() => {});
+    if (FcDB && typeof FcDB.set === 'function') {
+      FcDB.set(incorrectKey, []).catch(() => {});
     }
     showToast('Đã xóa toàn bộ danh sách cần nhớ', 'success');
     setShowIncorrectModal(false);
   }, [setIncorrectList, setShowIncorrectModal, showToast]);
 
-
-  // ROUTER ÔN TẬP VẠN NĂNG (UNIVERSAL REVIEW ROUTER — ĐỒNG BỘ GameView Ver 1.1)
+  // ROUTER ÔN TẬP VẠN NĂNG (UNIVERSAL REVIEW ROUTER — ĐỒNG BỘ GameView Ver 1.5)
   const handleReviewWithGame = useCallback(
+    /**
+     * @param {string} gameType
+     * @param {Array<any>} sourceData
+     * @param {string} sourceName
+     */
     (gameType, sourceData, sourceName) => {
       if (!Array.isArray(sourceData) || sourceData.length === 0) {
         showToast('Không có dữ liệu để ôn tập!', 'warning');
         return;
       }
 
-
       resetLearnPlaybackState();
-
+      // Đổi ngữ cảnh sang Sổ tay/Lỗi sai hoặc Tab Game -> dừng ngay Công tắc 2 (V6.0)
+      if (typeof setIsAiEnrichAll === 'function') {
+        setIsAiEnrichAll(false);
+      }
 
       const currentShuffle = latestStateRef.current.isShuffle;
       let targetList = [...sourceData];
@@ -1325,10 +1361,8 @@ export const useAppLogic = (core) => {
       setCards(targetList);
       setIsStudyingNotebook(true);
 
-
       setShowNotebook(false);
       setShowIncorrectModal(false);
-
 
       if (gameType === 'flashcard') {
         setStudySourceName(sourceName);
@@ -1340,6 +1374,7 @@ export const useAppLogic = (core) => {
             : `Đang học ${sourceName}!`
         );
       } else {
+        /** @type {Record<string, string>} */
         const gameNames = {
           match: 'Nối Ô',
           scramble: 'Ghép Câu',
@@ -1356,10 +1391,9 @@ export const useAppLogic = (core) => {
         setStudySourceName(`${sourceName} (${suffix})`);
         setViewMode('game');
 
-
         if (typeof window !== 'undefined') {
           const route = `${gameType}_setup`;
-          window.__pendingGameRoute = route;
+          /** @type {any} */ (window).__pendingGameRoute = route;
           try {
             window.dispatchEvent(
               new CustomEvent('fc-pending-game-route', { detail: route })
@@ -1375,6 +1409,7 @@ export const useAppLogic = (core) => {
       resetLearnPlaybackState,
       setCards,
       setCurrentCardIndex,
+      setIsAiEnrichAll,
       setIsStudyingNotebook,
       setShowIncorrectModal,
       setShowNotebook,
@@ -1384,9 +1419,12 @@ export const useAppLogic = (core) => {
     ]
   );
 
-
   const handleExitStudyMode = useCallback(() => {
     resetLearnPlaybackState();
+    // Thoát chế độ ôn tập Sổ tay về danh sách gốc -> dừng ngay Công tắc 2 (V6.0)
+    if (typeof setIsAiEnrichAll === 'function') {
+      setIsAiEnrichAll(false);
+    }
     const s = latestStateRef.current;
     const savedData = Utils?.safeJsonParse('fc_data_' + s.lang, []);
     let targetList = Array.isArray(savedData) ? savedData : [];
@@ -1400,11 +1438,11 @@ export const useAppLogic = (core) => {
     resetLearnPlaybackState,
     setCards,
     setCurrentCardIndex,
+    setIsAiEnrichAll,
     setIsStudyingNotebook,
     setStudySourceName,
     showToast
   ]);
-
 
   const handleOpenHelp = useCallback(() => setShowHelp(true), [setShowHelp]);
   const handleCloseHelp = useCallback(() => setShowHelp(false), [setShowHelp]);
@@ -1417,9 +1455,9 @@ export const useAppLogic = (core) => {
     [setShowSaveLoadModal]
   );
 
-
   const handleOpenHanziStudy = useCallback(
-    (textOrEvent) => {
+    /** @param {any} [textOrEvent] */
+    (textOrEvent = undefined) => {
       const s = latestStateRef.current;
       const text =
         typeof textOrEvent === 'string'
@@ -1431,12 +1469,12 @@ export const useAppLogic = (core) => {
     [setShowHanziSelector, setWordSelectTarget]
   );
 
-
   const handleCloseHanziSelector = useCallback(
     () => setShowHanziSelector(false),
     [setShowHanziSelector]
   );
   const handleStartWriting = useCallback(
+    /** @param {string} char */
     (char) => {
       setCurrentHanziChar(char);
       setShowHanziSelector(false);
@@ -1449,7 +1487,6 @@ export const useAppLogic = (core) => {
     [setShowHanziWriter]
   );
 
-
   const handleOpenExamPoolManager = useCallback(
     () => setShowExamPoolManager(true),
     [setShowExamPoolManager]
@@ -1459,18 +1496,17 @@ export const useAppLogic = (core) => {
     [setShowExamPoolManager]
   );
 
-
   // ==========================================================================
   // 7. KEYBOARD SHORTCUTS (CHẶN CƯỚP PHÍM HỆ THỐNG, CHỐNG LẶP PHÍM GIỮ)
   // ==========================================================================
   useEffect(() => {
+    /** @param {KeyboardEvent} e */
     const handleKeyDown = (e) => {
       if (viewMode !== 'learn') return; // Chỉ chạy ở Learn Mode
       if (isAnyModalOpenRef.current) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-
-      const target = e.target;
+      const target = /** @type {HTMLElement | null} */ (e.target);
       const tagName = target?.tagName;
       if (
         tagName === 'INPUT' ||
@@ -1480,7 +1516,6 @@ export const useAppLogic = (core) => {
       ) {
         return;
       }
-
 
       switch (e.key) {
         case 'ArrowRight':
@@ -1497,7 +1532,7 @@ export const useAppLogic = (core) => {
           // Luôn preventDefault trước khi chặn e.repeat để chống cuộn trang khi giữ phím Space
           e.preventDefault();
           if (e.repeat) break;
-          setIsFlipped((prev) => !prev);
+          setIsFlipped((/** @type {boolean} */ prev) => !prev);
           break;
         case 's':
         case 'S': {
@@ -1550,7 +1585,6 @@ export const useAppLogic = (core) => {
       }
     };
 
-
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
@@ -1567,7 +1601,6 @@ export const useAppLogic = (core) => {
     showToast
   ]);
 
-
   // ==========================================================================
   // 8. RETURN MERGED ACTIONS (BẢO TOÀN 100% HỢP ĐỒNG API CHO TẦNG 7)
   // ==========================================================================
@@ -1577,6 +1610,7 @@ export const useAppLogic = (core) => {
       mainColor,
       isCurrentCardInNotebook: isCurrentCardInNotebookDerived,
       incorrectCount: core.incorrectList?.length || 0,
+      enrichWorkerStatus: aiLogic.enrichWorkerStatus,
       examLogic
     },
     setters: { ...core, setIsShuffle: handleToggleShuffle },
@@ -1629,15 +1663,11 @@ export const useAppLogic = (core) => {
   };
 };
 
-
 export const Block6_4_useAppLogic = useAppLogic;
 
-
 if (typeof window !== 'undefined') {
-  window.Block6_4_useAppLogic = useAppLogic;
-  window.useAppLogic = useAppLogic;
+  /** @type {any} */ (window).Block6_4_useAppLogic = useAppLogic;
+  /** @type {any} */ (window).useAppLogic = useAppLogic;
 }
 
-
 export default useAppLogic;
-
