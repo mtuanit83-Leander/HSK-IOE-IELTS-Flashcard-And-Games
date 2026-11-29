@@ -7,20 +7,16 @@
  [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite A ΓÇö src/services/geminiApi.js (Ver 1.3): H├áng ─æß╗úi ╞»u ti├¬n, Trß║ºn 20s & Xoay 2 Key AQ.*[2m > [22mA4. Xoay v├▓ng 2 API Key mß╗¢i (AQ.*) ß╗ƒ nhß╗ïp 1.5s li├¬n tiß║┐p 4 thß║╗ KH├öNG d├¡nh lß╗ùi giß║ú [API_COOLDOWN]
  [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB1A. C├┤ng tß║»c 1 (PA 1): Vß╗½a bß║¡t c├┤ng tß║»c l├á gß╗¡i l├ám gi├áu thß║╗ hiß╗çn tß║íi ngay (< 900ms Dwell)
  [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB1B. C├┤ng tß║»c 1 (PA 1): L╞░ß╗¢t nhanh li├¬n tiß║┐p nhiß╗üu thß║╗ (< 900ms/thß║╗) ph├ít sinh 0 request r├íc, chß╗ë l├ám gi├áu thß║╗ dß╗½ng ch├ón
- [31m├ù[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB2. C├┤ng tß║»c 2 chß║íy ngß║ºm ─æß╗Öc lß║¡p vß╗¢i Next/Prev/Flip/Shuffle, ─æ╞ín luß╗ông 1 thß║╗/l╞░ß╗út & nghß╗ë l├ám nguß╗Öi >= 1.5s
-[31m   ΓåÆ expected [ 'c1', 'c2', 'c2', 'c2' ] to deeply equal [ 'c1', 'c2', 'c3' ][39m
- [31m├ù[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB3. Trß║ºn hß╗ºy cß╗⌐ng 20s (kh├┤ng cß║»t ß╗ƒ 15s), bß╗Å qua thß║╗ nghß║╜n ß╗ƒ V1 sang thß║╗ tiß║┐p theo, hß║┐t v├▓ng tß╗▒ sang V2 thß╗¡ lß║íi th├ánh c├┤ng
-[31m   ΓåÆ expected [ 'ok1', 'ok1' ] to deeply equal [ 'ok1', 'hang2' ][39m
+ [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB2. C├┤ng tß║»c 2 chß║íy ngß║ºm ─æß╗Öc lß║¡p vß╗¢i Next/Prev/Flip/Shuffle, ─æ╞ín luß╗ông 1 thß║╗/l╞░ß╗út & nghß╗ë l├ám nguß╗Öi >= 1.5s
+ [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB3. Trß║ºn hß╗ºy cß╗⌐ng 20s (kh├┤ng cß║»t ß╗ƒ 15s), bß╗Å qua thß║╗ nghß║╜n ß╗ƒ V1 sang thß║╗ tiß║┐p theo, hß║┐t v├▓ng tß╗▒ sang V2 thß╗¡ lß║íi th├ánh c├┤ng
  [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB4. ─Éß╗º 100% tr╞░ß╗¥ng -> v├áo Standby (giß╗» C├┤ng tß║»c 2 Bß║¼T, 0 request suß╗æt 5 ph├║t) & tß╗▒ thß╗⌐c dß║¡y khi th├¬m/sß╗¡a thß║╗ thiß║┐u tr╞░ß╗¥ng
  [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB5. V├▓ng trß║»ng tay (rß╗¢t mß║íng) tß╗▒ gi├ún nhß╗ïp 5s -> 15s -> 30s -> 60s v├á tß╗▒ hß╗ôi vß╗ü 1.5s ngay khi mß║íng th├┤ng
- [31m├ù[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB6. Bß║Ñm "AI Giß║úi th├¡ch ngß╗» ph├íp" chen l├¬n tr╞░ß╗¢c thß║╗ ngß║ºm kß║┐ tiß║┐p & Field-Level Merge bß║úo to├án 100% tr╞░ß╗¥ng analysis
-[31m   ΓåÆ expected 'Ghi ch├║ ngß╗» ph├íp sß║╡n c├│' to contain 'Ph├ón t├¡ch ngß╗» ph├íp chi tiß║┐t'[39m
- [31m├ù[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB7. Mß╗ƒ Sß╗ò tay (showNotebook) -> C├┤ng tß║»c 2 Soft-Pause nh╞░ß╗¥ng 100% API; ─æ├│ng Sß╗ò tay -> Auto-Resume chß║íy tiß║┐p
-[31m   ΓåÆ expected [ 'nb1', 'nb2', 'nb2', 'nb2' ] to deeply equal [ 'nb1', 'nb2', 'nb3' ][39m
+ [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB6. Bß║Ñm "AI Giß║úi th├¡ch ngß╗» ph├íp" chen l├¬n tr╞░ß╗¢c thß║╗ ngß║ºm kß║┐ tiß║┐p & Field-Level Merge bß║úo to├án 100% tr╞░ß╗¥ng analysis
+ [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB7. Mß╗ƒ Sß╗ò tay (showNotebook) -> C├┤ng tß║»c 2 Soft-Pause nh╞░ß╗¥ng 100% API; ─æ├│ng Sß╗ò tay -> Auto-Resume chß║íy tiß║┐p
  [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB8. Tß╗▒ ─æß╗Öng tß║»t C├┤ng tß║»c 2 & hß╗ºy request 0ms khi ─æß╗òi lang, dataMode, currentLevel, viewMode hoß║╖c x├│a sß║ích API Key
 
-[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
-[2m      Tests [22m [1m[31m4 failed[39m[22m[2m | [22m[1m[32m9 passed[39m[22m[90m (13)[39m
-[2m   Start at [22m 15:01:49
-[2m   Duration [22m 2.84s[2m (transform 236ms, setup 0ms, collect 381ms, tests 127ms, environment 1.42s, prepare 619ms)[22m
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m13 passed[39m[22m[90m (13)[39m
+[2m   Start at [22m 15:26:01
+[2m   Duration [22m 2.92s[2m (transform 261ms, setup 0ms, collect 418ms, tests 150ms, environment 1.44s, prepare 610ms)[22m
 

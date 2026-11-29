@@ -1,52 +1,12 @@
 ﻿
 Running 4 tests using 1 worker
 
-  Γ£ô  1 [chromium] ΓÇ║ tests\e2e\ai_enrich.spec.js:451:3 ΓÇ║ E2E ΓÇö Chß║┐ ─æß╗Ö L├ám gi├áu Ngß║ºm V├▓ng lß║╖p V├┤ hß║ín (V6.0 ΓÇö 0 Token thß║¡t) ΓÇ║ Test 1: Hiß╗ân thß╗ï 2 c├┤ng tß║»c AI gß╗ìn ─æß║╣p tr├¬n Desktop & Mobile, kh├┤ng tr├án viß╗ün, click kh├┤ng lß║¡t thß║╗ & 0 lß╗ùi Runtime (5.9s)
-  Γ£ô  2 [chromium] ΓÇ║ tests\e2e\ai_enrich.spec.js:506:3 ΓÇ║ E2E ΓÇö Chß║┐ ─æß╗Ö L├ám gi├áu Ngß║ºm V├▓ng lß║╖p V├┤ hß║ín (V6.0 ΓÇö 0 Token thß║¡t) ΓÇ║ Test 2: C├┤ng tß║»c 2 chß║íy ngß║ºm ─æß╗Öc lß║¡p khi chuyß╗ân Thß║╗ 1 -> Thß║╗ 5, ─æ╞ín luß╗ông, l├ám nguß╗Öi >= 1.4s & Standby 0% CPU (16.9s)
-  Γ£ô  3 [chromium] ΓÇ║ tests\e2e\ai_enrich.spec.js:558:3 ΓÇ║ E2E ΓÇö Chß║┐ ─æß╗Ö L├ám gi├áu Ngß║ºm V├▓ng lß║╖p V├┤ hß║ín (V6.0 ΓÇö 0 Token thß║¡t) ΓÇ║ Test 3: Mß╗ƒ Sß╗ò tay (NotebookModal) -> C├┤ng tß║»c 2 Soft-Pause (0 request mß╗¢i); ─æ├│ng Sß╗ò tay -> Auto-Resume ho├án tß║Ñt 4/4 (15.9s)
-  Γ£ÿ  4 [chromium] ΓÇ║ tests\e2e\ai_enrich.spec.js:608:3 ΓÇ║ E2E ΓÇö Chß║┐ ─æß╗Ö L├ám gi├áu Ngß║ºm V├▓ng lß║╖p V├┤ hß║ín (V6.0 ΓÇö 0 Token thß║¡t) ΓÇ║ Test 4: V├▓ng lß║╖p V├┤ hß║ín (V1 -> V2) bß╗Å qua thß║╗ lß╗ùi 500 ß╗ƒ V1, sang V2 thß╗¡ lß║íi ─æß║ít ─Éß╗º 3/3 & Auto-Stop 0ms khi rß╗¥i tab Learn (29.9s)
+  Γ£ô  1 [chromium] ΓÇ║ tests\e2e\ai_enrich.spec.js:452:3 ΓÇ║ E2E ΓÇö Chß║┐ ─æß╗Ö L├ám gi├áu Ngß║ºm V├▓ng lß║╖p V├┤ hß║ín (V6.0 ΓÇö 0 Token thß║¡t) ΓÇ║ Test 1: Hiß╗ân thß╗ï 2 c├┤ng tß║»c AI gß╗ìn ─æß║╣p tr├¬n Desktop & Mobile, kh├┤ng tr├án viß╗ün, click kh├┤ng lß║¡t thß║╗ & 0 lß╗ùi Runtime (6.5s)
+  Γ£ô  2 [chromium] ΓÇ║ tests\e2e\ai_enrich.spec.js:507:3 ΓÇ║ E2E ΓÇö Chß║┐ ─æß╗Ö L├ám gi├áu Ngß║ºm V├▓ng lß║╖p V├┤ hß║ín (V6.0 ΓÇö 0 Token thß║¡t) ΓÇ║ Test 2: C├┤ng tß║»c 2 chß║íy ngß║ºm ─æß╗Öc lß║¡p khi chuyß╗ân Thß║╗ 1 -> Thß║╗ 5, ─æ╞ín luß╗ông, l├ám nguß╗Öi >= 1.4s & Standby 0% CPU (18.1s)
+  Γ£ô  3 [chromium] ΓÇ║ tests\e2e\ai_enrich.spec.js:559:3 ΓÇ║ E2E ΓÇö Chß║┐ ─æß╗Ö L├ám gi├áu Ngß║ºm V├▓ng lß║╖p V├┤ hß║ín (V6.0 ΓÇö 0 Token thß║¡t) ΓÇ║ Test 3: Mß╗ƒ Sß╗ò tay (NotebookModal) -> C├┤ng tß║»c 2 Soft-Pause (0 request mß╗¢i); ─æ├│ng Sß╗ò tay -> Auto-Resume ho├án tß║Ñt 4/4 (16.2s)
+  Γ£ô  4 [chromium] ΓÇ║ tests\e2e\ai_enrich.spec.js:609:3 ΓÇ║ E2E ΓÇö Chß║┐ ─æß╗Ö L├ám gi├áu Ngß║ºm V├▓ng lß║╖p V├┤ hß║ín (V6.0 ΓÇö 0 Token thß║¡t) ΓÇ║ Test 4: V├▓ng lß║╖p V├┤ hß║ín (V1 -> V2) bß╗Å qua thß║╗ lß╗ùi 500 ß╗ƒ V1, sang V2 thß╗¡ lß║íi ─æß║ít ─Éß╗º 3/3 & Auto-Stop 0ms khi rß╗¥i tab Learn (14.9s)
 
-
-  1) [chromium] ΓÇ║ tests\e2e\ai_enrich.spec.js:608:3 ΓÇ║ E2E ΓÇö Chß║┐ ─æß╗Ö L├ám gi├áu Ngß║ºm V├▓ng lß║╖p V├┤ hß║ín (V6.0 ΓÇö 0 Token thß║¡t) ΓÇ║ Test 4: V├▓ng lß║╖p V├┤ hß║ín (V1 -> V2) bß╗Å qua thß║╗ lß╗ùi 500 ß╗ƒ V1, sang V2 thß╗¡ lß║íi ─æß║ít ─Éß╗º 3/3 & Auto-Stop 0ms khi rß╗¥i tab Learn 
-
-    Error: expect(locator).toBeVisible() failed
-
-    Locator: locator('nav button:has-text("Tr├▓ ch╞íi"), nav button:has-text("Game"), button:has-text("Tr├▓ ch╞íi")').first()
-    Expected: visible
-    Timeout: 15000ms
-    Error: element(s) not found
-
-    Call log:
-      - Expect "toBeVisible" locator('nav button:has-text("Tr├▓ ch╞íi"), nav button:has-text("Game"), button:has-text("Tr├▓ ch╞íi")').first() with timeout 15000ms
-      - waiting for locator('nav button:has-text("Tr├▓ ch╞íi"), nav button:has-text("Game"), button:has-text("Tr├▓ ch╞íi")').first()
-
-
-      659 |       .locator('nav button:has-text("Tr├▓ ch╞íi"), nav button:has-text("Game"), button:has-text("Tr├▓ ch╞íi")')
-      660 |       .first();
-    > 661 |     await expect(gameNavBtn).toBeVisible();
-          |                              ^
-      662 |     await gameNavBtn.click();
-      663 |     await page.waitForTimeout(300);
-      664 |
-        at E:\Lap_Trinh\HocTot\tests\e2e\ai_enrich.spec.js:661:30
-
-    attachment #1: screenshot (image/png) ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
-    test-results\ai_enrich-E2E-ΓÇö-Chß║┐-─æß╗Ö-L├ám-4132a--Stop-0ms-khi-rß╗¥i-tab-Learn-chromium\test-failed-1.png
-    ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
-
-    Error Context: test-results\ai_enrich-E2E-ΓÇö-Chß║┐-─æß╗Ö-L├ám-4132a--Stop-0ms-khi-rß╗¥i-tab-Learn-chromium\error-context.md
-
-    attachment #3: trace (application/zip) ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
-    test-results\ai_enrich-E2E-ΓÇö-Chß║┐-─æß╗Ö-L├ám-4132a--Stop-0ms-khi-rß╗¥i-tab-Learn-chromium\trace.zip
-    Usage:
-
-        npx playwright show-trace test-results\ai_enrich-E2E-ΓÇö-Chß║┐-─æß╗Ö-L├ám-4132a--Stop-0ms-khi-rß╗¥i-tab-Learn-chromium\trace.zip
-
-    ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
-
-  1 failed
-    [chromium] ΓÇ║ tests\e2e\ai_enrich.spec.js:608:3 ΓÇ║ E2E ΓÇö Chß║┐ ─æß╗Ö L├ám gi├áu Ngß║ºm V├▓ng lß║╖p V├┤ hß║ín (V6.0 ΓÇö 0 Token thß║¡t) ΓÇ║ Test 4: V├▓ng lß║╖p V├┤ hß║ín (V1 -> V2) bß╗Å qua thß║╗ lß╗ùi 500 ß╗ƒ V1, sang V2 thß╗¡ lß║íi ─æß║ít ─Éß╗º 3/3 & Auto-Stop 0ms khi rß╗¥i tab Learn 
-  3 passed (2.0m)
+  4 passed (1.8m)
 
 To open last HTML report run:
 [36m[39m

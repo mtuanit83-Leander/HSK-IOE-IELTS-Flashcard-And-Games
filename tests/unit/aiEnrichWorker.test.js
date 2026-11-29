@@ -1,9 +1,9 @@
 // ============================================================================
 // TEST SUITE: tests/unit/aiEnrichWorker.test.js
-// PHIÊN BẢN: Ver 1.2 (V6.0 — Chuẩn hóa Mock Response envelope json/text/headers,
-//            khử Deadlock A4 với settleWithFakeTimers + nhịp thực 1.5s,
-//            cô lập tuyệt đối khóa Suite B chống Zombie Lock, dọn sạch KB8)
-// NGÀY GIỜ CẬP NHẬT: 29/11/2026 - 14:52 (GMT+7)
+// PHIÊN BẢN: Ver 1.4 (V6.0 — Bắt đúng luồng thực tế `handleExplainGrammar` gọi
+//            `fillCardWithAi(..., ['analysis'], ..., { priority: 'high' })` ở KB6)
+// NGÀY GIỜ CẬP NHẬT: 29/11/2026 - 15:22 (GMT+7)
+// NGÀY GIỜ CẬP NHẬT: 29/11/2026 - 15:12 (GMT+7)
 // PHẠM VI KIỂM ĐỊNH (0 TOKEN THẬT):
 //   - Suite A: Tầng Mạng & Mutex Lock thực tế (`src/services/geminiApi.js Ver 1.3`)
 //       A1. `withApiLock` hàng đợi ưu tiên 2 mức (`high` > `background`, đơn luồng)
@@ -664,10 +664,17 @@ const mountAiLogicHarness = async (initialOverrides = {}) => {
 
   let isUnmounted = false;
 
-  const advance = async (/** @type {number} */ ms) => {
-    await reactAct(async () => {
-      await vi.advanceTimersByTimeAsync(ms);
-    });
+  // Chia nhỏ thời gian tua theo từng nhịp `step` (mặc định 250ms) để React 18 commit
+  // re-render và cập nhật `latestCardsRef` y hệt vòng đời frame thật của trình duyệt
+  const advance = async (/** @type {number} */ ms, step = 250) => {
+    let remaining = ms;
+    while (remaining > 0) {
+      const chunk = Math.min(remaining, step);
+      await reactAct(async () => {
+        await vi.advanceTimersByTimeAsync(chunk);
+      });
+      remaining -= chunk;
+    }
   };
 
   const update = async (/** @type {() => void} */ fn) => {
@@ -1195,7 +1202,7 @@ describe('Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự độ
     await update(() => controller.setters.setIsAiEnrichAll(true));
 
     // Tua hẳn 5 phút giả lập -> PHẢI phát sinh 0 request (0% CPU) và vẫn giữ Công tắc 2 BẬT
-    await advance(5 * 60 * 1000);
+    await advance(5 * 60 * 1000, 10000);
     expect(calledTerms).toEqual([]);
     expect(controller.getState().isAiEnrichAll).toBe(true);
     expect(
@@ -1321,9 +1328,37 @@ describe('Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự độ
   it('KB6. Bấm "AI Giải thích ngữ pháp" chen lên trước thẻ ngầm kế tiếp & Field-Level Merge bảo toàn 100% trường analysis', async () => {
     /** @type {string[]} */
     const callLog = [];
+    /** @type {string[]} */
+    const explainPriorities = [];
     const cardADeferred = createDeferred();
 
-    apiHarness.fillHandler = async (term) => {
+    // Lưu ý: `handleExplainGrammar` trong `useAiLogic.js` gọi `fillCardWithAi`
+    // với `missingFields = ['analysis']` và `requestOptions = { priority: 'high' }`
+    apiHarness.fillHandler = async (
+      term,
+      _lang,
+      _apiKey,
+      missingFields,
+      _dataMode,
+      _levelContext,
+      _existingData,
+      requestOptions
+    ) => {
+      const isExplainCall =
+        Array.isArray(missingFields) &&
+        missingFields.length === 1 &&
+        missingFields[0] === 'analysis';
+
+      if (isExplainCall) {
+        callLog.push(`explain:${term}`);
+        explainPriorities.push(requestOptions?.priority || 'high');
+        await new Promise((r) => setTimeout(r, 150));
+        return {
+          analysis: `Phân tích ngữ pháp chi tiết cho ${term}`,
+          _tokenUsage: { totalTokenCount: 50 }
+        };
+      }
+
       callLog.push(`enrich:${term}`);
       if (term === 'cardA') {
         await cardADeferred.promise;
@@ -1332,15 +1367,6 @@ describe('Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự độ
       }
       await new Promise((r) => setTimeout(r, 150));
       return makeFullAiPayload(term);
-    };
-
-    apiHarness.explainHandler = async (term) => {
-      callLog.push(`explain:${term}`);
-      await new Promise((r) => setTimeout(r, 150));
-      return {
-        analysis: `Phân tích ngữ pháp chi tiết cho ${term}`,
-        _tokenUsage: 50
-      };
     };
 
     const { controller, advance, update } = await mountTracked({
@@ -1372,15 +1398,22 @@ describe('Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự độ
 
     // Cho `cardA` hoàn tất -> `explain:cardA` (priority high) PHẢI chen chạy TRƯỚC `enrich:cardB`
     cardADeferred.resolve('ok');
-    await advance(500);
+
+    // Mốc 100ms: `enrich:cardA` vừa đáp (trả `analysis: ''`) -> Field-Level Merge PHẢI giữ nguyên `analysis` cũ
+    await advance(100, 100);
+    expect(controller.getState().cards[0].definition).toBe('nghĩa AI cho cardA');
+    expect(controller.getState().cards[0].analysis).toBe('Ghi chú ngữ pháp sẵn có');
+
+    // Mốc +400ms: `explain:cardA` hoàn tất sau 150ms -> ghi kết quả phân tích ngữ pháp mới
+    await advance(400);
     await explainPromise;
 
-    // Xác nhận sau khi enrich:cardA xong, `analysis` cũ KHÔNG bị ghi đè mất và được cập nhật mới bởi explain
+    expect(explainPriorities).toEqual(['high']);
     expect(controller.getState().cards[0].definition).toBe('nghĩa AI cho cardA');
     expect(controller.getState().cards[0].analysis).toContain('Phân tích ngữ pháp chi tiết');
 
-    // Tiếp tục tua 3s -> Worker tự động chạy nốt `cardB` sau khi đã nhường xong!
-    await advance(3000);
+    // Tiếp tục tua 4s -> Worker tự động chạy nốt `cardB` sau khi đã nhường xong!
+    await advance(4000);
     expect(callLog).toEqual(['enrich:cardA', 'explain:cardA', 'enrich:cardB']);
     expect(controller.getState().cards[1].definition).toBe('nghĩa AI cho cardB');
   });

@@ -1,8 +1,9 @@
 // ============================================================================
 // E2E TEST SUITE: tests/e2e/ai_enrich.spec.js
-// PHIÊN BẢN: Ver 1.2 (V6.0 — Khôi phục fc_master_data_en_vocab + Warmup Vite
-//            + Chặn 100% host ngoài localhost + Chuẩn hóa ArrowRight)
-// NGÀY GIỜ CẬP NHẬT: 29/11/2026 - 14:46 (GMT+7)
+// PHIÊN BẢN: Ver 1.3 (V6.0 — Định vị chính xác thanh BottomNav thật qua
+//            nút mỏ neo `button[title="Trợ lý AI"]`, không phụ thuộc thẻ <nav>
+//            hay ngôn ngữ hiển thị uiLang)
+// NGÀY GIỜ CẬP NHẬT: 29/11/2026 - 15:08 (GMT+7)
 // PHẠM VI KIỂM ĐỊNH TRÊN CHROMIUM THẬT (0 TOKEN THẬT — CHẶN MẠNG TẠI BROWSER):
 //   - Test 1: Layout Desktop (1280x800) & Mobile (390x844), hiển thị đủ 2 công tắc AI,
 //             không tràn viền ngang, click công tắc không lật thẻ, 0 lỗi Runtime.
@@ -654,19 +655,19 @@ test.describe('E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0
     expect(card3Idx).toBeGreaterThan(firstFlakyIdx);
     expect(retryFlakyIdx).toBeGreaterThan(card3Idx);
 
-    // Chuyển từ tab Learn sang tab Game -> Công tắc 2 PHẢI tự tắt (Auto-Stop)
-    const gameNavBtn = page
-      .locator('nav button:has-text("Trò chơi"), nav button:has-text("Game"), button:has-text("Trò chơi")')
-      .first();
-    await expect(gameNavBtn).toBeVisible();
+    // Chuyển từ tab Learn sang tab Game qua thanh BottomNav thật (`div` gồm 5 nút:
+    // nth(0) = Learn, nth(1) = Game, nth(2) = AI Chat có title="Trợ lý AI")
+    // -> Công tắc 2 PHẢI tự tắt (Auto-Stop 0ms)
+    const bottomNav = page.locator('button[title="Trợ lý AI"]').last().locator('..');
+    const learnNavBtn = bottomNav.locator('button').nth(0);
+    const gameNavBtn = bottomNav.locator('button').nth(1);
+
+    await expect(gameNavBtn).toBeVisible({ timeout: 10000 });
     await gameNavBtn.click();
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(350);
 
     // Quay lại tab Learn -> xác nhận Công tắc 2 đã tự chuyển về TẮT (`aria-checked="false"`)
-    const learnNavBtn = page
-      .locator('nav button:has-text("Học"), nav button:has-text("Learn"), button:has-text("Học thẻ")')
-      .first();
-    await expect(learnNavBtn).toBeVisible();
+    await expect(learnNavBtn).toBeVisible({ timeout: 10000 });
     await learnNavBtn.click();
 
     const { switch2: switch2AfterReturn } = getAiSwitches(page);
