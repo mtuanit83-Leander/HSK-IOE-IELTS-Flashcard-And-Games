@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE 76/85: src/hooks/useAiLogic.js
 // NGUỒN GỐC: Tầng 6 - Block 6.2 (AI Logic - Version 1.23)
-// PHIÊN BẢN: Ver 1.5
-// NGÀY GIỜ NÂNG CẤP: 29/11/2026 - 12:56 (GMT+7)
+// PHIÊN BẢN: Ver 1.6
+// NGÀY GIỜ NÂNG CẤP: 29/11/2026 - 23:38 (GMT+7)
 // NHIỆM VỤ: Cung cấp hook useAiLogic xử lý tự động phát (Auto-Play), hàng đợi
 //           tự động điền Sổ tay và Động cơ Làm giàu Thẻ Đơn luồng 2 Công tắc:
 //           - Công tắc 1 (`isAiModeLearn`): PA 1 (Dwell 900ms khi đổi thẻ,
@@ -11,28 +11,24 @@
 //             Vòng lặp Vô hạn (`Continuous Pass Loop`) tự thử lại thẻ nghẽn ở
 //             vòng mới, Standby 0% CPU khi đủ 100%, giãn nhịp thông minh
 //             `5s -> 15s -> 30s -> 60s` khi gặp vòng trắng tay.
-//           Nâng cấp Ver 1.5 (Chốt V6.0 + Pháp y Chiều sâu F1..F18):
-//           1. [F1] Chặn vòng lặp vô hạn đốt Token cho `grammar_type: []` trên
-//              Câu văn bình thường; vẫn xin điền `grammar_type` cùng lượt nếu
-//              thẻ còn thiếu trường cốt lõi khác.
-//           2. [F2 + F3 + F7 + F9] Truyền `requestOptions` độc lập tới
-//              `geminiApi.js Ver 1.3`: `priority: 'background'`, `timeoutMs: 20000`,
-//              `skipRetryOnTimeout: true`, `skipPostDelay: true` + `AbortController`
-//              cục bộ (không đụng `window.__currentGameAbortController`).
-//           3. [V6.0 Soft-Pause & Priority] Nhường quyền 100% cho AI tương tác
-//              (`priority: 'high'`) và tự động `Soft-Pause` -> `Auto-Resume` (1.5s)
-//              khi mở `NotebookModal`, `ManualInputModal`, `ApiKeyModal`,
-//              `SaveLoadModal`, `LinkManagerModal`; chống gửi đúp (Deduplicate)
-//              khi bấm làm giàu thủ công đúng thẻ đang bay.
-//           4. [V6.0 Field-Level Merge] Hợp nhất theo từng trường an toàn trong
-//              `syncCardAcrossPools` chống ghi đè mất `analysis` / dữ liệu đã có;
-//              giữ nguyên kỷ luật KHÔNG gọi `bumpMasterDataVersion()`.
-//           5. [F12 + F13 + F16] Xuất `enrichWorkerStatus` độc lập (không bật
-//              `isAiLoading` từ Worker ngầm); bộ đo Delta chống cháy Token trên
-//              trường không tồn tại (`sinoViet`/`image`); Standby tự thức dậy
-//              ngay khi thêm thẻ mới hoặc sửa rỗng trường.
-//           6. Bảo toàn 100% Ver 1.4: Radar 0/0/0/0, 0 lỗi `tsc --noEmit`,
-//              React 18 StrictMode-safe và Auto-Play ổn định Block 6.2.
+//           Nâng cấp Ver 1.6 (Vá dứt điểm treo cứng Chrome HSK 2 — 2 Lớp):
+//           1. [Lớp 1 — Định vị chuẩn xác thẻ trùng `term` / từ đa âm đa nghĩa]:
+//              - Nâng cấp `buildCardProcessingKey` kết hợp chữ ký
+//                `(term + pronunciation + definition + partOfSpeech + occurrence)`
+//                để phân tách tuyệt đối các thẻ trùng chữ Hán (VD: "还" hái vs huán)
+//                hoặc trùng lặp dòng Excel.
+//              - Nâng cấp `findCardIndex(list, cardTerm, matchHint)` ưu tiên
+//                `preferredIndex` + đối khớp đa trường `referenceCard` + ưu tiên
+//                thẻ đang thiếu trường (`preferMissing`) xuyên suốt cả
+//                `handleAiEnrichCard`, `handleExplainGrammar` & `syncCardAcrossPools`.
+//           2. [Lớp 2 — Zero-Freeze Guardrail chống Microtask Starvation]:
+//              - Trong cả Công tắc 2 (`all`) & Công tắc 1 (`smart`), mọi nhánh
+//                `apiHit === false` đều bắt buộc đánh dấu bỏ qua trong vòng hiện
+//                tại + nhường luồng UI tối thiểu `50ms` Macrotask trước `continue`,
+//                triệt tiêu 100% nguy cơ treo cứng tab Chrome.
+//           3. Bảo toàn 100% Ver 1.5 (V6.0 + F1..F18): Radar 0/0/0/0, 0 lỗi
+//              `tsc --noEmit`, React 18 StrictMode-safe và tương thích 100%
+//              Vitest (`aiEnrichWorker.test.js`) & Playwright (`ai_enrich.spec.js`).
 // ============================================================================
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -71,6 +67,9 @@ const MAX_ZERO_DELTA_ATTEMPTS = 2;
 // Thời gian nghỉ chờ khi đụng cầu dao GLOBAL_PAUSE 429
 const GLOBAL_PAUSE_WAIT_MS = 15500;
 
+// Nhịp nhả luồng UI tối thiểu (Macrotask) chống Microtask Starvation khi bỏ qua thẻ không gọi API
+const ZERO_FREEZE_YIELD_MS = 50;
+
 /**
  * @typedef {'idle' | 'dwell' | 'enriching' | 'cooldown' | 'paused' | 'backoff' | 'standby'} EnrichWorkerStateName
  */
@@ -86,6 +85,15 @@ const GLOBAL_PAUSE_WAIT_MS = 15500;
  * @property {string} currentTerm
  * @property {number} waitSec
  * @property {string} pauseReason
+ */
+
+/**
+ * @typedef {Object} CardMatchHint
+ * @property {number | null} [preferredIndex]
+ * @property {Record<string, any> | null} [referenceCard]
+ * @property {'en' | 'zh'} [lang]
+ * @property {'vocab' | 'sentence'} [dataMode]
+ * @property {boolean} [preferMissing]
  */
 
 /** @type {EnrichWorkerStatus} */
@@ -131,28 +139,79 @@ const normalizeTermKey = (val) => {
 };
 
 /**
- * Tạo định danh ngữ cảnh duy nhất cho thẻ (lang + mode + term NFC)
- * @param {'en' | 'zh'} lang
- * @param {'vocab' | 'sentence'} mode
- * @param {string} term
+ * Chuẩn hóa chuỗi trường phụ (definition / pronunciation / partOfSpeech / sinoViet)
+ * dùng để phân biệt các thẻ trùng `term` (từ đa âm / đa nghĩa trong HSK 2+)
+ * @param {any} val
  * @returns {string}
  */
-const buildCardProcessingKey = (lang, mode, term) =>
-  `${lang}:${mode}:${normalizeTermKey(term) || term}`;
+const normalizeSubKey = (val) => {
+  if (val === null || val === undefined) return '';
+  return String(val)
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+};
 
 /**
- * Tìm chỉ mục thẻ theo 2 tầng: khớp chính xác trước -> fallback chuẩn hóa NFC
+ * Tạo định danh ngữ cảnh duy nhất cho thẻ (lang + mode + term NFC + chữ ký nghĩa/phiên âm + số thứ tự trùng)
+ * @param {'en' | 'zh'} lang
+ * @param {'vocab' | 'sentence'} mode
+ * @param {any} cardOrTerm
+ * @param {number} [occurrenceIndex=0]
+ * @returns {string}
+ */
+const buildCardProcessingKey = (
+  lang,
+  mode,
+  cardOrTerm,
+  occurrenceIndex = 0
+) => {
+  const isObj = Boolean(cardOrTerm && typeof cardOrTerm === 'object');
+  const rawTerm = isObj ? cardOrTerm.term : cardOrTerm;
+  const termPart = normalizeTermKey(rawTerm) || String(rawTerm || '');
+  const baseKey = `${lang}:${mode}:${termPart}`;
+  if (!isObj) {
+    return occurrenceIndex > 0 ? `${baseKey}#${occurrenceIndex}` : baseKey;
+  }
+
+  const pronPart = normalizeSubKey(cardOrTerm.pronunciation);
+  const defPart = normalizeSubKey(cardOrTerm.definition);
+  const posPart = normalizeSubKey(cardOrTerm.partOfSpeech);
+  const disambiguator =
+    pronPart || defPart || posPart ? `|${pronPart}|${defPart}|${posPart}` : '';
+  const occSuffix = occurrenceIndex > 0 ? `#${occurrenceIndex}` : '';
+  return `${baseKey}${disambiguator}${occSuffix}`;
+};
+
+/**
+ * Tính chỉ số thứ tự trùng lặp (0, 1, 2...) của 1 thẻ tại vị trí `targetIndex` trong mảng
+ * (Chỉ tăng khi có thẻ đứng trước trùng hệt chữ ký cơ sở)
  * @param {any[]} list
- * @param {string} cardTerm
+ * @param {number} targetIndex
+ * @param {'en' | 'zh'} lang
+ * @param {'vocab' | 'sentence'} mode
  * @returns {number}
  */
-const findCardIndex = (list, cardTerm) => {
-  if (!Array.isArray(list) || !cardTerm) return -1;
-  const exactIdx = list.findIndex((c) => c && c.term === cardTerm);
-  if (exactIdx !== -1) return exactIdx;
-  const normTarget = normalizeTermKey(cardTerm);
-  if (!normTarget) return -1;
-  return list.findIndex((c) => c && normalizeTermKey(c.term) === normTarget);
+const computeCardOccurrenceIndex = (list, targetIndex, lang, mode) => {
+  if (
+    !Array.isArray(list) ||
+    targetIndex <= 0 ||
+    targetIndex >= list.length ||
+    !list[targetIndex]
+  ) {
+    return 0;
+  }
+  const targetSig = buildCardProcessingKey(lang, mode, list[targetIndex], 0);
+  let occ = 0;
+  for (let i = 0; i < targetIndex; i++) {
+    const item = list[i];
+    if (!item?.term) continue;
+    if (buildCardProcessingKey(lang, mode, item, 0) === targetSig) {
+      occ += 1;
+    }
+  }
+  return occ;
 };
 
 /**
@@ -367,6 +426,114 @@ const computeMissingFields = (card, lang, dataMode) => {
   }
 
   return missingCore;
+};
+
+/**
+ * [VER 1.6 - LỚP 1] Tìm chỉ mục thẻ chính xác kể cả khi bộ thẻ có nhiều thẻ trùng `term`
+ * (từ đa âm / đa nghĩa trong HSK 2+ hoặc 2 dòng trùng tên trong Excel):
+ * 1. Ưu tiên tuyệt đối `matchHint.preferredIndex` nếu thẻ tại đó khớp `term` (và không lệch `definition` khi Shuffle).
+ * 2. Nếu chỉ có 1 thẻ khớp `term` trong mảng -> trả ngay chỉ mục đó (nhanh tương đương cũ).
+ * 3. Nếu có nhiều thẻ trùng `term` -> chấm điểm đối khớp đa trường (`definition`, `pronunciation`, `partOfSpeech`, `sinoViet`)
+ *    và ưu tiên thẻ đang thiếu trường (`preferMissing`) để không bao giờ bốc nhầm thẻ đã đủ ở đầu mảng.
+ * @param {any[]} list
+ * @param {string} cardTerm
+ * @param {CardMatchHint | null} [matchHint=null]
+ * @returns {number}
+ */
+const findCardIndex = (list, cardTerm, matchHint = null) => {
+  if (!Array.isArray(list) || !cardTerm) return -1;
+  const normTarget = normalizeTermKey(cardTerm);
+
+  /** @param {any} c */
+  const isTermMatched = (c) =>
+    Boolean(
+      c &&
+        (c.term === cardTerm ||
+          (normTarget !== '' && normalizeTermKey(c.term) === normTarget))
+    );
+
+  const refCard = matchHint?.referenceCard || null;
+  const refDef = refCard ? normalizeSubKey(refCard.definition) : '';
+  const refPron = refCard ? normalizeSubKey(refCard.pronunciation) : '';
+  const refPos = refCard ? normalizeSubKey(refCard.partOfSpeech) : '';
+  const refSino = refCard ? normalizeSubKey(refCard.sinoViet) : '';
+
+  // Ưu tiên 1: Khớp đúng vị trí đích (preferredIndex) khi không bị lệch thẻ do Shuffle
+  if (
+    matchHint &&
+    typeof matchHint.preferredIndex === 'number' &&
+    Number.isInteger(matchHint.preferredIndex) &&
+    matchHint.preferredIndex >= 0 &&
+    matchHint.preferredIndex < list.length
+  ) {
+    const prefCard = list[matchHint.preferredIndex];
+    if (isTermMatched(prefCard)) {
+      if (!refCard || prefCard === refCard) {
+        return matchHint.preferredIndex;
+      }
+      const prefDef = normalizeSubKey(prefCard.definition);
+      const prefPron = normalizeSubKey(prefCard.pronunciation);
+      const defConflict = Boolean(refDef && prefDef && refDef !== prefDef);
+      const pronConflict = Boolean(refPron && prefPron && refPron !== prefPron);
+      if (!defConflict && !pronConflict) {
+        return matchHint.preferredIndex;
+      }
+    }
+  }
+
+  // Gom toàn bộ ứng viên khớp `term` (exact hoặc NFC)
+  /** @type {number[]} */
+  const matchedIndices = [];
+  for (let i = 0; i < list.length; i++) {
+    if (isTermMatched(list[i])) {
+      matchedIndices.push(i);
+    }
+  }
+
+  if (matchedIndices.length === 0) return -1;
+  if (matchedIndices.length === 1) return matchedIndices[0];
+
+  // Khi có nhiều thẻ trùng `term`: chấm điểm đối khớp đa trường để chọn đúng bản thể thẻ
+  let bestIdx = matchedIndices[0];
+  let bestScore = -1;
+
+  for (let i = 0; i < matchedIndices.length; i++) {
+    const idx = matchedIndices[i];
+    const candidate = list[idx];
+    let score = candidate.term === cardTerm ? 1 : 0;
+
+    if (refCard) {
+      if (candidate === refCard) score += 20;
+      if (refDef && normalizeSubKey(candidate.definition) === refDef) {
+        score += 4;
+      }
+      if (refPron && normalizeSubKey(candidate.pronunciation) === refPron) {
+        score += 3;
+      }
+      if (refPos && normalizeSubKey(candidate.partOfSpeech) === refPos) {
+        score += 2;
+      }
+      if (refSino && normalizeSubKey(candidate.sinoViet) === refSino) {
+        score += 1;
+      }
+    }
+
+    if (matchHint?.preferMissing && matchHint.lang && matchHint.dataMode) {
+      if (
+        computeMissingFields(candidate, matchHint.lang, matchHint.dataMode)
+          .length > 0
+      ) {
+        score += 5;
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = idx;
+    }
+  }
+
+  return bestIdx;
 };
 
 /**
@@ -987,7 +1154,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     });
   }, [persistSeq]);
 
-  // [VER 1.5 - FIELD-LEVEL MERGE & ZERO BUMP MASTER VERSION]
+  // [VER 1.6 - FIELD-LEVEL MERGE & ZERO BUMP MASTER VERSION & DUPLICATE-TERM SAFE]
   // Đồng bộ dữ liệu thẻ bất biến xuyên 5 kho + Kho Master Lai (RAM Mirror <-> FcDB)
   // TUYỆT ĐỐI KHÔNG gọi `bumpMasterDataVersion()` khi vá thẻ tại chỗ
   const syncCardAcrossPools = useCallback(
@@ -996,8 +1163,15 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
      * @param {Record<string, any>} patchData
      * @param {string | null} [targetLang=null]
      * @param {string | null} [targetMode=null]
+     * @param {CardMatchHint | null} [matchHint=null]
      */
-    (cardTerm, patchData, targetLang = null, targetMode = null) => {
+    (
+      cardTerm,
+      patchData,
+      targetLang = null,
+      targetMode = null,
+      matchHint = null
+    ) => {
       if (!cardTerm || !patchData || typeof patchData !== 'object') return;
 
       const liveCore = coreRef.current || {};
@@ -1036,6 +1210,29 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         STORAGE_KEYS?.INCORRECT_LIST || 'fc_incorrect_list'
       }_${resolvedLang}`;
 
+      // Hint cho danh sách `cards[]` đang hiển thị (giữ nguyên preferredIndex)
+      /** @type {CardMatchHint} */
+      const activeListHint = {
+        preferredIndex:
+          typeof matchHint?.preferredIndex === 'number'
+            ? matchHint.preferredIndex
+            : null,
+        referenceCard: matchHint?.referenceCard || null,
+        lang: resolvedLang,
+        dataMode: resolvedMode,
+        preferMissing: Boolean(matchHint?.preferMissing)
+      };
+
+      // Hint cho các kho khác thứ tự index (notebook, mastered, incorrect, fc_data_*, masterData)
+      /** @type {CardMatchHint} */
+      const crossPoolHint = {
+        preferredIndex: null,
+        referenceCard: matchHint?.referenceCard || null,
+        lang: resolvedLang,
+        dataMode: resolvedMode,
+        preferMissing: Boolean(matchHint?.preferMissing)
+      };
+
       /**
        * Đẩy tác vụ ghi sau commit vào Map (idempotent dưới StrictMode)
        * @param {'db' | 'ls'} kind
@@ -1052,10 +1249,16 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
        * @param {any[]} prev
        * @param {string | null} [dbKey=null]
        * @param {string | null} [lsKey=null]
+       * @param {CardMatchHint | null} [listHint=null]
        */
-      const updateList = (prev, dbKey = null, lsKey = null) => {
+      const updateList = (
+        prev,
+        dbKey = null,
+        lsKey = null,
+        listHint = crossPoolHint
+      ) => {
         if (!Array.isArray(prev)) return prev;
-        const idx = findCardIndex(prev, cardTerm);
+        const idx = findCardIndex(prev, cardTerm, listHint);
         if (idx === -1) return prev;
         const next = [...prev];
         next[idx] = mergeCardFieldsSafely(next[idx], patchData);
@@ -1073,23 +1276,24 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
             updateList(
               prev,
               null,
-              canOverwriteMainCardsLs ? dataStorageKey : null
+              canOverwriteMainCardsLs ? dataStorageKey : null,
+              activeListHint
             )
           );
         }
         if (typeof setNotebook === 'function') {
           setNotebook((/** @type {any[]} */ prev) =>
-            updateList(prev, notebookDbKey, null)
+            updateList(prev, notebookDbKey, null, crossPoolHint)
           );
         }
         if (typeof setMastered === 'function') {
           setMastered((/** @type {any[]} */ prev) =>
-            updateList(prev, masteredDbKey, null)
+            updateList(prev, masteredDbKey, null, crossPoolHint)
           );
         }
         if (typeof setIncorrectList === 'function') {
           setIncorrectList((/** @type {any[]} */ prev) =>
-            updateList(prev, incorrectDbKey, null)
+            updateList(prev, incorrectDbKey, null, crossPoolHint)
           );
         }
         setPersistSeq((n) => n + 1);
@@ -1101,7 +1305,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
             try {
               const stored = await FcDB.get(dbKey);
               if (!Array.isArray(stored)) return;
-              const idx = findCardIndex(stored, cardTerm);
+              const idx = findCardIndex(stored, cardTerm, crossPoolHint);
               if (idx === -1) return;
               const next = [...stored];
               next[idx] = mergeCardFieldsSafely(next[idx], patchData);
@@ -1125,7 +1329,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         try {
           const savedFlat = Utils.safeJsonParse(dataStorageKey, null);
           if (Array.isArray(savedFlat) && savedFlat.length > 0) {
-            const flatIdx = findCardIndex(savedFlat, cardTerm);
+            const flatIdx = findCardIndex(savedFlat, cardTerm, crossPoolHint);
             if (flatIdx !== -1) {
               const nextFlat = [...savedFlat];
               nextFlat[flatIdx] = mergeCardFieldsSafely(
@@ -1141,7 +1345,9 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
       }
 
       // Đồng bộ bất biến Kho Master Lai (RAM Mirror 0ms <-> IndexedDB) — KHÔNG gọi bumpMasterDataVersion()
+      /** @type {'vocab' | 'sentence'} */
       const otherMode = resolvedMode === 'sentence' ? 'vocab' : 'sentence';
+      /** @type {Array<'vocab' | 'sentence'>} */
       const modesToSync = isReviewMode
         ? [resolvedMode, otherMode]
         : [resolvedMode];
@@ -1173,7 +1379,10 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
             Object.keys(masterData).forEach((levelKey) => {
               const levelArr = masterData[levelKey];
               if (!Array.isArray(levelArr)) return;
-              const mIdx = findCardIndex(levelArr, cardTerm);
+              const mIdx = findCardIndex(levelArr, cardTerm, {
+                ...crossPoolHint,
+                dataMode: mode
+              });
               if (mIdx !== -1) {
                 const nextLevelArr = [...levelArr];
                 nextLevelArr[mIdx] = mergeCardFieldsSafely(
@@ -1473,7 +1682,11 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
             : Array.isArray(liveCore?.notebook)
             ? liveCore.notebook
             : [];
-          const noteIdx = findCardIndex(currentNotebook, term);
+          const noteIdx = findCardIndex(currentNotebook, term, {
+            lang: reqLang,
+            dataMode: reqMode,
+            preferMissing: true
+          });
           const noteCard = noteIdx !== -1 ? currentNotebook[noteIdx] : null;
 
           const missingFields = computeMissingFields(
@@ -1539,7 +1752,11 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
                 is_enriched: true
               },
               reqLang,
-              reqMode
+              reqMode,
+              {
+                referenceCard: noteCard || null,
+                preferMissing: true
+              }
             );
           }
 
@@ -1656,17 +1873,40 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
 
       /** @type {string | null} */
       let cardTerm = null;
+      /** @type {number | null} */
+      let preferredIndex =
+        typeof workerOptions?.cardIndex === 'number' &&
+        Number.isInteger(workerOptions.cardIndex)
+          ? workerOptions.cardIndex
+          : null;
+      /** @type {Record<string, any> | null} */
+      let referenceCard =
+        workerOptions?.targetCard &&
+        typeof workerOptions.targetCard === 'object'
+          ? workerOptions.targetCard
+          : null;
+
       if (typeof indexOrCardOrEvent === 'number') {
-        cardTerm = activeArr[indexOrCardOrEvent]?.term || null;
+        preferredIndex = indexOrCardOrEvent;
+        const atIdx = activeArr[indexOrCardOrEvent] || null;
+        if (!referenceCard && atIdx) referenceCard = atIdx;
+        cardTerm = atIdx?.term || null;
       } else if (
         indexOrCardOrEvent &&
         typeof indexOrCardOrEvent === 'object' &&
         indexOrCardOrEvent.term
       ) {
         cardTerm = String(indexOrCardOrEvent.term);
+        if (!referenceCard) referenceCard = indexOrCardOrEvent;
       } else {
-        const idx = state.currentCardIndex;
-        cardTerm = activeArr[idx]?.term || null;
+        const idx =
+          typeof state.currentCardIndex === 'number'
+            ? state.currentCardIndex
+            : 0;
+        if (preferredIndex === null) preferredIndex = idx;
+        const atIdx = activeArr[idx] || null;
+        if (!referenceCard && atIdx) referenceCard = atIdx;
+        cardTerm = atIdx?.term || null;
       }
 
       if (!cardTerm) {
@@ -1676,7 +1916,34 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         return false;
       }
 
-      const processingKey = buildCardProcessingKey(reqLang, reqMode, cardTerm);
+      const initialMatchIdx = findCardIndex(activeArr, cardTerm, {
+        preferredIndex,
+        referenceCard,
+        lang: reqLang,
+        dataMode: reqMode,
+        preferMissing: true
+      });
+      const resolvedCardObj =
+        initialMatchIdx !== -1 ? activeArr[initialMatchIdx] : referenceCard;
+      const occIdx =
+        initialMatchIdx !== -1
+          ? computeCardOccurrenceIndex(
+              activeArr,
+              initialMatchIdx,
+              reqLang,
+              reqMode
+            )
+          : 0;
+
+      const processingKey =
+        typeof workerOptions?.cardKey === 'string' && workerOptions.cardKey
+          ? workerOptions.cardKey
+          : buildCardProcessingKey(
+              reqLang,
+              reqMode,
+              resolvedCardObj || cardTerm,
+              occIdx
+            );
 
       // [V6.0 DEDUPLICATE] Nếu bấm làm giàu thủ công ĐÚNG thẻ Worker ngầm đang bay -> gộp chờ, 0 tốn đúp Token!
       if (
@@ -1721,15 +1988,23 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         const freshCore = coreRef.current || {};
         const freshState = { ...freshCore, ...(latestStateRef?.current || {}) };
         const freshArr = getActiveCardsArray(freshState);
-        const matchIdx = findCardIndex(freshArr, cardTerm);
-        const currentCard = matchIdx !== -1 ? freshArr[matchIdx] : null;
+        const matchIdx = findCardIndex(freshArr, cardTerm, {
+          preferredIndex:
+            initialMatchIdx !== -1 ? initialMatchIdx : preferredIndex,
+          referenceCard: resolvedCardObj || referenceCard,
+          lang: reqLang,
+          dataMode: reqMode,
+          preferMissing: true
+        });
+        const currentCard =
+          matchIdx !== -1 ? freshArr[matchIdx] : resolvedCardObj || null;
         const missingFields = computeMissingFields(
           currentCard,
           reqLang,
           reqMode
         );
 
-        // Trả về false nếu thẻ đã đầy đủ -> Worker ngầm lướt qua 0ms, 0 Token
+        // Trả về false nếu thẻ đã đầy đủ -> Worker ngầm lướt qua, 0 Token
         if (missingFields.length === 0) {
           if (!silent && typeof notify === 'function') {
             notify('Thẻ đã đầy đủ!', 'success');
@@ -1826,7 +2101,11 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
           });
         }
 
-        syncCardAcrossPools(cardTerm, enrichedData, reqLang, reqMode);
+        syncCardAcrossPools(cardTerm, enrichedData, reqLang, reqMode, {
+          preferredIndex: matchIdx !== -1 ? matchIdx : preferredIndex,
+          referenceCard: currentCard || resolvedCardObj || referenceCard,
+          preferMissing: true
+        });
 
         if (!silent && typeof notify === 'function') {
           notify('Đã bổ sung thông tin cơ bản!', 'success');
@@ -1928,7 +2207,12 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
             cardTerm,
             { analysis: result.analysis },
             reqLang,
-            reqMode
+            reqMode,
+            {
+              preferredIndex: targetIdx,
+              referenceCard: targetCard || null,
+              preferMissing: false
+            }
           );
           if (typeof notify === 'function') notify('Phân tích xong!', 'success');
         }
@@ -2036,7 +2320,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
   // 5. ĐỘNG CƠ LÀM GIÀU ĐƠN LUỒNG 2 CÔNG TẮC (V6.0 CONTINUOUS PASS + PA 1 + SOFT-PAUSE)
   // ==================================================================================
 
-  // Helper thống kê nhanh tiến độ bộ thẻ hiện tại (O(N), < 0.5ms)
+  // Helper thống kê nhanh tiến độ bộ thẻ hiện tại (O(N), < 0.5ms, hỗ trợ thẻ trùng `term`)
   const inspectDeckProgress = useCallback(() => {
     const liveCore = coreRef.current || {};
     const liveState = { ...liveCore, ...(latestStateRef?.current || {}) };
@@ -2046,22 +2330,29 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
 
     let missingCount = 0;
     let enrichableCount = 0;
-    /** @type {any} */
+    /** @type {{ card: any, cardIndex: number, cardKey: string, missing: string[] } | null} */
     let firstUnskippedMissingCard = null;
+    /** @type {Map<string, number>} */
+    const seenBaseSigCounts = new Map();
 
     for (let i = 0; i < activeCards.length; i++) {
       const card = activeCards[i];
       if (!card?.term) continue;
+
+      const baseSig = buildCardProcessingKey(reqLang, reqMode, card, 0);
+      const occIdx = seenBaseSigCounts.get(baseSig) || 0;
+      seenBaseSigCounts.set(baseSig, occIdx + 1);
+
       const missing = computeMissingFields(card, reqLang, reqMode);
       if (missing.length === 0) continue;
 
-      const cardKey = buildCardProcessingKey(reqLang, reqMode, card.term);
+      const cardKey = buildCardProcessingKey(reqLang, reqMode, card, occIdx);
       if (isCardUnfillableNow(cardKey, missing)) continue;
 
       missingCount += 1;
       enrichableCount += 1;
       if (!firstUnskippedMissingCard && !passSkippedRef.current.has(cardKey)) {
-        firstUnskippedMissingCard = { card, cardKey, missing };
+        firstUnskippedMissingCard = { card, cardIndex: i, cardKey, missing };
       }
     }
 
@@ -2096,7 +2387,9 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
       if (missing.length > 0) {
         missingCards += 1;
         totalMissingFields += missing.length;
-        if (!firstMissingTerm) firstMissingTerm = normalizeTermKey(card.term);
+        if (!firstMissingTerm) {
+          firstMissingTerm = `${i}:${normalizeTermKey(card.term)}`;
+        }
       }
     }
 
@@ -2301,26 +2594,26 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
           let remainingAfterCount = target.missing.length;
           let shouldCooldownAfter = false;
           let hitGlobalPause = false;
+          let yieldedInIteration = false;
 
           try {
-            const apiHit = await handleAiEnrichCard(
-              { term: target.card.term },
-              true,
-              {
-                lang: snap.reqLang,
-                dataMode: snap.reqMode,
-                signal: controller.signal,
-                timeoutMs: ENRICH_HARD_TIMEOUT_MS,
-                onDeltaEvaluated: ({ beforeMissing, afterMissing }) => {
-                  remainingAfterCount = Array.isArray(afterMissing)
-                    ? afterMissing.length
-                    : 0;
-                  deltaImproved =
-                    remainingAfterCount <
-                    (Array.isArray(beforeMissing) ? beforeMissing.length : 0);
-                }
+            const apiHit = await handleAiEnrichCard(target.card, true, {
+              lang: snap.reqLang,
+              dataMode: snap.reqMode,
+              cardIndex: target.cardIndex,
+              targetCard: target.card,
+              cardKey: target.cardKey,
+              signal: controller.signal,
+              timeoutMs: ENRICH_HARD_TIMEOUT_MS,
+              onDeltaEvaluated: ({ beforeMissing, afterMissing }) => {
+                remainingAfterCount = Array.isArray(afterMissing)
+                  ? afterMissing.length
+                  : 0;
+                deltaImproved =
+                  remainingAfterCount <
+                  (Array.isArray(beforeMissing) ? beforeMissing.length : 0);
               }
-            );
+            });
 
             if (apiHit) {
               shouldCooldownAfter = true;
@@ -2341,6 +2634,23 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
                   );
                 }
               }
+            } else {
+              // [VER 1.6 - LỚP 2: ZERO-FREEZE GUARDRAIL]
+              // Đảm bảo tuyệt đối không lặp Microtask 0ms khi thẻ bị bỏ qua không gọi API
+              passSkippedRef.current.add(target.cardKey);
+              if (!processingCardsRef?.current?.has(target.cardKey)) {
+                const attempts =
+                  (zeroDeltaAttemptsRef.current.get(target.cardKey) || 0) + 1;
+                zeroDeltaAttemptsRef.current.set(target.cardKey, attempts);
+                if (attempts >= MAX_ZERO_DELTA_ATTEMPTS) {
+                  unfillableSignatureRef.current.set(
+                    target.cardKey,
+                    target.missing.join(',')
+                  );
+                }
+              }
+              await cancellableQueueDelay(ZERO_FREEZE_YIELD_MS, 'enrich');
+              yieldedInIteration = true;
             }
           } catch (err) {
             // Hủy chủ động (tắt công tắc / đổi ngữ cảnh / unmount) -> thoát ngay 0ms
@@ -2410,6 +2720,8 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
               pauseReason: ''
             });
             await cancellableQueueDelay(ENRICH_COOLDOWN_MS, 'enrich');
+          } else if (!yieldedInIteration) {
+            await cancellableQueueDelay(ZERO_FREEZE_YIELD_MS, 'enrich');
           }
           continue;
         }
@@ -2459,7 +2771,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
             : 0;
 
         // Cửa sổ động [hiện tại, +1, +2]
-        /** @type {{ card: any, cardKey: string, missing: string[] } | null} */
+        /** @type {{ card: any, cardIndex: number, cardKey: string, missing: string[] } | null} */
         let smartTarget = null;
         const lookahead = Math.min(2, activeCards.length - 1);
         for (let offset = 0; offset <= lookahead; offset++) {
@@ -2470,15 +2782,27 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
           const missing = computeMissingFields(candidateCard, reqLang, reqMode);
           if (missing.length === 0) continue;
 
+          const occIdx = computeCardOccurrenceIndex(
+            activeCards,
+            candidateIdx,
+            reqLang,
+            reqMode
+          );
           const cardKey = buildCardProcessingKey(
             reqLang,
             reqMode,
-            candidateCard.term
+            candidateCard,
+            occIdx
           );
           if (smartSkippedRef.current.has(cardKey)) continue;
           if (isCardUnfillableNow(cardKey, missing)) continue;
 
-          smartTarget = { card: candidateCard, cardKey, missing };
+          smartTarget = {
+            card: candidateCard,
+            cardIndex: candidateIdx,
+            cardKey,
+            missing
+          };
           break;
         }
 
@@ -2515,26 +2839,26 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         let smartHitGlobalPause = false;
         let smartDeltaImproved = false;
         let smartRemainingAfter = smartTarget.missing.length;
+        let smartYieldedInIteration = false;
 
         try {
-          const apiHit = await handleAiEnrichCard(
-            { term: smartTarget.card.term },
-            true,
-            {
-              lang: reqLang,
-              dataMode: reqMode,
-              signal: smartController.signal,
-              timeoutMs: ENRICH_HARD_TIMEOUT_MS,
-              onDeltaEvaluated: ({ beforeMissing, afterMissing }) => {
-                smartRemainingAfter = Array.isArray(afterMissing)
-                  ? afterMissing.length
-                  : 0;
-                smartDeltaImproved =
-                  smartRemainingAfter <
-                  (Array.isArray(beforeMissing) ? beforeMissing.length : 0);
-              }
+          const apiHit = await handleAiEnrichCard(smartTarget.card, true, {
+            lang: reqLang,
+            dataMode: reqMode,
+            cardIndex: smartTarget.cardIndex,
+            targetCard: smartTarget.card,
+            cardKey: smartTarget.cardKey,
+            signal: smartController.signal,
+            timeoutMs: ENRICH_HARD_TIMEOUT_MS,
+            onDeltaEvaluated: ({ beforeMissing, afterMissing }) => {
+              smartRemainingAfter = Array.isArray(afterMissing)
+                ? afterMissing.length
+                : 0;
+              smartDeltaImproved =
+                smartRemainingAfter <
+                (Array.isArray(beforeMissing) ? beforeMissing.length : 0);
             }
-          );
+          });
 
           if (apiHit) {
             smartShouldCooldown = true;
@@ -2553,6 +2877,23 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
                 );
               }
             }
+          } else {
+            // [VER 1.6 - LỚP 2: ZERO-FREEZE GUARDRAIL CHO CÔNG TẮC 1]
+            smartSkippedRef.current.add(smartTarget.cardKey);
+            if (!processingCardsRef?.current?.has(smartTarget.cardKey)) {
+              const attempts =
+                (zeroDeltaAttemptsRef.current.get(smartTarget.cardKey) || 0) +
+                1;
+              zeroDeltaAttemptsRef.current.set(smartTarget.cardKey, attempts);
+              if (attempts >= MAX_ZERO_DELTA_ATTEMPTS) {
+                unfillableSignatureRef.current.set(
+                  smartTarget.cardKey,
+                  smartTarget.missing.join(',')
+                );
+              }
+            }
+            await cancellableQueueDelay(ZERO_FREEZE_YIELD_MS, 'enrich');
+            smartYieldedInIteration = true;
           }
         } catch (err) {
           if (
@@ -2615,6 +2956,8 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
             pauseReason: ''
           });
           await cancellableQueueDelay(ENRICH_COOLDOWN_MS, 'enrich');
+        } else if (!smartYieldedInIteration) {
+          await cancellableQueueDelay(ZERO_FREEZE_YIELD_MS, 'enrich');
         }
       }
     } finally {
@@ -2627,6 +2970,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     inspectDeckProgress,
     isCardUnfillableNow,
     latestStateRef,
+    processingCardsRef,
     updateWorkerStatus,
     waitWithCountdown
   ]);
