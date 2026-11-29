@@ -1,22 +1,103 @@
 ﻿
-[1m[7m[36m RUN [39m[27m[22m [36mv2.1.9 [39m[90mE:/Lap_Trinh/HocTot[39m
+ RUN  v2.1.9 E:/Lap_Trinh/HocTot
 
- [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite A ΓÇö src/services/geminiApi.js (Ver 1.3): H├áng ─æß╗úi ╞»u ti├¬n, Trß║ºn 20s & Xoay 2 Key AQ.*[2m > [22mA1. withApiLock thß╗▒c thi nghi├¬m ngß║╖t priority "high" chen l├¬n tr╞░ß╗¢c "background" & ─æß║úm bß║úo ─æ╞ín luß╗ông (maxConcurrent === 1)
- [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite A ΓÇö src/services/geminiApi.js (Ver 1.3): H├áng ─æß╗úi ╞»u ti├¬n, Trß║ºn 20s & Xoay 2 Key AQ.*[2m > [22mA2. withApiLock r├║t h├áng ngay 0ms theo AbortSignal m├á kh├┤ng chß║╖n t├íc vß╗Ñ kh├íc
- [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite A ΓÇö src/services/geminiApi.js (Ver 1.3): H├áng ─æß╗úi ╞»u ti├¬n, Trß║ºn 20s & Xoay 2 Key AQ.*[2m > [22mA3. fillCardWithAi ├íp trß║ºn tß╗òng 20s (KH├öNG cß║»t ß╗ƒ 15s), cß║»t cß╗⌐ng ─æ├║ng 20s vß╗¢i 0 retry & hß╗ù trß╗ú skipPostDelay
- [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite A ΓÇö src/services/geminiApi.js (Ver 1.3): H├áng ─æß╗úi ╞»u ti├¬n, Trß║ºn 20s & Xoay 2 Key AQ.*[2m > [22mA4. Xoay v├▓ng 2 API Key mß╗¢i (AQ.*) ß╗ƒ nhß╗ïp 1.5s li├¬n tiß║┐p 4 thß║╗ KH├öNG d├¡nh lß╗ùi giß║ú [API_COOLDOWN]
- [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB1A. C├┤ng tß║»c 1 (PA 1): Vß╗½a bß║¡t c├┤ng tß║»c l├á gß╗¡i l├ám gi├áu thß║╗ hiß╗çn tß║íi ngay (< 900ms Dwell)
- [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB1B. C├┤ng tß║»c 1 (PA 1): L╞░ß╗¢t nhanh li├¬n tiß║┐p nhiß╗üu thß║╗ (< 900ms/thß║╗) ph├ít sinh 0 request r├íc, chß╗ë l├ám gi├áu thß║╗ dß╗½ng ch├ón
- [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB2. C├┤ng tß║»c 2 chß║íy ngß║ºm ─æß╗Öc lß║¡p vß╗¢i Next/Prev/Flip/Shuffle, ─æ╞ín luß╗ông 1 thß║╗/l╞░ß╗út & nghß╗ë l├ám nguß╗Öi >= 1.5s
- [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB3. Trß║ºn hß╗ºy cß╗⌐ng 20s (kh├┤ng cß║»t ß╗ƒ 15s), bß╗Å qua thß║╗ nghß║╜n ß╗ƒ V1 sang thß║╗ tiß║┐p theo, hß║┐t v├▓ng tß╗▒ sang V2 thß╗¡ lß║íi th├ánh c├┤ng
- [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB4. ─Éß╗º 100% tr╞░ß╗¥ng -> v├áo Standby (giß╗» C├┤ng tß║»c 2 Bß║¼T, 0 request suß╗æt 5 ph├║t) & tß╗▒ thß╗⌐c dß║¡y khi th├¬m/sß╗¡a thß║╗ thiß║┐u tr╞░ß╗¥ng
- [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB5. V├▓ng trß║»ng tay (rß╗¢t mß║íng) tß╗▒ gi├ún nhß╗ïp 5s -> 15s -> 30s -> 60s v├á tß╗▒ hß╗ôi vß╗ü 1.5s ngay khi mß║íng th├┤ng
- [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB6. Bß║Ñm "AI Giß║úi th├¡ch ngß╗» ph├íp" chen l├¬n tr╞░ß╗¢c thß║╗ ngß║ºm kß║┐ tiß║┐p & Field-Level Merge bß║úo to├án 100% tr╞░ß╗¥ng analysis
- [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB7. Mß╗ƒ Sß╗ò tay (showNotebook) -> C├┤ng tß║»c 2 Soft-Pause nh╞░ß╗¥ng 100% API; ─æ├│ng Sß╗ò tay -> Auto-Resume chß║íy tiß║┐p
- [32mΓ£ô[39m tests/unit/aiEnrichWorker.test.js[2m > [22mSuite B ΓÇö src/hooks/useAiLogic.js (Ver 1.5): Kiß╗âm thß╗¡ Tß╗▒ ─æß╗Öng Kß╗ïch bß║ún 1 Γ₧ö 8 (V6.0)[2m > [22mKB8. Tß╗▒ ─æß╗Öng tß║»t C├┤ng tß║»c 2 & hß╗ºy request 0ms khi ─æß╗òi lang, dataMode, currentLevel, viewMode hoß║╖c x├│a sß║ích API Key
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 1. Kho Master Lai (safeLocalStorageSet & safeJsonParse) > định tuyến khóa fc_master_data_* vào RAM Mirror 0ms và KHÔNG ghi rác vào localStorage
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 1. Kho Master Lai (safeLocalStorageSet & safeJsonParse) > tự động parse chuỗi JSON hợp lệ cho fc_master_data_* và từ chối dữ liệu lỗi (Array, JSON gãy, Date, số)
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 1. Kho Master Lai (safeLocalStorageSet & safeJsonParse) > dọn sạch khóa thừa cũ trên localStorage khi cập nhật kho Master Data mới
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 1. Kho Master Lai (safeLocalStorageSet & safeJsonParse) > xử lý chuẩn khóa thường: giữ nguyên giá trị falsy (0, false) và xóa khóa khi ghi null
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 2. Đối sánh Pinyin (comparePinyin) > chấp nhận gõ không dấu và bỏ qua khoảng trắng / dấu thanh
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 2. Đối sánh Pinyin (comparePinyin) > chấp nhận cả v và u khi đáp án gốc chứa âm ü (lǜ, nǚrén, lǚxíng)
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 2. Đối sánh Pinyin (comparePinyin) > KHÔNG báo đúng nhầm khi gõ v cho từ gốc dùng âm u thường (lù, nǔlì)
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 2. Đối sánh Pinyin (comparePinyin) > trả về false khi đầu vào rỗng hoặc thiếu dữ liệu
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 3. parseAndMapCSV, convertRawRowsToCards & sanitizeCards > đọc chuẩn RFC-4180: BOM UTF-8, \r\n, ô đa dòng, dấu "" thoát và KHÔNG phình URL ảnh Bing
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 3. parseAndMapCSV, convertRawRowsToCards & sanitizeCards > sanitizeCards lọc bỏ thẻ rỗng, chuẩn hóa grammar_type và giữ nguyên từ khóa ảnh ngắn
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 4. Thuật toán Lặp lại Ngắt quãng (calculateSRS & parseSrsTime) > parseSrsTime quy đổi chính xác ngày, giờ và phút
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 4. Thuật toán Lặp lại Ngắt quãng (calculateSRS & parseSrsTime) > tính toán đúng cho thẻ mới ở mức good và không bao giờ rơi vào bẫy 0 ngày khi prevRep > 0
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 4. Thuật toán Lặp lại Ngắt quãng (calculateSRS & parseSrsTime) > reset repetition về 0 khi chọn again và giữ sàn srs_ease >= 1.3
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 5. parseAiJson & getPrompt > parseAiJson tự giải mã chuỗi Unicode CJK thiếu dấu gạch chéo và bảo vệ từ Tiếng Anh
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 5. parseAiJson & getPrompt > parseAiJson ném lỗi rõ ràng khi JSON thực sự gãy
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 5. parseAiJson & getPrompt > getPrompt không chèn chữ "undefined" khi thiếu tham số truyền vào
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 6. advancedNormalize, detectSentence, calculateSimilarity & jsonToTsv > chuẩn hóa số và văn bản đa ngôn ngữ chính xác
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 6. advancedNormalize, detectSentence, calculateSimilarity & jsonToTsv > nhận diện chính xác giữa từ đơn và câu văn
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 6. advancedNormalize, detectSentence, calculateSimilarity & jsonToTsv > tính toán độ tương đồng chuỗi và xuất TSV 10 cột sạch ký tự xuống dòng
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 7. OfflineDistractorEngine (src/utils/offlineDistractor.js) > sinh đáp án nhiễu hợp lệ, không trùng đáp án đúng cho cả EN và ZH
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 8. Cầu nối FcDB & Atomic Retry Puller (src/services/db.js Ver 1.1) > gắn đầy đủ cầu nối window.FcDB, window.pullRetryCardWithLock và hỗ trợ alias FcDB.del()
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 8. Cầu nối FcDB & Atomic Retry Puller (src/services/db.js Ver 1.1) > vận hành an toàn trên jsdom/Vitest (không có indexedDB) khi gọi CRUD
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 8. Cầu nối FcDB & Atomic Retry Puller (src/services/db.js Ver 1.1) > pullRetryCardWithLock trả null với túi rỗng/sai kiểu và rút đúng thẻ bằng tham chiếu trực tiếp
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 1. Toàn vẹn Nạp Module (Zero Load/Import Errors) > phát hiện được các tệp trong src/engines/ và nạp thành công 100% không lỗi
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 2. IoeDataEngine / Pedagogy Matrix (Multi-select Array Armor) > xử lý an toàn Mảng nhiều cấp độ, Mảng rỗng, Chuỗi đơn và null/undefined
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 3. ExamProfiles — Sinh Blueprint cho toàn bộ bộ đề chuẩn > sinh Blueprint hợp lệ cho mọi profile (IOE, HSK, IELTS — Std & Mini) với cả chuỗi và mảng Level
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 4. GameAlgoEngine & FallbackDataEngine (Offline Resilience) > FallbackDataEngine có dữ liệu dự phòng hợp lệ nếu được khai báo
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 4. GameAlgoEngine & FallbackDataEngine (Offline Resilience) > GameAlgoEngine / GameOfflineEngine vận hành ổn định không crash trên bộ thẻ EN & ZH
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite A — src/services/geminiApi.js (Ver 1.3): Hàng đợi Ưu tiên, Trần 20s & Xoay 2 Key AQ.* > A1. withApiLock thực thi nghiêm ngặt priority "high" chen lên trước "background" & đảm bảo đơn luồng (maxConcurrent === 1)
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite A — src/services/geminiApi.js (Ver 1.3): Hàng đợi Ưu tiên, Trần 20s & Xoay 2 Key AQ.* > A2. withApiLock rút hàng ngay 0ms theo AbortSignal mà không chặn tác vụ khác
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite A — src/services/geminiApi.js (Ver 1.3): Hàng đợi Ưu tiên, Trần 20s & Xoay 2 Key AQ.* > A3. fillCardWithAi áp trần tổng 20s (KHÔNG cắt ở 15s), cắt cứng đúng 20s với 0 retry & hỗ trợ skipPostDelay
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite A — src/services/geminiApi.js (Ver 1.3): Hàng đợi Ưu tiên, Trần 20s & Xoay 2 Key AQ.* > A4. Xoay vòng 2 API Key mới (AQ.*) ở nhịp 1.5s liên tiếp 4 thẻ KHÔNG dính lỗi giả [API_COOLDOWN]
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB1A. Công tắc 1 (PA 1): Vừa bật công tắc là gửi làm giàu thẻ hiện tại ngay (< 900ms Dwell)
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB1B. Công tắc 1 (PA 1): Lướt nhanh liên tiếp nhiều thẻ (< 900ms/thẻ) phát sinh 0 request rác, chỉ làm giàu thẻ dừng chân
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB2. Công tắc 2 chạy ngầm độc lập với Next/Prev/Flip/Shuffle, đơn luồng 1 thẻ/lượt & nghỉ làm nguội >= 1.5s
+node.exe : stderr | tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB3. Trần hủy 
+cứng 20s (không cắt ở 15s), bỏ qua thẻ nghẽn ở V1 sang thẻ tiếp theo, hết vòng tự sang V2 thử lại thành công
+At line:1 char:1
++ & "C:\Program Files\nodejs/node.exe" "C:\Program Files\nodejs/node_mo ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (stderr | tests/... lại thành công:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[Enrich All V1] Bỏ qua tạm thẻ "hang2" (Timeout > 20s) — sẽ thử lại ở vòng sau.
 
-[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
-[2m      Tests [22m [1m[32m13 passed[39m[22m[90m (13)[39m
-[2m   Start at [22m 15:26:01
-[2m   Duration [22m 2.92s[2m (transform 261ms, setup 0ms, collect 418ms, tests 150ms, environment 1.44s, prepare 610ms)[22m
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB3. Trần hủy cứng 20s (không cắt ở 15s), bỏ qua thẻ nghẽn ở V1 sang thẻ tiếp theo, hết vòng tự sang V2 thử lại thành công
+stderr | tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB5. Vòng trắng tay (rớt 
+mạng) tự giãn nhịp 5s -> 15s -> 30s -> 60s và tự hồi về 1.5s ngay khi mạng thông
+[Enrich All V1] Bỏ qua tạm thẻ "flaky_a" (503 Network Unavailable) — sẽ thử lại ở vòng sau.
 
+stderr | tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB5. Vòng trắng tay (rớt 
+mạng) tự giãn nhịp 5s -> 15s -> 30s -> 60s và tự hồi về 1.5s ngay khi mạng thông
+[Enrich All V2] Bỏ qua tạm thẻ "flaky_a" (503 Network Unavailable) — sẽ thử lại ở vòng sau.
+
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB4. Đủ 100% trường -> vào Standby (giữ Công tắc 2 BẬT, 0 request suốt 5 phút) & tự thức dậy khi thêm/sửa thẻ thiếu trường
+stderr | tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB5. Vòng trắng tay (rớt 
+mạng) tự giãn nhịp 5s -> 15s -> 30s -> 60s và tự hồi về 1.5s ngay khi mạng thông
+[Enrich All V3] Bỏ qua tạm thẻ "flaky_a" (503 Network Unavailable) — sẽ thử lại ở vòng sau.
+
+stderr | tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB5. Vòng trắng tay (rớt 
+mạng) tự giãn nhịp 5s -> 15s -> 30s -> 60s và tự hồi về 1.5s ngay khi mạng thông
+[Enrich All V4] Bỏ qua tạm thẻ "flaky_a" (503 Network Unavailable) — sẽ thử lại ở vòng sau.
+
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB5. Vòng trắng tay (rớt mạng) tự giãn nhịp 5s -> 15s -> 30s -> 60s và tự hồi về 1.5s ngay khi mạng thông
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB6. Bấm "AI Giải thích ngữ pháp" chen lên trước thẻ ngầm kế tiếp & Field-Level Merge bảo toàn 100% trường analysis
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB7. Mở Sổ tay (showNotebook) -> Công tắc 2 Soft-Pause nhường 100% API; đóng Sổ tay -> Auto-Resume chạy tiếp
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB8. Tự động tắt Công tắc 2 & hủy request 0ms khi đổi lang, dataMode, currentLevel, viewMode hoặc xóa sạch API Key
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 5. QueueEngine — Khởi tạo & Hủy sạch không rò rỉ > createQueueCoordinator khởi tạo, nạp thử và destroy() an toàn 1215ms
+
+ Test Files  3 passed (3)
+      Tests  42 passed (42)
+   Start at  18:09:36
+   Duration  5.29s (transform 509ms, setup 0ms, collect 555ms, tests 1.97s, environment 7.37s, prepare 2.95s)
+
+node.exe : [WebServer] (node:20096) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+At line:1 char:1
++ & "C:\Program Files\nodejs/node.exe" "C:\Program Files\nodejs/node_mo ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ([WebServer] (no... env being set.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:20128) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+Running 4 tests using 1 worker
+
+(node:20168) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 [chromium] › tests\e2e\smoke.spec.js:579:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 1. Khởi động App, hiển thị thẻ học 3D, lật thẻ, chuyển thẻ và giữ 0 lỗi Runtime (7.9s)
+  ✓  2 [chromium] › tests\e2e\smoke.spec.js:633:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 2. Chuyển đổi Từ Vựng <-> Câu Văn và EN <-> ZH tách bạch 100%, giữ nguyên sau F5 & localStorage < 2MB (13.4s)
+  ✓  3 [chromium] › tests\e2e\smoke.spec.js:726:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 3. Quét mở/đóng các Modals chính (Settings, API Key, AI Chat, Link Manager, Notebook) không crash (11.5s)
+  ✓  4 [chromium] › tests\e2e\smoke.spec.js:774:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 4. Chuyển sang tab Game, kiểm tra sảnh Mini-Games & mở thử ván chơi Offline không vỡ Props (9.4s)
+
+  4 passed (1.6m)
+
+To open last HTML report run:
+[36m[39m
+[36m  npx playwright show-report[39m
+[36m[39m
