@@ -1,19 +1,22 @@
 // ============================================================================
 // FILE 56/85: src/features/games/QuizUI.jsx
 // NGUỒN GỐC: tang_5.js (Block 5.5 - Quiz UI V1.35)
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 26/11/2026 - 05:53 (GMT+7)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 30/11/2026 - 23:25 (GMT+7)
 // NHIỆM VỤ: Giao diện Cài đặt (QuizSetup), Màn hình chơi (GamePlayScreen) và
 //           Màn hình kết quả (GameResult) cho trò chơi Trắc Nghiệm (Multiple Choice).
-//           Nâng cấp Ver 1.2:
-//           1. Diệt sạch 4/4 MEDIUM Radar: chuyển fc_quiz_config sang
-//              Utils.safeLocalStorageSet + Utils.safeJsonParse; gỡ bỏ 3 nhánh
-//              window.IoeDataEngine legacy (dùng ES Module getGrammarTopics).
-//           2. Dập sạch 9/9 lỗi tsc/checkJs trên VS Code: truyền đủ props cho
-//              8 thẻ MenuToggle & GlobalLoadingScreen, gán mặc định an toàn +
-//              JSDoc cho các prop/object tùy chọn và bảo vệ match.index.
-//           3. Nâng cấp A11y cho Modal xác nhận thoát (role="dialog",
-//              aria-modal="true", đóng bằng Backdrop/Escape) & bọc an toàn TTS.
+//           Nâng cấp Ver 1.3 (Đồng bộ hoàn chỉnh QuizGame.jsx Ver 1.4):
+//           1. Nhận prop isSkipGuardActive (khóa nhẹ nút "Tiếp theo" trong 0.3s
+//              ở chế độ Offline chống bấm nhầm, không nhấp nháy spinner).
+//           2. Hiển thị đếm ngược thập phân 1.5s / 1.0s mượt mà (tabular-nums,
+//              không nhảy giật bề rộng nút) kèm huy hiệu phím tắt Space (Lựa chọn
+//              A: bấm lần 1 tạm giữ màn hình kết quả, bấm lần 2 đếm tiếp).
+//           3. Diệt lỗ hổng cày điểm vô hạn: khóa tuyệt đối 4 ô đáp án khi
+//              isGenerating === true (băng đạn cạn đang nạp câu mới).
+//           4. Đồng bộ Bookmark & kiểm tra Sổ tay (NFC) theo displaySentence
+//              khi chơi ở chế độ Câu văn (dataMode === 'sentence').
+//           5. Bảo toàn 100% Ver 1.2: 0 Radar (Utils.safeLocalStorageSet +
+//              ES Module getGrammarTopics), 0 lỗi tsc/checkJs & A11y Dialog.
 // ============================================================================
 
 import React, { useState, useEffect, useMemo } from 'react';
@@ -27,6 +30,7 @@ import { getSafeLevelString, getTimerColor } from './common/gameHelpers';
 const VALID_TIME_LIMITS = [15, 30, 45, 60];
 
 // Bảng ánh xạ lớp Tailwind tĩnh (chống Tailwind JIT bỏ sót khi ghép chuỗi động)
+/** @type {Record<string, Record<string, string>>} */
 const MAIN_COLOR_STYLES = {
   blue: {
     btn: 'bg-blue-600 hover:bg-blue-700',
@@ -137,6 +141,17 @@ const normalizeNotebookKey = (val) => {
 };
 
 /**
+ * Định dạng mượt số giây đếm ngược thập phân (1.5s -> 0.1s), chống sai số dấu phẩy động
+ * @param {number} val
+ * @returns {string}
+ */
+const formatResultCountdown = (val) => {
+  const safeVal = Math.max(0, Number(val) || 0);
+  const rounded = Math.round(safeVal * 10) / 10;
+  return `${rounded.toFixed(1)}s`;
+};
+
+/**
  * Kiểm tra an toàn chỉ số sai (hỗ trợ cả Set lẫn Array khi khôi phục phiên)
  * @param {Set<number> | number[] | null | undefined} wrongCollection
  * @param {number} idx
@@ -144,7 +159,10 @@ const normalizeNotebookKey = (val) => {
  */
 const hasWrongIndex = (wrongCollection, idx) => {
   if (!wrongCollection) return false;
-  if (wrongCollection instanceof Set || typeof (/** @type {any} */ (wrongCollection).has) === 'function') {
+  if (
+    wrongCollection instanceof Set ||
+    typeof (/** @type {any} */ (wrongCollection).has) === 'function'
+  ) {
     return /** @type {Set<number>} */ (wrongCollection).has(idx);
   }
   if (Array.isArray(wrongCollection)) {
@@ -650,7 +668,7 @@ export const GameResult = ({
 export const GamePlayScreen = ({
   t = undefined,
   mainColor = 'blue',
-  currentQuestionData = null,
+  currentQuestionData = /** @type {Record<string, any> | null} */ (null),
   streak = 0,
   gameMode = 'read',
   // Giữ prop setGameMode để tương thích ngược chữ ký (không gọi tắt vĩnh viễn chế độ Luyện nghe)
@@ -661,9 +679,9 @@ export const GamePlayScreen = ({
   isInNotebook = false,
   onPlay = undefined,
   onPlayOption = undefined,
-  selectedOptionIndex = null,
+  selectedOptionIndex = /** @type {number | null} */ (null),
   isChecking = false,
-  clickedWrongIndices = new Set(),
+  clickedWrongIndices = /** @type {Set<number>} */ (new Set()),
   hasStartedListening = true,
   handleAnswer = undefined,
   isAiMode = false,
@@ -677,7 +695,7 @@ export const GamePlayScreen = ({
   onEndGame = undefined,
   onPause = undefined,
   onBack = undefined,
-  feedbackType = null,
+  feedbackType = /** @type {string | null} */ (null),
   isPaused = false,
   correctCount = 0,
   wrongCount = 0,
@@ -693,9 +711,10 @@ export const GamePlayScreen = ({
   resultTimer = 0,
   isResultPaused = false,
   toggleResultPause = undefined,
+  isSkipGuardActive = false,
   onNext = undefined,
   aiAmmoCount = 0,
-  notebook = []
+  notebook = /** @type {any[]} */ ([])
 }) => {
   const theme = getThemeStyle(mainColor);
   const [showConfirmEnd, setShowConfirmEnd] = useState(false);
@@ -703,6 +722,7 @@ export const GamePlayScreen = ({
   // Đóng Modal xác nhận thoát bằng phím Escape (A11y chuẩn)
   useEffect(() => {
     if (!showConfirmEnd) return undefined;
+    /** @param {KeyboardEvent} e */
     const handleEscape = (e) => {
       if (e.key === 'Escape') {
         setShowConfirmEnd(false);
@@ -717,6 +737,7 @@ export const GamePlayScreen = ({
 
   // Tập chỉ mục Sổ tay chuẩn hóa Unicode NFC giúp tra cứu O(1) chính xác
   const notebookKeySet = useMemo(() => {
+    /** @type {Set<string>} */
     const set = new Set();
     if (Array.isArray(notebook)) {
       notebook.forEach((n) => {
@@ -811,13 +832,22 @@ export const GamePlayScreen = ({
   const contentBlurClass = isLocked ? 'blur-sm opacity-50 pointer-events-none select-none' : '';
   const isReverse = askMode === 'def';
   const isReverseListen = gameMode === 'listen' && isReverse;
+  const isSentenceMode = config?.dataMode === 'sentence';
+
+  // Chuỗi ngoại ngữ chính dùng đồng nhất cho hiển thị, Bookmark & tra cứu Sổ tay (ưu tiên displaySentence ở chế độ Câu văn)
+  const primaryForeignText =
+    isSentenceMode && currentQuestionData?.question?.displaySentence
+      ? String(currentQuestionData.question.displaySentence).trim()
+      : String(currentQuestionData?.question?.term || '').trim();
 
   // Khóa Bookmark nếu chưa trả lời (isChecking = false) VÀ đang ở chế độ rủi ro lộ đáp án
   const isBookmarkLocked = !isChecking && (askMode === 'def' || gameMode === 'listen');
 
-  // Đồng bộ trạng thái Bookmark của câu hỏi chính theo chuẩn Unicode NFC
+  // Đồng bộ trạng thái Bookmark của câu hỏi chính theo chuẩn Unicode NFC (hỗ trợ cả displaySentence lẫn term)
   const isQuestionInNotebook = Boolean(
-    isInNotebook || notebookKeySet.has(normalizeNotebookKey(currentQuestionData?.question?.term))
+    isInNotebook ||
+      notebookKeySet.has(normalizeNotebookKey(primaryForeignText)) ||
+      notebookKeySet.has(normalizeNotebookKey(currentQuestionData?.question?.term))
   );
 
   const isLimitedListen = gameMode === 'listen' && hardMode && !timerMode;
@@ -838,6 +868,9 @@ export const GamePlayScreen = ({
       }
       return 'bg-gray-50 border-gray-100 text-gray-300 opacity-60 cursor-default';
     }
+    if (isGenerating) {
+      return 'bg-gray-50 border-gray-200 text-gray-400 opacity-70 cursor-not-allowed select-none';
+    }
     if (hasWrongIndex(clickedWrongIndices, i)) {
       return 'bg-red-50 border-red-200 text-red-300 opacity-80 cursor-not-allowed';
     }
@@ -856,12 +889,9 @@ export const GamePlayScreen = ({
   const totalOptions = optionsList.length;
   const isOddOptions = totalOptions % 2 !== 0;
 
-  const isSentenceMode = config?.dataMode === 'sentence';
   const questionText = isReverse
-    ? currentQuestionData?.question?.definition || currentQuestionData?.question?.term || '...'
-    : isSentenceMode && currentQuestionData?.question?.displaySentence
-    ? currentQuestionData.question.displaySentence
-    : currentQuestionData?.question?.term || '...';
+    ? currentQuestionData?.question?.definition || primaryForeignText || '...'
+    : primaryForeignText || '...';
 
   const showPronunciation =
     !isReverse && showPronun && currentQuestionData?.question?.pronunciation;
@@ -878,6 +908,8 @@ export const GamePlayScreen = ({
   // Lớp nút "Tiếp theo" hoàn toàn tĩnh (an toàn 100% với Tailwind JIT)
   const nextBtnColorClass =
     feedbackType === 'correct' ? 'bg-green-500 hover:bg-green-600' : theme.btn;
+  const isNextHardDisabled = isGenerating || aiWaitTime > 0;
+  const isNextDisabled = isNextHardDisabled || isSkipGuardActive;
 
   // Xử lý nút phát âm thanh trên từng đáp án
   const handleOptionSpeak = (e, textToSpeak, optIndex) => {
@@ -896,7 +928,7 @@ export const GamePlayScreen = ({
   // Xử lý bấm "Không nghe được? (Chấp nhận sai để xem chữ)" - KHÔNG tắt vĩnh viễn chế độ Luyện nghe
   const handleGiveUpListen = (e) => {
     e.stopPropagation();
-    if (isLocked || isChecking) return;
+    if (isLocked || isChecking || isGenerating) return;
     if (typeof handleAnswer === 'function') {
       handleAnswer(999, false, false, true);
     }
@@ -1031,18 +1063,18 @@ export const GamePlayScreen = ({
             )}
           </div>
 
-          {/* Nút Bookmark duy nhất cho câu hỏi chính (đồng bộ trạng thái qua notebookKeySet NFC) */}
+          {/* Nút Bookmark duy nhất cho câu hỏi chính (đồng bộ displaySentence & trạng thái qua notebookKeySet NFC) */}
           <div className="flex items-center gap-1 sm:gap-2">
             {!isBookmarkLocked ? (
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (currentQuestionData?.question && onBookmark) {
+                  if (currentQuestionData?.question && primaryForeignText && onBookmark) {
                     onBookmark({
                       isSmartTarget: true,
-                      display: currentQuestionData.question.term,
-                      save: currentQuestionData.question.term,
+                      display: primaryForeignText,
+                      save: primaryForeignText,
                       analysis: currentQuestionData.question.definition
                     });
                   }
@@ -1096,7 +1128,7 @@ export const GamePlayScreen = ({
         )}
 
         <div className="w-full flex flex-wrap justify-end items-center mb-1 gap-2">
-          {/* Nhãn diện nguồn gốc AI và Đồng hồ Throttling KÈM AMMO COUNTER */}
+          {/* Nhãn nhận diện nguồn gốc AI và Đồng hồ Throttling KÈM AMMO COUNTER */}
           {currentQuestionData?.question?._isRescued || currentQuestionData?._isRescued ? (
             <span
               className="text-[9px] px-2.5 py-1 rounded-full font-bold uppercase tracking-wider flex items-center gap-1.5 bg-orange-100 text-orange-700 border border-orange-200 shadow-sm"
@@ -1131,8 +1163,8 @@ export const GamePlayScreen = ({
 
           {aiWaitTime > 0 && (
             <span
-              className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 shadow-sm bg-indigo-50 text-indigo-600 border border-indigo-200 animate-pulse"
-              title="Thời gian chờ an toàn"
+              className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 shadow-sm bg-indigo-50 text-indigo-600 border border-indigo-200 animate-pulse tabular-nums"
+              title="Thời gian chờ an toàn theo cài đặt lõi AI"
             >
               <Icons.Clock size={12} className="text-indigo-500" /> {aiWaitTime}s
             </span>
@@ -1207,7 +1239,7 @@ export const GamePlayScreen = ({
                       type="button"
                       onClick={handleGiveUpListen}
                       className="text-[10px] sm:text-xs text-gray-400 hover:text-red-500 underline font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                      disabled={isLocked || isChecking}
+                      disabled={isLocked || isChecking || isGenerating}
                     >
                       Không nghe được? (Chấp nhận sai để xem chữ)
                     </button>
@@ -1248,7 +1280,7 @@ export const GamePlayScreen = ({
                   type="button"
                   onClick={handleGiveUpListen}
                   className="text-[10px] sm:text-xs text-gray-400 hover:text-red-500 underline mt-2 font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  disabled={isLocked || isChecking}
+                  disabled={isLocked || isChecking || isGenerating}
                 >
                   Không nghe được? (Chấp nhận sai để xem chữ)
                 </button>
@@ -1322,7 +1354,9 @@ export const GamePlayScreen = ({
 
               const isListenLocked =
                 gameMode === 'listen' && !hasStartedListening && !isReverseListen;
-              const isDisabled = isChecking || isClickedWrong || isListenLocked || isLocked;
+              // Khóa tuyệt đối cả khi isGenerating === true để triệt tiêu lỗ hổng cày điểm vô hạn
+              const isDisabled =
+                isChecking || isClickedWrong || isListenLocked || isLocked || isGenerating;
 
               return (
                 <div
@@ -1464,7 +1498,12 @@ export const GamePlayScreen = ({
               <button
                 type="button"
                 onClick={() => toggleResultPause && toggleResultPause()}
-                className={`flex-1 py-3 sm:py-4 px-2 font-bold text-xs sm:text-sm rounded-xl border-2 transition-all flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap ${
+                title={
+                  isResultPaused
+                    ? 'Nhấn Space để tiếp tục đếm ngược'
+                    : 'Nhấn Space để tạm giữ màn hình kết quả'
+                }
+                className={`flex-1 py-3 sm:py-4 px-2 font-bold text-xs sm:text-sm rounded-xl border-2 transition-all flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap tabular-nums ${
                   isResultPaused
                     ? 'bg-yellow-50 text-yellow-700 border-yellow-300 shadow-inner'
                     : 'bg-white text-gray-500 hover:bg-gray-50 border-gray-200'
@@ -1480,16 +1519,37 @@ export const GamePlayScreen = ({
                   </>
                 ) : (
                   <>
-                    <Icons.Pause size={16} fill="currentColor" /> Đợi ({Math.max(0, resultTimer)}s)
+                    <Icons.Pause size={16} fill="currentColor" /> Đợi (
+                    {formatResultCountdown(resultTimer)})
                   </>
                 )}
+                <kbd
+                  className={`hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono font-bold rounded border leading-none ${
+                    isResultPaused
+                      ? 'bg-yellow-100 text-yellow-800 border-yellow-300'
+                      : 'bg-gray-100 text-gray-500 border-gray-200'
+                  }`}
+                >
+                  Space
+                </kbd>
               </button>
               <button
                 type="button"
                 onClick={onNext}
-                disabled={isGenerating || aiWaitTime > 0}
+                disabled={isNextDisabled}
+                title={
+                  aiWaitTime > 0
+                    ? `Đang chờ cooldown lõi AI (${aiWaitTime}s)`
+                    : isSkipGuardActive
+                    ? 'Khóa chống bấm đúp 0.3s'
+                    : 'Chuyển sang câu tiếp theo ngay'
+                }
                 className={`flex-[2] py-3 sm:py-4 px-3 text-white font-bold text-sm sm:text-lg rounded-xl shadow-lg flex justify-center items-center gap-1.5 sm:gap-2 transition-transform ${nextBtnColorClass} ${
-                  isGenerating || aiWaitTime > 0 ? 'opacity-70 cursor-not-allowed' : 'active:scale-95'
+                  isNextHardDisabled
+                    ? 'opacity-70 cursor-not-allowed'
+                    : isSkipGuardActive
+                    ? 'opacity-90 cursor-not-allowed'
+                    : 'active:scale-95'
                 }`}
               >
                 {isGenerating ? (
@@ -1526,12 +1586,12 @@ export const GamePlayScreen = ({
 
 // Gắn vào window để tương thích ngược trong quá trình chuyển đổi
 if (typeof window !== 'undefined') {
-  window.Block5_5_QuizSetup = QuizSetup;
-  window.QuizSetup = QuizSetup;
-  window.Block5_5_GameResult = GameResult;
-  window.GameResult = GameResult;
-  window.Block5_5_GamePlayScreen = GamePlayScreen;
-  window.GamePlayScreen = GamePlayScreen;
+  /** @type {any} */ (window).Block5_5_QuizSetup = QuizSetup;
+  /** @type {any} */ (window).QuizSetup = QuizSetup;
+  /** @type {any} */ (window).Block5_5_GameResult = GameResult;
+  /** @type {any} */ (window).GameResult = GameResult;
+  /** @type {any} */ (window).Block5_5_GamePlayScreen = GamePlayScreen;
+  /** @type {any} */ (window).GamePlayScreen = GamePlayScreen;
 }
 
 export default GamePlayScreen;

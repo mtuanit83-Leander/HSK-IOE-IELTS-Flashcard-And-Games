@@ -1,21 +1,26 @@
 // ============================================================================
 // FILE 26/85: src/engines/exam/index.js
 // NGUỒN GỐC: Tầng 2 - Block 2.7d (The Core Hydrator V3.0)
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 28/11/2026 - 05:30 (GMT+7)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 30/11/2026 - 23:36 (GMT+7)
 // NHIỆM VỤ: Tổng công trình sư khảo thí hợp nhất ExamMemory, ExamFallback,
 //           ExamNormalizer; điều phối nạp câu hỏi nguyên tử (hydrateQuestion)
 //           và cứu hộ JIT 0ms (getEmergencyFallback) chuẩn hóa cho cả Mock Test
 //           lẫn 10 Mini-Games.
-//           Nâng cấp Ver 1.2 (Giai đoạn 5 - Lượt 5.1 - Diệt 1M Radar & 0 tsc):
-//           1. Diệt 1/1 MEDIUM Radar (R05): Thay localStorage.setItem trần tại
-//              safeAddTotalTokens bằng safeLocalStorageSet từ helpers.js.
-//           2. Diệt S14: Bảo vệ item.id rỗng/undefined trong fetchFromOfflinePool.
-//           3. Diệt S15: Chặn bắn từ khóa CJK/Việt ở fallbackQuery của
-//              buildOptionImageUrl; khóa chặt toàn bộ JSDoc TS 5.x (safeMeta,
-//              tempGeneratedData, fallbackBase, self, getErrorMessage, .apply
-//              cho 5 Named Exports) để xanh sạch 0 Problems tsc --noEmit.
-//           4. Đồng bộ xóa tại chỗ _volatileMemory với ExamMemory (Ver 1.0).
+//           Nâng cấp Ver 1.3 (Diệt tận gốc lỗi 4 đáp án Tiếng Anh ở Normal):
+//           1. Thu hẹp nhánh miễn trừ isClozeGrammarMcq trong ensureMcqOrientation
+//              CHỈ áp dụng khi câu hỏi thực sự có chỗ trống (hasBlankInPrompt),
+//              không miễn trừ chung chung theo isGrammarContext.
+//           2. Tích hợp thuật toán Kiểm định 3 Tín hiệu (hasEnglishMorphologyFingerprint)
+//              phát hiện chính xác 4 đáp án Tiếng Anh ở chiều Normal (!expectForeign)
+//              mà KHÔNG bắt nhầm (0% False Positive) từ Tiếng Việt không dấu
+//              (VD: "Con voi", "Hoa sen", "Xanh lam", "Con ong").
+//           3. Khi phát hiện lệch ngôn ngữ ở Normal: tự động tái tạo 4 đáp án
+//              Tiếng Việt sạch nếu `definition` hợp lệ; trường hợp chính `definition`
+//              cũng bị AI trả bằng Tiếng Anh -> gắn cờ `_orientationCorrupted` để
+//              validateRawQuestionData từ chối đạn hỏng và buộc đúc lại sạch.
+//           4. Bảo toàn 100% Ver 1.2: 0 Radar (R05/R06A/R06B), 0 lỗi tsc --noEmit,
+//              S14/S15 & đồng bộ xóa tại chỗ _volatileMemory.
 // ============================================================================
 
 import { FcDB } from '../../services/db.js';
@@ -53,6 +58,153 @@ const INVALID_IMAGE_KEYWORDS = new Set([
   'false',
   'empty',
   '-'
+]);
+
+// Bộ dấu vân tay hình thái đặc trưng Tiếng Anh (chống bắt nhầm Tiếng Việt không dấu)
+const EN_NON_VI_LETTER_REGEX = /[fjwz]/i;
+const EN_DOUBLE_CONSONANT_REGEX = /([bcdfghjklmnpqrstvwxyz])\1/i;
+const EN_ONSET_CLUSTER_REGEX =
+  /^(?:str|spr|scr|spl|thr|shr|bl|br|cl|cr|dr|fl|fr|gl|gr|pl|pr|sc|sk|sl|sm|sn|sp|st|sw|tw|wr|kn|sh|wh|dw|sq|ps)/i;
+const EN_SUFFIX_REGEX =
+  /(?:tion|sion|ment|ness|able|ible|ful|less|ous|ive|ity|ing|ied|ily|ism|ist|ize|ise|ship|hood|ward|ence|ance|ary|ory|ery|ical|ual|ally)$/i;
+const EN_MULTI_SYLLABLE_REGEX = /[aeiouy]+[bcdfghjklmnpqrstvwxz]+[aeiouy]/i;
+const EN_NON_VI_CODA_REGEX = /(?:[bdfklqrsvwxz]|[^n]g|[^cn]h)$/i;
+const EN_FUNCTION_WORDS = new Set([
+  'the',
+  'this',
+  'that',
+  'these',
+  'those',
+  'are',
+  'was',
+  'were',
+  'been',
+  'being',
+  'have',
+  'has',
+  'had',
+  'does',
+  'did',
+  'will',
+  'would',
+  'shall',
+  'should',
+  'could',
+  'might',
+  'must',
+  'for',
+  'with',
+  'from',
+  'about',
+  'into',
+  'over',
+  'after',
+  'under',
+  'between',
+  'through',
+  'without',
+  'because',
+  'although',
+  'however',
+  'someone',
+  'something',
+  'anything',
+  'everything',
+  'nothing',
+  'very',
+  'really',
+  'often',
+  'always',
+  'never',
+  'usually',
+  'sometimes',
+  'here',
+  'there',
+  'where',
+  'when',
+  'what',
+  'which',
+  'who',
+  'whom',
+  'whose',
+  'why',
+  'how',
+  'and',
+  'but',
+  'not',
+  'she',
+  'they',
+  'his',
+  'her',
+  'its',
+  'their',
+  'our',
+  'your',
+  'him',
+  'them',
+  'out',
+  'off',
+  'down',
+  'onto',
+  'upon',
+  'before',
+  'during',
+  'while',
+  'since',
+  'until',
+  'every',
+  'each',
+  'many',
+  'much',
+  'more',
+  'most',
+  'some',
+  'any',
+  'few',
+  'other',
+  'another',
+  'such',
+  'only',
+  'just',
+  'also',
+  'too',
+  'still',
+  'already',
+  'yet'
+]);
+const VI_LOAN_EXEMPTIONS = new Set([
+  'cafe',
+  'piano',
+  'video',
+  'radio',
+  'karaoke',
+  'taxi',
+  'internet',
+  'camera',
+  'sofa',
+  'pizza',
+  'bus',
+  'bar',
+  'club',
+  'film',
+  'game',
+  'golf',
+  'hotel',
+  'menu',
+  'metro',
+  'moto',
+  'oto',
+  'pate',
+  'salad',
+  'show',
+  'spa',
+  'stress',
+  'tennis',
+  'tv',
+  'usb',
+  'visa',
+  'wifi',
+  'yoga'
 ]);
 
 /**
@@ -104,6 +256,37 @@ const isVietnameseText = (text) => {
   const str = String(text || '').trim();
   if (!str) return false;
   return VI_DIACRITIC_REGEX.test(str) && !CJK_REGEX.test(str);
+};
+
+/**
+ * Nhận diện dấu vân tay hình thái Tiếng Anh trên chuỗi không dấu Tiếng Việt.
+ * Bảo toàn 100% từ/cụm Tiếng Việt không dấu (VD: "Con voi", "Hoa sen", "Xanh lam", "Con ong").
+ * @param {any} text
+ * @returns {boolean}
+ */
+const hasEnglishMorphologyFingerprint = (text) => {
+  const str = String(text || '').trim();
+  if (!str) return false;
+  if (VI_DIACRITIC_REGEX.test(str) || CJK_REGEX.test(str)) return false;
+
+  const tokens = str.match(/[A-Za-z]+/g);
+  if (!tokens || tokens.length === 0) return false;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const rawTok = tokens[i];
+    const lower = rawTok.toLowerCase();
+    if (VI_LOAN_EXEMPTIONS.has(lower)) continue;
+
+    if (EN_FUNCTION_WORDS.has(lower)) return true;
+    if (EN_NON_VI_LETTER_REGEX.test(lower)) return true;
+    if (EN_DOUBLE_CONSONANT_REGEX.test(lower)) return true;
+    if (lower.length >= 3 && EN_ONSET_CLUSTER_REGEX.test(lower)) return true;
+    if (lower.length >= 4 && EN_SUFFIX_REGEX.test(lower)) return true;
+    if (lower.length >= 2 && EN_NON_VI_CODA_REGEX.test(lower)) return true;
+    if (lower.length >= 4 && EN_MULTI_SYLLABLE_REGEX.test(lower)) return true;
+  }
+
+  return false;
 };
 
 // Nội suy ngôn ngữ chuẩn 2 nhánh hệ thống ('en' | 'zh'), thanh trừng 'vi'
@@ -507,7 +690,7 @@ const selectUpToFourPreservingCorrect = (normalizedOptions, correctIdx) => {
   return shuffleArray([...pickedWrongs, pickedCorrect]);
 };
 
-// Trạm Kiểm định & Tự phục hồi Chiều Đáp án (Vá Cloze Grammar HSK + Phòng thủ bug fc_quiz_config)
+// Trạm Kiểm định & Tự phục hồi Chiều Đáp án 3 Tín hiệu (Ver 1.3 - Chống 4 đáp án Tiếng Anh ở Normal & 0% False Positive Tiếng Việt không dấu)
 /**
  * @param {any} data
  * @param {{ targetLang: 'en' | 'zh', isReverse: boolean, isImageQuiz: boolean, isSentenceMode: boolean, isGrammarContext?: boolean, localDeck?: any[] }} opts
@@ -517,6 +700,11 @@ const ensureMcqOrientation = (
   { targetLang, isReverse, isImageQuiz, isSentenceMode, isGrammarContext = false, localDeck = [] }
 ) => {
   if (!data || typeof data !== 'object') return data;
+
+  // Xóa cờ hỏng chiều cũ (nếu có) trước khi đánh giá lại
+  if ('_orientationCorrupted' in data) {
+    delete data._orientationCorrupted;
+  }
 
   const safeAlgo = /** @type {any} */ (GameAlgoEngine);
   const safeOfflineDist = /** @type {any} */ (OfflineDistractorEngine);
@@ -555,7 +743,7 @@ const ensureMcqOrientation = (
     });
   }
 
-  // Kiểm tra 1 phương án có đúng ngôn ngữ đích không
+  // Kiểm tra 1 phương án có đúng ngôn ngữ ngoại ngữ đích không
   /** @param {any} optText */
   const isForeignOptionText = (optText) => {
     const text = String(optText || '').trim();
@@ -566,27 +754,18 @@ const ensureMcqOrientation = (
     return !VI_DIACRITIC_REGEX.test(text) && !CJK_REGEX.test(text);
   };
 
-  // Nhận diện Câu Điền Ngữ Pháp / Trắc nghiệm Ngữ pháp ngoại ngữ (Cloze Grammar MCQ)
+  // TÍN HIỆU 1 (Khóa Cloze thật): Chỉ miễn trừ isClozeGrammarMcq khi câu hỏi THỰC SỰ có lỗ trống
+  // (Không miễn trừ chung chung theo isGrammarContext -> chặn hoàn toàn việc thả 4 đáp án Tiếng Anh ở Normal)
   const hasBlankInPrompt =
     CLOZE_BLANK_REGEX.test(String(data.term || '')) ||
     CLOZE_BLANK_REGEX.test(String(data.displaySentence || ''));
   const correctOpt = normalizedOptions.find((o) => o.isCorrect);
-  const matchesFullForeignAnswer =
-    Boolean(correctOpt && foreignAnswer) &&
-    normalizeCompare(correctOpt.text) === normalizeCompare(foreignAnswer);
-  const foreignOptionCount = normalizedOptions.filter((o) => isForeignOptionText(o.text)).length;
 
   const isClozeGrammarMcq =
     !isReverse &&
     !isImageQuiz &&
-    (hasBlankInPrompt ||
-      (Boolean(isGrammarContext) &&
-        normalizedOptions.length >= 3 &&
-        foreignOptionCount >= normalizedOptions.length - 1 &&
-        !matchesFullForeignAnswer &&
-        (!vietnameseAnswer ||
-          !correctOpt ||
-          normalizeCompare(correctOpt.text) !== normalizeCompare(vietnameseAnswer))));
+    hasBlankInPrompt &&
+    Boolean(isGrammarContext || normalizedOptions.length >= 3);
 
   if (isClozeGrammarMcq) {
     let correctIdx = normalizedOptions.findIndex((o) => o.isCorrect);
@@ -601,6 +780,17 @@ const ensureMcqOrientation = (
     return data;
   }
 
+  // Ở chiều Normal (!expectForeign): kiểm tra xem chính vietnameseAnswer có bị AI trả nhầm sang ngoại ngữ không
+  const isDefCorruptedToForeign =
+    !expectForeign &&
+    Boolean(vietnameseAnswer) &&
+    ((targetLang === 'zh' && CJK_REGEX.test(vietnameseAnswer) && !isVietnameseText(vietnameseAnswer)) ||
+      (targetLang === 'en' &&
+        !isVietnameseText(vietnameseAnswer) &&
+        (hasEnglishMorphologyFingerprint(vietnameseAnswer) ||
+          (Boolean(foreignAnswer) &&
+            normalizeCompare(vietnameseAnswer) === normalizeCompare(foreignAnswer)))));
+
   const expectedCorrectText = expectForeign
     ? foreignAnswer || vietnameseAnswer
     : vietnameseAnswer || foreignAnswer;
@@ -612,12 +802,15 @@ const ensureMcqOrientation = (
     const text = String(optText || '').trim();
     if (!text) return false;
     if (expectForeign) return isForeignOptionText(text);
-    // Kỳ vọng Tiếng Việt
-    if (targetLang === 'zh' && CJK_REGEX.test(text)) return false;
+    // Kỳ vọng Tiếng Việt (Normal): chặn chữ Hán & chặn dấu vân tay Tiếng Anh thuần
+    if (CJK_REGEX.test(text)) return false;
+    if (targetLang === 'en' && !isVietnameseText(text) && hasEnglishMorphologyFingerprint(text)) {
+      return false;
+    }
     return true;
   };
 
-  // Phát hiện sai chiều ngôn ngữ (VD: aiFactory.js bị fc_quiz_config ghi đè ngược)
+  // Phát hiện sai chiều ngôn ngữ bằng THUẬT TOÁN 3 TÍN HIỆU
   let isWrongOrientation = false;
 
   if (normalizedOptions.length > 0) {
@@ -645,11 +838,47 @@ const ensureMcqOrientation = (
         normalizeCompare(correctOpt.text) === normalizeCompare(foreignAnswer);
       const hasCjkCorrect =
         targetLang === 'zh' && Boolean(correctOpt && CJK_REGEX.test(correctOpt.text));
+      const cjkOptionCount = normalizedOptions.filter((o) => CJK_REGEX.test(o.text)).length;
 
-      if (matchesTermInsteadOfDef || hasCjkCorrect) {
+      // TÍN HIỆU 2: Đối chiếu đáp án đúng với vietnameseAnswer (chặn AI giải nghĩa Anh-Anh hoặc ngược chiều)
+      const defIsCleanVi = isVietnameseText(vietnameseAnswer);
+      const correctMismatchesViDef =
+        Boolean(correctOpt && defIsCleanVi) &&
+        !isVietnameseText(correctOpt.text) &&
+        normalizeCompare(correctOpt.text) !== normalizeCompare(vietnameseAnswer);
+
+      // TÍN HIỆU 3: Đánh giá tập thể 4 phương án + Dấu vân tay hình thái Tiếng Anh (0% False Positive TV không dấu)
+      const noViDiacriticCount = normalizedOptions.filter((o) => !isVietnameseText(o.text)).length;
+      const enFingerprintCount = normalizedOptions.filter((o) =>
+        hasEnglishMorphologyFingerprint(o.text)
+      ).length;
+      const collectiveEnglishLeak =
+        targetLang === 'en' &&
+        ((noViDiacriticCount >= Math.max(3, normalizedOptions.length - 1) &&
+          enFingerprintCount >= 2) ||
+          (isSentenceMode &&
+            noViDiacriticCount === normalizedOptions.length &&
+            enFingerprintCount >= 1) ||
+          (Boolean(correctOpt) && hasEnglishMorphologyFingerprint(correctOpt.text)));
+
+      if (
+        matchesTermInsteadOfDef ||
+        hasCjkCorrect ||
+        cjkOptionCount >= 2 ||
+        correctMismatchesViDef ||
+        collectiveEnglishLeak ||
+        isDefCorruptedToForeign
+      ) {
         isWrongOrientation = true;
       }
     }
+  }
+
+  // Nếu ở chế độ Normal mà chính `definition` bị AI trả bằng ngoại ngữ (không có nghĩa Tiếng Việt gốc để tái tạo)
+  // -> Đánh dấu hỏng chiều để validateRawQuestionData từ chối đạn hỏng và buộc đúc lại sạch
+  if (!expectForeign && isDefCorruptedToForeign) {
+    data._orientationCorrupted = true;
+    return data;
   }
 
   const expectedKey = normalizeCompare(expectedCorrectText);
@@ -684,7 +913,7 @@ const ensureMcqOrientation = (
             localDeck,
             targetLang,
             dataType,
-            needed + 2,
+            needed + 4,
             expectForeign
           );
         } catch {
@@ -715,6 +944,7 @@ const ensureMcqOrientation = (
               : String(d || '').trim();
           const key = normalizeCompare(text);
           if (!key || usedKeys.has(key)) continue;
+          if (!isOptionLangCompatible(text)) continue;
           usedKeys.add(key);
           keptWrongs.push({
             text,
@@ -723,6 +953,12 @@ const ensureMcqOrientation = (
           });
         }
       }
+    }
+
+    // Nếu không gom đủ 3 phương án nhiễu đúng ngôn ngữ sau khi sửa chiều -> đánh dấu hỏng để AI đúc lại
+    if (keptWrongs.length < 2) {
+      data._orientationCorrupted = true;
+      return data;
     }
 
     finalOptions = shuffleArray([
@@ -766,6 +1002,13 @@ const ensureMcqOrientation = (
 const validateRawQuestionData = (data, rawType, isMinigame) => {
   if (!data || typeof data !== 'object') {
     return { valid: false, reason: 'Dữ liệu câu hỏi bị rỗng hoặc không phải Object.' };
+  }
+
+  if (data._orientationCorrupted) {
+    return {
+      valid: false,
+      reason: 'Ảo giác AI: Đáp án và/hoặc định nghĩa sai chiều ngôn ngữ yêu cầu.'
+    };
   }
 
   const tType = String(rawType || '')

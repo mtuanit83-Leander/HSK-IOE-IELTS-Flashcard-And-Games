@@ -1,22 +1,25 @@
 // ============================================================================
 // FILE 21/85: src/engines/aiFactory.js
 // NGUỒN GỐC: Tầng 2 - Block 2.6 (AI Factory Engine V1.55)
-// PHIÊN BẢN: Ver 1.3
-// NGÀY GIỜ NÂNG CẤP: 27/11/2026 - 22:55 (GMT+7)
+// PHIÊN BẢN: Ver 1.4
+// NGÀY GIỜ NÂNG CẤP: 30/11/2026 - 23:48 (GMT+7)
 // NHIỆM VỤ: Nhà máy 3 Lò đúc AI 1-Shot (Đúc thẻ cơ sở, Đúc ma trận 4 lựa chọn,
 //           Đúc ngữ cảnh Nghe/Đọc) và Làm giàu hàng loạt (Batch Enrich);
 //           vá dứt điểm lỗi ghi đè isReverse bởi fc_quiz_config/fc_settings,
 //           chuẩn hóa Array Armor cho topic, đồng nhất definition câu văn
 //           và bảo vệ an toàn ghi nhận fc_total_tokens.
-//           Nâng cấp Ver 1.3 (Giai đoạn 5 - Lượt 5.1 - Diệt 4M Radar & 0 tsc):
-//           1. Diệt 3x R06B window.ExamProfiles & 1x R05 fc_total_tokens:
-//              Import ES Module chuẩn ExamProfiles từ ./examProfiles.js và
-//              ghi fc_total_tokens qua safeLocalStorageSet.
-//           2. Diệt S4, S5 & S6: Chặn ghi đè nghĩa rỗng ở batchEnrich, chuẩn
-//              hóa safeLang ('en' | 'zh') thống nhất & fallback cấp độ theo
-//              ngôn ngữ (HSK cho 'zh', CEFR cho 'en').
-//           3. Diệt S7 & 0 tsc: Bọc JSDoc an toàn cho ExamProfiles/IoeDataEngine
-//              và chuẩn hóa parseInt / getErrMsg.
+//           Nâng cấp Ver 1.4 (Khóa cứng ngôn ngữ Schema & Diệt 4 đáp án EN):
+//           1. Truyền `safeLang` và `actualIsReverse` vào `_getMasterSchema`
+//              để khóa cứng `description` ngôn ngữ đầu ra trực tiếp trên từng
+//              trường JSON Schema (`options[].text`, `definition`, `term`,
+//              `displaySentence`, `explanation`) cho `vocab_mcq`, `grammar_mcq`
+//              và `base_card` (Normal -> 100% Tiếng Việt có dấu; Reverse ->
+//              100% Ngoại ngữ đích, cấm IPA/Pinyin).
+//           2. Khử mâu thuẫn ngữ nghĩa trong `_buildSystemPrompt` ở nhánh
+//              `grammar_mcq` / `vocab_mcq` bằng chỉ thị khóa ngôn ngữ 2 chiều
+//              (CRITICAL LANGUAGE LOCK) và gắn cờ `language` vào payload đầu ra.
+//           3. Hoàn thiện JSDoc đầy đủ cho toàn bộ phương thức đảm bảo
+//              0 lỗi `tsc --noEmit` & 0 cảnh báo Radar.
 // ============================================================================
 
 import { IoeEnumRegistry } from '../config/constants.js';
@@ -344,7 +347,12 @@ export const AiFactoryEngine = {
       if (batchTargets.length >= safeMax) break;
       const cardIdx = safeIndices[i];
       const c = updatedCards[cardIdx];
-      if (c && typeof c.term === 'string' && c.term.trim() && (!c.definition || String(c.definition).trim() === '')) {
+      if (
+        c &&
+        typeof c.term === 'string' &&
+        c.term.trim() &&
+        (!c.definition || String(c.definition).trim() === '')
+      ) {
         batchTargets.push({ idx: cardIdx, term: String(c.term).trim() });
       }
     }
@@ -402,8 +410,14 @@ export const AiFactoryEngine = {
         }
       } catch (e) {
         console.warn('Pre-flight Batch enrich error:', e);
-        if (typeof window !== 'undefined' && typeof (/** @type {any} */ (window).logSystemEvent) === 'function') {
-          /** @type {any} */ (window).logSystemEvent('Lỗi tự động điền từ (Batch Enrich) sập', e);
+        if (
+          typeof window !== 'undefined' &&
+          typeof (/** @type {any} */ (window).logSystemEvent) === 'function'
+        ) {
+          /** @type {any} */ (window).logSystemEvent(
+            'Lỗi tự động điền từ (Batch Enrich) sập',
+            e
+          );
         }
       } finally {
         if (timeoutId) clearTimeout(timeoutId);
@@ -421,9 +435,30 @@ export const AiFactoryEngine = {
   getHistoryPrompt: function (historyArray) {
     if (!Array.isArray(historyArray) || historyArray.length === 0) return '';
     const stopWords = [
-      'the', 'and', 'are', 'was', 'were', 'that', 'this', 'have', 'has', 'had',
-      'what', 'when', 'where', 'who', 'how', 'why', 'then', 'there', 'their',
-      'they', 'them', 'with', 'from', 'about'
+      'the',
+      'and',
+      'are',
+      'was',
+      'were',
+      'that',
+      'this',
+      'have',
+      'has',
+      'had',
+      'what',
+      'when',
+      'where',
+      'who',
+      'how',
+      'why',
+      'then',
+      'there',
+      'their',
+      'they',
+      'them',
+      'with',
+      'from',
+      'about'
     ];
     /** @type {string[]} */
     const processedHistory = [];
@@ -457,6 +492,16 @@ export const AiFactoryEngine = {
   // ============================================================================
   // 2. MASTER PROMPT BUILDER, SCHEMAS & LÕI GỌI LÒ ĐÚC CHUNG
   // ============================================================================
+  /**
+   * @param {any} forgeType
+   * @param {any} subType
+   * @param {any} level
+   * @param {any} lang
+   * @param {any} topic
+   * @param {string} [dataMode='vocab']
+   * @param {boolean} [isReverse=false]
+   * @returns {string}
+   */
   _buildSystemPrompt: function (
     forgeType,
     subType,
@@ -466,8 +511,7 @@ export const AiFactoryEngine = {
     dataMode = 'vocab',
     isReverse = false
   ) {
-    // [VER 1.2] Tôn trọng tuyệt đối tham số isReverse truyền tường minh từ ExamEngine / QuizGame / Mock Test.
-    // Đã gỡ bỏ hoàn toàn việc đọc lén localStorage (fc_settings.startSide & fc_quiz_config.askMode) gây nhiễm chéo chiều đáp án.
+    // [VER 1.2+] Tôn trọng tuyệt đối tham số isReverse truyền tường minh từ ExamEngine / QuizGame / Mock Test.
     const actualIsReverse = Boolean(isReverse);
     const safeLang = normalizeForgeLang(lang);
 
@@ -515,7 +559,13 @@ export const AiFactoryEngine = {
     }
 
     if (dataMode === 'sentence' || subType === 'grammar_mcq') {
-      prompt += `QUY TẮC ĐỊNH DẠNG: Trường 'displaySentence' và tất cả các đáp án (options) đều phải là các câu văn hoàn chỉnh, nghe tự nhiên.\n`;
+      const optionsLangDesc =
+        subType === 'vocab_mcq' || subType === 'grammar_mcq'
+          ? actualIsReverse
+            ? `bằng ${targetLangName}`
+            : 'bằng TIẾNG VIỆT CÓ DẤU'
+          : 'nghe tự nhiên';
+      prompt += `QUY TẮC ĐỊNH DẠNG: Trường 'displaySentence' là câu văn hoàn chỉnh bằng ${targetLangName}, và tất cả các đáp án (options) đều phải là các câu văn hoàn chỉnh ${optionsLangDesc}.\n`;
     } else {
       if (safeLang === 'zh') {
         prompt += `QUY TẮC ĐỊNH DẠNG: Đối với HSK 1 hoặc 2, hãy giữ cho các đáp án (options) tương đối ngắn gọn và dễ đọc.\n`;
@@ -556,7 +606,7 @@ export const AiFactoryEngine = {
 
       if (dataMode === 'sentence') {
         prompt += `QUY TẮC CÂU VĂN & ĐỊNH NGHĨA: Trường 'term' là câu văn hoàn chỉnh tuân thủ: ${pedagogyRules.example}\n`;
-        prompt += `Trường 'definition' là bản dịch Tiếng Việt tự nhiên, chuẩn xác của toàn bộ câu 'term'.\n`;
+        prompt += `Trường 'definition' là bản dịch TIẾNG VIỆT CÓ DẤU tự nhiên, chuẩn xác của toàn bộ câu 'term'.\n`;
         prompt += buildVisualImageRule(safeLang, 'sentence');
 
         if (IoeEnumRegistry && IoeEnumRegistry.LEVEL_TO_TRAPS) {
@@ -574,7 +624,7 @@ export const AiFactoryEngine = {
           }
         }
       } else {
-        prompt += `QUY TẮC ĐỊNH NGHĨA: Trường 'definition' BẮT BUỘC tuân thủ: ${pedagogyRules.definition}\n`;
+        prompt += `QUY TẮC ĐỊNH NGHĨA: Trường 'definition' BẮT BUỘC bằng TIẾNG VIỆT CÓ DẤU và tuân thủ: ${pedagogyRules.definition}\n`;
         prompt += buildVisualImageRule(safeLang, 'vocab');
 
         // PRE-COMPUTATION CONSTRAINT: Dời luật Ngữ pháp lên trước luật JSON và thêm Pedagogical Prompt
@@ -606,10 +656,26 @@ export const AiFactoryEngine = {
         }
       } else if (subType === 'odd_one_out') {
         const allTopics = [
-          'Animals', 'Food', 'Colors', 'Numbers', 'Body parts', 'Clothes',
-          'House', 'School', 'Jobs', 'Weather', 'Sports', 'Vehicles',
-          'Nature', 'Emotions', 'Technology', 'Space', 'Art', 'Music',
-          'Medicine', 'Business'
+          'Animals',
+          'Food',
+          'Colors',
+          'Numbers',
+          'Body parts',
+          'Clothes',
+          'House',
+          'School',
+          'Jobs',
+          'Weather',
+          'Sports',
+          'Vehicles',
+          'Nature',
+          'Emotions',
+          'Technology',
+          'Space',
+          'Art',
+          'Music',
+          'Medicine',
+          'Business'
         ];
         const shuffledTopics = shuffleArray
           ? shuffleArray([...allTopics])
@@ -656,24 +722,28 @@ export const AiFactoryEngine = {
         if (isSentenceTask) {
           prompt += `- 'displaySentence': Một câu văn hoàn chỉnh bằng ${targetLangName} chứa từ 'term'.\n`;
           if (actualIsReverse) {
-            prompt += `- 'definition': BẢN DỊCH TIẾNG VIỆT HOÀN CHỈNH của 'displaySentence' (Điều này cực kỳ quan trọng đối với Chế độ Đảo ngược để dùng làm câu hỏi).\n`;
-            prompt += `- 'options': 4 câu văn hoàn chỉnh bằng ${targetLangName} (1 câu đúng, 3 câu nhiễu). TỐI QUAN TRỌNG: 1 đáp án đúng BẮT BUỘC PHẢI SAO CHÉP GIỐNG HỆT nội dung của trường 'displaySentence'.\n`;
+            prompt += `- 'definition': BẢN DỊCH TIẾNG VIỆT CÓ DẤU HOÀN CHỈNH của 'displaySentence' (dùng làm câu hỏi ở Chế độ Đảo ngược).\n`;
+            prompt += `- 'options': Chính xác 4 câu văn hoàn chỉnh bằng ${targetLangName} (1 câu đúng có isCorrect=true, 3 câu nhiễu có isCorrect=false). TỐI QUAN TRỌNG: Đáp án đúng BẮT BUỘC SAO CHÉP GIỐNG HỆT nội dung của trường 'displaySentence'.\n`;
+            prompt += `[CRITICAL LANGUAGE LOCK]: 100% cả 4 đáp án trong 'options[].text' BẮT BUỘC viết bằng ${targetLangName.toUpperCase()}. TUYỆT ĐỐI CẤM viết Tiếng Việt${safeLang === 'zh' ? ' hoặc Pinyin' : ' hoặc phiên âm IPA'} trong 'options'.\n`;
           } else {
-            prompt += `- 'definition': BẢN DỊCH TIẾNG VIỆT HOÀN CHỈNH, tự nhiên của câu 'displaySentence'.\n`;
-            prompt += `- 'options': 4 câu văn hoàn chỉnh bằng TIẾNG VIỆT dịch nghĩa cho 'displaySentence' (1 đáp án dịch đúng, 3 đáp án nhiễu). TỐI QUAN TRỌNG: 1 đáp án đúng BẮT BUỘC PHẢI SAO CHÉP GIỐNG HỆT nội dung của trường 'definition'.\n`;
+            prompt += `- 'definition': BẢN DỊCH TIẾNG VIỆT CÓ DẤU HOÀN CHỈNH, tự nhiên của câu 'displaySentence'.\n`;
+            prompt += `- 'options': Chính xác 4 câu văn hoàn chỉnh bằng TIẾNG VIỆT CÓ DẤU dịch nghĩa cho 'displaySentence' (1 đáp án dịch đúng có isCorrect=true, 3 đáp án nhiễu có isCorrect=false). TỐI QUAN TRỌNG: Đáp án đúng BẮT BUỘC SAO CHÉP GIỐNG HỆT nội dung của trường 'definition'.\n`;
+            prompt += `[CRITICAL LANGUAGE LOCK]: 100% cả 4 đáp án trong 'options[].text' BẮT BUỘC viết bằng TIẾNG VIỆT CÓ DẤU. TUYỆT ĐỐI CẤM xuất câu Tiếng Anh, Tiếng Trung, Pinyin hoặc giải nghĩa Anh-Anh trong 'options'.\n`;
           }
         } else {
-          prompt += `- 'definition': ${pedagogyRules.definition}\n`;
+          prompt += `- 'definition': BẢN DỊCH TIẾNG VIỆT CÓ DẤU tuân thủ: ${pedagogyRules.definition}\n`;
           prompt += `- 'displaySentence': Một câu ví dụ ngắn gọn bằng ${targetLangName}.\n`;
           if (actualIsReverse) {
-            prompt += `- 'options': 4 từ/cụm từ ngắn bằng ${targetLangName} dịch từ 'definition' (1 đúng, 3 nhiễu). TỐI QUAN TRỌNG: 1 đáp án đúng BẮT BUỘC PHẢI SAO CHÉP GIỐNG HỆT nội dung của trường 'term'.\n`;
+            prompt += `- 'options': Chính xác 4 từ/cụm từ ngắn bằng ${targetLangName} dịch từ 'definition' (1 đúng có isCorrect=true, 3 nhiễu có isCorrect=false). TỐI QUAN TRỌNG: Đáp án đúng BẮT BUỘC SAO CHÉP GIỐNG HỆT nội dung của trường 'term'.\n`;
+            prompt += `[CRITICAL LANGUAGE LOCK]: 100% cả 4 đáp án trong 'options[].text' BẮT BUỘC viết bằng ${targetLangName.toUpperCase()}. TUYỆT ĐỐI CẤM viết Tiếng Việt${safeLang === 'zh' ? ' hoặc Pinyin' : ' hoặc phiên âm IPA'} trong 'options'.\n`;
           } else {
-            prompt += `- 'options': 4 từ/cụm từ ngắn bằng TIẾNG VIỆT dịch nghĩa cho 'term' (1 đúng, 3 nhiễu). TỐI QUAN TRỌNG: 1 đáp án đúng BẮT BUỘC PHẢI SAO CHÉP GIỐNG HỆT nội dung của trường 'definition'.\n`;
+            prompt += `- 'options': Chính xác 4 từ/cụm từ ngắn bằng TIẾNG VIỆT CÓ DẤU dịch nghĩa cho 'term' (1 đúng có isCorrect=true, 3 nhiễu có isCorrect=false). TỐI QUAN TRỌNG: Đáp án đúng BẮT BUỘC SAO CHÉP GIỐNG HỆT nội dung của trường 'definition'.\n`;
+            prompt += `[CRITICAL LANGUAGE LOCK]: 100% cả 4 đáp án trong 'options[].text' BẮT BUỘC viết bằng TIẾNG VIỆT CÓ DẤU. TUYỆT ĐỐI CẤM xuất từ Tiếng Anh, Tiếng Trung, Pinyin hoặc định nghĩa kiểu từ điển Anh-Anh trong 'options'.\n`;
           }
         }
         prompt += `ĐÁP ÁN NHIỄU (DISTRACTORS): Cung cấp 3 đáp án nhiễu sai nhưng có vẻ hợp lý và liên quan đến chủ đề.\n`;
         prompt += buildVisualImageRule(safeLang, isSentenceTask ? 'sentence' : 'vocab');
-        prompt += `QUY TẮC BẮT BUỘC: Trường 'explanation' PHẢI BẰNG TIẾNG VIỆT, giải thích lý do tại sao đáp án đúng lại phù hợp và tại sao các đáp án khác lại sai.\n`;
+        prompt += `QUY TẮC BẮT BUỘC: Trường 'explanation' PHẢI BẰNG TIẾNG VIỆT CÓ DẤU, giải thích lý do tại sao đáp án đúng lại phù hợp và tại sao các đáp án khác lại sai.\n`;
       } else if (subType === 'spot_mistake') {
         prompt += `NHIỆM VỤ: Tạo một câu ${targetLangName} ở cấp độ ${cefrLevel} chứa DUY NHẤT MỘT lỗi sai nhỏ (về ngữ pháp hoặc từ vựng).\n`;
         prompt += `QUY TẮC SƯ PHẠM: Câu văn BẮT BUỘC tuân thủ: ${pedagogyRules.example}\n`;
@@ -704,19 +774,45 @@ export const AiFactoryEngine = {
     return prompt;
   },
 
-  /** @param {any} forgeType @param {any} subType @param {string} [dataMode='vocab'] @param {any} [level=''] */
-  _getMasterSchema: function (forgeType, subType, dataMode = 'vocab', level = '') {
+  /**
+   * Dựng JSON Schema có khóa ngôn ngữ đầu ra trực tiếp theo `lang` và `isReverse`.
+   * @param {any} forgeType
+   * @param {any} subType
+   * @param {string} [dataMode='vocab']
+   * @param {any} [level='']
+   * @param {any} [lang='en']
+   * @param {boolean} [isReverse=false]
+   * @returns {Record<string, any> | null}
+   */
+  _getMasterSchema: function (
+    forgeType,
+    subType,
+    dataMode = 'vocab',
+    level = '',
+    lang = 'en',
+    isReverse = false
+  ) {
     const commonProps = { cefr_level: { type: 'STRING' } };
     const commonRequired = ['cefr_level'];
     const posThresholdStr = resolvePosThreshold(level);
+    const safeLang = normalizeForgeLang(lang);
+    const actualIsReverse = Boolean(isReverse);
+    const targetLangEng = safeLang === 'zh' ? 'CHINESE (Hanzi only, NO Pinyin)' : 'ENGLISH (NO IPA)';
 
     if (forgeType === 'base_card') {
       if (dataMode === 'sentence') {
         return {
           type: 'OBJECT',
           properties: {
-            term: { type: 'STRING' },
-            definition: { type: 'STRING' },
+            term: {
+              type: 'STRING',
+              description: `Complete natural sentence in ${targetLangEng}.`
+            },
+            definition: {
+              type: 'STRING',
+              description:
+                'Natural VIETNAMESE translation WITH DIACRITICS (Tiếng Việt có dấu) of term. STRICTLY NO ENGLISH OR CHINESE.'
+            },
             image_keyword: { type: 'STRING', description: IMAGE_KEYWORD_SCHEMA_DESC },
             grammar_type: { type: 'ARRAY', items: { type: 'STRING' } },
             ...commonProps
@@ -741,8 +837,15 @@ export const AiFactoryEngine = {
             description:
               "Multiline string containing examples. MUST generate exactly ONE example sentence for EACH part of speech listed in 'partOfSpeech' AND KEEP THE EXACT ORDER. Format each line exactly as: - Foreign Sentence | Vietnamese Translation"
           },
-          term: { type: 'STRING' },
-          definition: { type: 'STRING' },
+          term: {
+            type: 'STRING',
+            description: `Target vocabulary word/phrase in ${targetLangEng}.`
+          },
+          definition: {
+            type: 'STRING',
+            description:
+              'Concise VIETNAMESE translation WITH DIACRITICS (Tiếng Việt có dấu) of term. STRICTLY NO ENGLISH OR CHINESE.'
+          },
           image_keyword: { type: 'STRING', description: IMAGE_KEYWORD_SCHEMA_DESC },
           ...commonProps
         },
@@ -769,7 +872,10 @@ export const AiFactoryEngine = {
                 type: 'OBJECT',
                 properties: {
                   term: { type: 'STRING' },
-                  definition: { type: 'STRING' }
+                  definition: {
+                    type: 'STRING',
+                    description: 'Natural VIETNAMESE translation with diacritics.'
+                  }
                 },
                 required: ['term', 'definition']
               }
@@ -789,7 +895,10 @@ export const AiFactoryEngine = {
                 type: 'OBJECT',
                 properties: {
                   term: { type: 'STRING' },
-                  definition: { type: 'STRING' }
+                  definition: {
+                    type: 'STRING',
+                    description: 'Natural VIETNAMESE translation with diacritics.'
+                  }
                 },
                 required: ['term', 'definition']
               }
@@ -863,25 +972,43 @@ export const AiFactoryEngine = {
         };
       }
       if (subType === 'vocab_mcq' || subType === 'grammar_mcq') {
+        const isSentenceTask = dataMode === 'sentence' || subType === 'grammar_mcq';
+        const optionTextDesc = actualIsReverse
+          ? `Option text MUST be in ${targetLangEng} ONLY (NO Vietnamese). Exactly 1 correct option (isCorrect=true) MUST match '${isSentenceTask ? 'displaySentence' : 'term'}'.`
+          : `Option text MUST be in NATURAL VIETNAMESE WITH DIACRITICS (Tiếng Việt có dấu) ONLY. STRICTLY PROHIBITED to output English, Chinese, Pinyin, or English dictionary definitions. Exactly 1 correct option (isCorrect=true) MUST match 'definition'.`;
+
         return {
           type: 'OBJECT',
           properties: {
-            term: { type: 'STRING' },
-            definition: { type: 'STRING' },
-            displaySentence: { type: 'STRING' },
+            term: {
+              type: 'STRING',
+              description: `Target core word/phrase in ${targetLangEng}.`
+            },
+            definition: {
+              type: 'STRING',
+              description: `Natural VIETNAMESE translation WITH DIACRITICS (Tiếng Việt có dấu) of '${isSentenceTask ? 'displaySentence' : 'term'}'. STRICTLY NO ENGLISH OR CHINESE.`
+            },
+            displaySentence: {
+              type: 'STRING',
+              description: `Complete natural sentence in ${targetLangEng} containing 'term'.`
+            },
             options: {
               type: 'ARRAY',
+              description: 'Exactly 4 options: 1 with isCorrect=true and 3 distractors with isCorrect=false.',
               items: {
                 type: 'OBJECT',
                 properties: {
-                  text: { type: 'STRING' },
+                  text: { type: 'STRING', description: optionTextDesc },
                   isCorrect: { type: 'BOOLEAN' }
                 },
                 required: ['text', 'isCorrect']
               }
             },
             image_keyword: { type: 'STRING', description: IMAGE_KEYWORD_SCHEMA_DESC },
-            explanation: { type: 'STRING' },
+            explanation: {
+              type: 'STRING',
+              description: 'Clear explanation in VIETNAMESE with diacritics (Tiếng Việt có dấu).'
+            },
             ...commonProps
           },
           required: [
@@ -960,7 +1087,7 @@ export const AiFactoryEngine = {
     return null;
   },
 
-  // [VER 1.1] Lõi gọi chung cho 3 Lò đúc: Prompt + Schema + Timeout + Null-Safety + Dọn Timer
+  // [VER 1.1+] Lõi gọi chung cho 3 Lò đúc: Prompt + Schema khóa ngôn ngữ + Timeout + Null-Safety + Dọn Timer
   /** @param {any} params */
   _executeForgeCall: async function ({
     forgeType,
@@ -979,21 +1106,26 @@ export const AiFactoryEngine = {
     /** @type {any} */
     let timeoutId = null;
     try {
+      const safeLang = normalizeForgeLang(lang);
+      const actualIsReverse = Boolean(isReverse);
+
       let prompt = AiFactoryEngine._buildSystemPrompt(
         forgeType,
         subType,
         level,
-        lang,
+        safeLang,
         topic,
         dataMode,
-        isReverse
+        actualIsReverse
       );
       if (historyPrompt) prompt += historyPrompt;
       const schema = AiFactoryEngine._getMasterSchema(
         forgeType,
         subType,
         dataMode,
-        level
+        level,
+        safeLang,
+        actualIsReverse
       );
 
       const aiPromise = callGeminiApi(prompt, schema, apiKey);
@@ -1024,6 +1156,15 @@ export const AiFactoryEngine = {
   // ============================================================================
   // 3. LÒ ĐÚC 1: LÒ ĐÚC CƠ SỞ (FORGE BASE CARD)
   // ============================================================================
+  /**
+   * @param {any} level
+   * @param {any} lang
+   * @param {string} apiKey
+   * @param {any} [topic='']
+   * @param {string} [historyPrompt='']
+   * @param {string} [dataMode='vocab']
+   * @param {boolean} [isReverse=false]
+   */
   forgeBaseCard: async function (
     level,
     lang,
@@ -1073,7 +1214,10 @@ export const AiFactoryEngine = {
       };
     } catch (e) {
       console.error('forgeBaseCard Error:', e);
-      if (typeof window !== 'undefined' && typeof (/** @type {any} */ (window).logSystemEvent) === 'function') {
+      if (
+        typeof window !== 'undefined' &&
+        typeof (/** @type {any} */ (window).logSystemEvent) === 'function'
+      ) {
         /** @type {any} */ (window).logSystemEvent('Lò Đúc Cơ Sở (Base Card) sập', e);
       }
       throw e;
@@ -1083,6 +1227,16 @@ export const AiFactoryEngine = {
   // ============================================================================
   // 4. LÒ ĐÚC 2: LÒ ĐÚC MA TRẬN (FORGE MATRIX)
   // ============================================================================
+  /**
+   * @param {any} subType
+   * @param {any} level
+   * @param {any} lang
+   * @param {string} apiKey
+   * @param {any} [topic='']
+   * @param {string} [historyPrompt='']
+   * @param {string} [dataMode='vocab']
+   * @param {boolean} [isReverse=false]
+   */
   forgeMatrix: async function (
     subType,
     level,
@@ -1112,6 +1266,7 @@ export const AiFactoryEngine = {
       /** @type {Record<string, any>} */
       const result = {
         ...parsed,
+        language: safeLang,
         isAiGenerated: true,
         type: subType,
         _tokenUsage: tokenMetadata
@@ -1133,7 +1288,10 @@ export const AiFactoryEngine = {
       return result;
     } catch (e) {
       console.error(`forgeMatrix [${subType}] Error:`, e);
-      if (typeof window !== 'undefined' && typeof (/** @type {any} */ (window).logSystemEvent) === 'function') {
+      if (
+        typeof window !== 'undefined' &&
+        typeof (/** @type {any} */ (window).logSystemEvent) === 'function'
+      ) {
         /** @type {any} */ (window).logSystemEvent(`Lò Đúc Ma Trận (${subType}) sập`, e);
       }
       throw e;
@@ -1143,6 +1301,16 @@ export const AiFactoryEngine = {
   // ============================================================================
   // 5. LÒ ĐÚC 3: LÒ ĐÚC NGỮ CẢNH (FORGE CONTEXT)
   // ============================================================================
+  /**
+   * @param {any} subType
+   * @param {any} level
+   * @param {any} lang
+   * @param {string} apiKey
+   * @param {any} [topic='']
+   * @param {string} [historyPrompt='']
+   * @param {string} [dataMode='vocab']
+   * @param {boolean} [isReverse=false]
+   */
   forgeContext: async function (
     subType,
     level,
@@ -1154,6 +1322,7 @@ export const AiFactoryEngine = {
     isReverse = false
   ) {
     const safeLang = normalizeForgeLang(lang);
+    const actualIsReverse = Boolean(isReverse);
     try {
       const isReading = subType === 'reading_passage';
       const { parsed, tokenMetadata } = await AiFactoryEngine._executeForgeCall({
@@ -1165,7 +1334,7 @@ export const AiFactoryEngine = {
         topic,
         historyPrompt,
         dataMode,
-        isReverse,
+        isReverse: actualIsReverse,
         defaultTimeoutMs: isReading ? 42000 : 35000,
         extraTimeoutMs: isReading ? 5000 : 0,
         timeoutLabel: `AI Context Timeout (${subType})`
@@ -1174,6 +1343,8 @@ export const AiFactoryEngine = {
       /** @type {Record<string, any>} */
       const result = {
         ...parsed,
+        language: safeLang,
+        _requestedIsReverse: actualIsReverse,
         isAiGenerated: true,
         type: subType,
         _tokenUsage: tokenMetadata
@@ -1210,8 +1381,14 @@ export const AiFactoryEngine = {
       return result;
     } catch (e) {
       console.error(`forgeContext [${subType}] Error:`, e);
-      if (typeof window !== 'undefined' && typeof (/** @type {any} */ (window).logSystemEvent) === 'function') {
-        /** @type {any} */ (window).logSystemEvent(`Lò Đúc Ngữ Cảnh (${subType}) sập`, e);
+      if (
+        typeof window !== 'undefined' &&
+        typeof (/** @type {any} */ (window).logSystemEvent) === 'function'
+      ) {
+        /** @type {any} */ (window).logSystemEvent(
+          `Lò Đúc Ngữ Cảnh (${subType}) sập`,
+          e
+        );
       }
       throw e;
     }
@@ -1228,17 +1405,37 @@ export const getHistoryPrompt = (...args) =>
 /** @param {any[]} args */
 export const forgeBaseCard = (...args) =>
   AiFactoryEngine.forgeBaseCard(
-    args[0], args[1], args[2], args[3], args[4], args[5], args[6]
+    args[0],
+    args[1],
+    args[2],
+    args[3],
+    args[4],
+    args[5],
+    args[6]
   );
 /** @param {any[]} args */
 export const forgeMatrix = (...args) =>
   AiFactoryEngine.forgeMatrix(
-    args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7]
+    args[0],
+    args[1],
+    args[2],
+    args[3],
+    args[4],
+    args[5],
+    args[6],
+    args[7]
   );
 /** @param {any[]} args */
 export const forgeContext = (...args) =>
   AiFactoryEngine.forgeContext(
-    args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7]
+    args[0],
+    args[1],
+    args[2],
+    args[3],
+    args[4],
+    args[5],
+    args[6],
+    args[7]
   );
 
 if (typeof window !== 'undefined') {

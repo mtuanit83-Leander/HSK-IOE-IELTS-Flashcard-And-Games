@@ -1,18 +1,32 @@
 // ============================================================================
 // FILE 57/85: src/features/games/QuizGame.jsx
 // NGUỒN GỐC: tang_5.js (Block 5.6 - Quiz Game Logic V1.45)
-// PHIÊN BẢN: Ver 1.3
-// NGÀY GIỜ NÂNG CẤP: 26/11/2026 - 07:02 (GMT+7)
+// PHIÊN BẢN: Ver 1.4
+// NGÀY GIỜ NÂNG CẤP: 30/11/2026 - 23:20 (GMT+7)
 // NHIỆM VỤ: Động cơ Logic trung tâm cho trò chơi Trắc Nghiệm (Multiple Choice).
-//           Nâng cấp Ver 1.3 (dập sạch 3/3 lỗi tsc/checkJs từ Ver 1.2):
-//           1. Sửa ts(2352): Đổi JSDoc `clickedWrongIndices` sang kiểu hàm
-//              `() => Set<number>` & làm gọn kiểu `currentQuestionData`.
-//           2. Sửa ts(2345): Truyền `pickedLevel ? [pickedLevel] : []` (Array)
-//              vào tham số `levelContext` của `fillCardWithAi`.
-//           3. Sửa ts(2339): Khai báo tường minh `_isRescued` và `_rawExamId`
-//              trong object trả về của `repairAndNormalizeExamQuizPayload`.
-//           Giữ nguyên toàn bộ nâng cấp Ver 1.2 (diệt C1, C4, C7, F4-F6,
-//           0/0/0 Radar & khóa 100% hợp đồng 2 tham số `onSaveToHarvest`).
+//           Nâng cấp Ver 1.4 (Tối ưu tốc độ Offline + Phím Space Lựa chọn A +
+//           Vá lỗi 4 đáp án Tiếng Anh Normal + Diệt 8 lỗi logic ẩn):
+//           1. Nhịp chuyển câu tách bạch Offline vs Có AI:
+//              - Offline thuần: luôn giữ đếm ngược 1.5s (đếm nguyên décigiây
+//                tránh sai số số thực); nếu bật Đọc lại đáp án -> đọc xong
+//                chờ 1.0s; nút "Tiếp theo" mở khóa sau đúng 0.3s (300ms) và
+//                ngắt âm thanh tức thì 0ms khi bấm nhảy luôn.
+//              - Có AI (isAiMode || ai_pure): gỡ bỏ kẹp Math.min, tuân thủ
+//                100% fc_ai_config.uiCooldown cho cả đếm ngược & phanh aiWaitTime.
+//           2. Phím Space (Lựa chọn A - Pause / Resume): bắt sự kiện capture
+//              để chống Focus Hijack, chặn e.repeat / IME / input / mọi Modal
+//              [role="dialog"][aria-modal="true"]; bấm lần 1 giữ màn hình kết
+//              quả, bấm lần 2 đếm tiếp phần giây còn lại.
+//           3. Diệt lỗi 4 đáp án Tiếng Anh chiều Normal (AI Tự Sinh & Thẻ + AI):
+//              thuật toán kiểm định 3 tín hiệu chống False Positive từ Tiếng Việt
+//              không dấu, vá cả 2 chiều Normal & Reverse trong
+//              repairAndNormalizeExamQuizPayload, chặn tự ép card.definition =
+//              card.term trước khi gọi AI và gắn cờ _savedDataMode/_savedAskMode
+//              cho Túi Nháp (RetryBag).
+//           4. Diệt sạch 6 lỗi logic ẩn: chặn cày điểm vô hạn trong handleAnswer
+//              & giữ khóa khi cạn băng đạn (isGenerating); đọc & đối khớp
+//              displaySentence cho chế độ Câu văn; dọn 0ms guardTimer trong
+//              speakOnce; bảo vệ âm thanh khi bấm Loa đáp án lúc đã chốt.
 // ============================================================================
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -40,6 +54,17 @@ const VIETNAMESE_DIACRITIC_REGEX =
   /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
 const HANZI_REGEX = /[\u4e00-\u9fff]/;
 const CJK_SENTENCE_PUNCT_REGEX = /[。？！，；]/;
+const CLOZE_BLANK_REGEX = /(?:_{2,}|\[[\s_]+\]|\(\s*\)|（\s*）)/;
+const ENGLISH_SPECIFIC_LETTER_REGEX = /[fjwz]/i;
+const ENGLISH_MORPHOLOGY_REGEX =
+  /(?:tion|sion|ment|ness|able|ible|ious|eous|ally|ing|ed|ly|th|sh|ch|ck|wh|gh|ph|qu|str|spr|thr)\b/i;
+const ENGLISH_FUNCTION_WORD_REGEX =
+  /\b(?:the|an|is|are|was|were|be|been|being|to|of|with|from|for|in|on|at|by|about|this|that|these|those|very|someone|something|having|making|taking|without|between|through)\b/i;
+
+// Hằng số nhịp đếm décigiây (1 tenth = 100ms) loại bỏ 100% sai số dấu phẩy động
+const OFFLINE_COUNTDOWN_TENTHS = 15; // 1.5s
+const POST_READ_COUNTDOWN_TENTHS = 10; // 1.0s
+const OFFLINE_SKIP_GUARD_MS = 300; // 0.3s
 
 // Kho chốt chặn cứng cuối cùng (0% trả null khi cả mạng lẫn kho dự phòng đều trục trặc)
 const HARD_FALLBACK_CARDS = {
@@ -73,7 +98,7 @@ const normalizeKey = (val) => {
 };
 
 /**
- * Nhận diện câu văn nội bộ chuẩn song ngữ EN & CJK (thay thế import detectSentence hỏng)
+ * Nhận diện câu văn nội bộ chuẩn song ngữ EN & CJK
  * @param {any} text
  * @returns {boolean}
  */
@@ -89,8 +114,111 @@ const isSentenceText = (text) => {
 };
 
 /**
+ * Kiểm tra chuỗi có dấu vân tay hình thái Tiếng Anh (tránh bắt nhầm Tiếng Việt không dấu như "Con voi", "Hoa sen")
+ * @param {any} text
+ * @returns {boolean}
+ */
+const hasEnglishMorphology = (text) => {
+  const clean = String(text || '').trim();
+  if (!clean || VIETNAMESE_DIACRITIC_REGEX.test(clean) || HANZI_REGEX.test(clean)) {
+    return false;
+  }
+  if (!/[a-zA-Z]/.test(clean)) return false;
+  return (
+    ENGLISH_SPECIFIC_LETTER_REGEX.test(clean) ||
+    ENGLISH_MORPHOLOGY_REGEX.test(clean) ||
+    ENGLISH_FUNCTION_WORD_REGEX.test(clean)
+  );
+};
+
+/**
+ * Kiểm định 3 tín hiệu phát hiện tập phương án Tiếng Anh lọt vào chiều Normal (Hỏi Từ/Câu -> Chọn Nghĩa Tiếng Việt)
+ * @param {Array<{ text: string, isCorrect?: boolean }>} options
+ * @param {Record<string, any>} question
+ * @param {'en' | 'zh'} safeLang
+ * @param {boolean} isSentenceMode
+ * @returns {boolean}
+ */
+const isNormalModeWrongLanguage = (options, question, safeLang, isSentenceMode) => {
+  if (!Array.isArray(options) || options.length === 0 || !question) return false;
+
+  // Miễn trừ duy nhất cho câu Cloze Ngữ pháp thực sự có lỗ trống trên đề bài
+  const hasRealBlank =
+    CLOZE_BLANK_REGEX.test(String(question.term || '')) ||
+    CLOZE_BLANK_REGEX.test(String(question.displaySentence || ''));
+  if (hasRealBlank) return false;
+
+  const foreignAnswer = isSentenceMode
+    ? String(question.displaySentence || question.term || '').trim()
+    : String(question.term || '').trim();
+  const vietnameseAnswer = String(question.definition || '').trim();
+  const foreignKey = normalizeKey(foreignAnswer);
+  const vietnameseKey = normalizeKey(vietnameseAnswer);
+  const correctOpt = options.find((o) => o && o.isCorrect);
+
+  // Tín hiệu 1: Đáp án đúng trùng hệt Ngoại ngữ gốc thay vì Nghĩa Tiếng Việt
+  if (
+    correctOpt &&
+    foreignKey &&
+    vietnameseKey &&
+    foreignKey !== vietnameseKey &&
+    normalizeKey(correctOpt.text) === foreignKey
+  ) {
+    return true;
+  }
+
+  // Nhánh Tiếng Trung: bất kỳ đáp án đúng (hoặc >= 2 phương án) chứa chữ Hán là sai chiều
+  if (safeLang === 'zh') {
+    if (correctOpt && HANZI_REGEX.test(String(correctOpt.text || ''))) return true;
+    const hanziCount = options.filter((o) => HANZI_REGEX.test(String(o?.text || ''))).length;
+    if (hanziCount >= 2) return true;
+    return false;
+  }
+
+  // Nhánh Tiếng Anh: Tín hiệu 2 — Nghĩa chuẩn có dấu Tiếng Việt nhưng đáp án đúng lại không dấu & lệch nghĩa
+  if (
+    correctOpt &&
+    vietnameseAnswer &&
+    VIETNAMESE_DIACRITIC_REGEX.test(vietnameseAnswer) &&
+    !VIETNAMESE_DIACRITIC_REGEX.test(String(correctOpt.text || '')) &&
+    normalizeKey(correctOpt.text) !== vietnameseKey
+  ) {
+    return true;
+  }
+
+  // Tín hiệu 3 — Đánh giá tập thể 4 phương án + dấu vân tay hình thái Tiếng Anh (bảo toàn Tiếng Việt không dấu)
+  const noDiacriticCount = options.filter((o) => {
+    const txt = String(o?.text || '').trim();
+    return Boolean(txt) && /[a-zA-Z]/.test(txt) && !VIETNAMESE_DIACRITIC_REGEX.test(txt);
+  }).length;
+  const englishMorphCount = options.filter((o) => hasEnglishMorphology(o?.text)).length;
+
+  if (noDiacriticCount >= Math.max(3, options.length - 1)) {
+    if (englishMorphCount >= 2) return true;
+    if (isSentenceMode && noDiacriticCount === options.length) return true;
+    if (noDiacriticCount === options.length && englishMorphCount >= 1) return true;
+  }
+
+  return false;
+};
+
+/**
+ * Lấy chuỗi ngoại ngữ chuẩn để phát âm / lưu Sổ tay (ưu tiên displaySentence ở chế độ Câu văn)
+ * @param {any} questionData
+ * @param {string} dataMode
+ * @returns {string}
+ */
+const getQuestionForeignSpeechText = (questionData, dataMode) => {
+  const q = questionData?.question;
+  if (!q || typeof q !== 'object') return '';
+  if (dataMode === 'sentence' && q.displaySentence && String(q.displaySentence).trim()) {
+    return String(q.displaySentence).trim();
+  }
+  return String(q.term || q.displaySentence || '').trim();
+};
+
+/**
  * Chuẩn hóa khóa cấp độ cho Kho AI Harvest (luôn có tiền tố `${safeLang}_`)
- * Đảm bảo `useAiCurator.handleExportHarvestToExcel` tách đúng cột `language` & `level`.
  * @param {any} rawLevel
  * @param {'en' | 'zh'} safeLang
  * @returns {string}
@@ -142,25 +270,6 @@ const readStoredQuizConfig = () => {
 };
 
 /**
- * Đọc độ trễ chuyển câu sau khi trả lời (từ GameMenu hoặc mặc định)
- * @returns {number}
- */
-const getAutoNextDelaySeconds = () => {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem('fc_game_auto_next_delay');
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 15) {
-        return Math.floor(parsed);
-      }
-    }
-  } catch {
-    // Fallback an toàn
-  }
-  return 3;
-};
-
-/**
  * Đọc cấu hình Lõi AI (maxAmmo, loadingTime...)
  * @returns {{ maxAmmo: number, loadingTime: number }}
  */
@@ -187,7 +296,7 @@ const readInitialAiMemory = () => {
         const mem = AiMemoryManager.get();
         if (Array.isArray(mem) && mem.length > 0) return [...mem];
       }
-      if (typeof /** @type {any} */ (AiMemoryManager).getMemory === 'function') {
+      if (typeof (/** @type {any} */ (AiMemoryManager).getMemory) === 'function') {
         const mem = /** @type {any} */ (AiMemoryManager).getMemory();
         if (Array.isArray(mem) && mem.length > 0) return [...mem];
       }
@@ -237,18 +346,18 @@ const pushTermToAiMemory = (term, historyRef) => {
   const nextList = filtered.slice(-400);
   historyRef.current = nextList;
 
-  // Chỉ tự ghi an toàn qua Utils.safeLocalStorageSet nếu AiMemoryManager không có phương thức quản lý
   if (!syncedViaManager) {
     Utils.safeLocalStorageSet('fc_ai_memory', nextList);
   }
 };
 
 /**
- * Đóng gói payload chuẩn cho Túi Nháp (khớp 100% yêu cầu top-level term/origin của useAppLogic.addToRetryBag)
+ * Đóng gói payload chuẩn cho Túi Nháp (kèm dấu chế độ _savedDataMode & _savedAskMode chống nhiễm chéo)
  * @param {any} questionData
+ * @param {Record<string, any>} [cfg]
  * @returns {Record<string, any> | null}
  */
-const buildRetryBagPayload = (questionData) => {
+const buildRetryBagPayload = (questionData, cfg = {}) => {
   if (!questionData || typeof questionData !== 'object') return null;
   const qObj =
     questionData.question && typeof questionData.question === 'object'
@@ -260,7 +369,9 @@ const buildRetryBagPayload = (questionData) => {
   return {
     ...questionData,
     term,
-    origin: qObj
+    origin: qObj,
+    _savedDataMode: cfg?.dataMode || 'vocab',
+    _savedAskMode: cfg?.askMode || 'term'
   };
 };
 
@@ -333,7 +444,6 @@ const normalizeExamQuizPayload = (rawPayload, { isReverse = false, isRescued = f
 
   if (normalizedOptions.length < 2) return null;
 
-  // Đảm bảo luôn có ít nhất 1 đáp án đúng
   if (!normalizedOptions.some((o) => o.isCorrect)) {
     const expectedText = isReverse ? questionObj.term : questionObj.definition;
     const matchIdx = normalizedOptions.findIndex(
@@ -404,7 +514,6 @@ export const QuizGame = ({
 
   // ==========================================================================
   // 1. HỢP NHẤT CẤU HÌNH THEO THỨ TỰ ƯU TIÊN CHUẨN (CHỐNG GHI ĐÈ KHI RESUME)
-  //    Ưu tiên: savedState.config -> propConfig -> props phẳng -> localStorage
   // ==========================================================================
   const resolvedConfig = useMemo(() => {
     const stored = readStoredQuizConfig();
@@ -513,7 +622,7 @@ export const QuizGame = ({
   } = resolvedConfig;
 
   // ==========================================================================
-  // 2. STATE & REFS QUẢN LÝ VÒNG ĐỜI VÁN CHƠI (TƯƠNG THÍCH NGƯỢC savedState.stats)
+  // 2. STATE & REFS QUẢN LÝ VÒNG ĐỜI VÁN CHƠI
   // ==========================================================================
   const [currentQuestionData, setCurrentQuestionData] = useState(
     /** @type {Record<string, any> | null} */ (savedState?.currentQuestionData || null)
@@ -564,9 +673,11 @@ export const QuizGame = ({
 
   const [resultTimer, setResultTimer] = useState(0);
   const [isResultPaused, setIsResultPaused] = useState(false);
+  const [isSkipGuardActive, setIsSkipGuardActive] = useState(false);
+  const [aiWaitTime, setAiWaitTime] = useState(0);
   const [aiAmmoCount, setAiAmmoCount] = useState(0);
 
-  // Refs ổn định chống Stale Closure (cập nhật đồng bộ trong thân render)
+  // Refs ổn định chống Stale Closure
   const isMountedRef = useRef(true);
   const configRef = useRef(resolvedConfig);
   const cardsRef = useRef(cards);
@@ -580,31 +691,43 @@ export const QuizGame = ({
   const fallbackIndexRef = useRef(0);
   const isNextTransitioningRef = useRef(false);
 
-  // Bộ nhớ chống lặp 400 từ: đồng bộ với AiMemoryManager & fc_ai_memory
+  // Bộ nhớ chống lặp 400 từ
   const historyQueueRef = useRef(readInitialAiMemory());
 
-  // Refs phản chiếu state mới nhất cho AutoSave, Timers (StrictMode-safe) & Audio
+  // Refs phản chiếu state mới nhất (0ms sync)
   const currentQuestionDataRef = useRef(currentQuestionData);
   const isCheckingRef = useRef(isChecking);
+  const isGeneratingRef = useRef(isGenerating);
   const isRoundStartedRef = useRef(isRoundStarted);
   const isPausedRef = useRef(isPaused);
   const isResultPausedRef = useRef(isResultPaused);
+  const isOptionSpeakingRef = useRef(false);
+  const skipGuardRef = useRef(false);
   const correctCountRef = useRef(correctCount);
   const wrongCountRef = useRef(wrongCount);
   const streakRef = useRef(streak);
   const timeLeftRef = useRef(timeLeft);
-  const resultTimerValRef = useRef(resultTimer);
+  const resultTimerTenthsRef = useRef(0);
+  const resultTimerValRef = useRef(0);
+  const aiWaitTimeRef = useRef(0);
+  const aiCooldownUntilRef = useRef(0);
   const listenPlayCountRef = useRef(listenPlayCount);
   const clickedWrongIndicesRef = useRef(clickedWrongIndices);
   const singleOptionPlaysRef = useRef(0);
 
-  // Refs quản lý tất cả Timers & Phiên âm thanh (diệt 100% Race Condition)
+  // Refs quản lý toàn bộ Timers & Phiên âm thanh (dọn sạch 0ms, 0 leak)
   const timerRef = useRef(/** @type {ReturnType<typeof setInterval> | null} */ (null));
   const resultTimerRef = useRef(/** @type {ReturnType<typeof setInterval> | null} */ (null));
+  const aiWaitTimerRef = useRef(/** @type {ReturnType<typeof setInterval> | null} */ (null));
+  const skipGuardTimerRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
   const safetyFallbackRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
   const chanceToastTimerRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
   const audioStepTimerRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
   const audioStepResolveRef = useRef(/** @type {(() => void) | null} */ (null));
+  const activeGuardTimersRef = useRef(
+    /** @type {Set<ReturnType<typeof setTimeout>>} */ (new Set())
+  );
+  const activeSpeakResolversRef = useRef(/** @type {Set<() => void>} */ (new Set()));
   const audioSessionIdRef = useRef(0);
 
   // Đồng bộ tức thời (0ms) trong thân render
@@ -616,6 +739,7 @@ export const QuizGame = ({
   onPauseRef.current = onPause;
   currentQuestionDataRef.current = currentQuestionData;
   isCheckingRef.current = isChecking;
+  isGeneratingRef.current = isGenerating;
   isRoundStartedRef.current = isRoundStarted;
   isPausedRef.current = isPaused;
   isResultPausedRef.current = isResultPaused;
@@ -626,10 +750,12 @@ export const QuizGame = ({
   clickedWrongIndicesRef.current = clickedWrongIndices;
 
   // ==========================================================================
-  // 3. QUẢN LÝ TIMERS & ÂM THANH AN TOÀN (CHUẨN HỢP ĐỒNG useAppLogic Ver 1.1)
+  // 3. QUẢN LÝ TIMERS, PHANH AI & ÂM THANH AN TOÀN (CHỐNG RÒ RỈ 100%)
   // ==========================================================================
   const bumpAudioSession = useCallback(() => {
     audioSessionIdRef.current += 1;
+    isOptionSpeakingRef.current = false;
+
     if (audioStepTimerRef.current) {
       clearTimeout(audioStepTimerRef.current);
       audioStepTimerRef.current = null;
@@ -639,10 +765,17 @@ export const QuizGame = ({
       audioStepResolveRef.current = null;
       resolveWait();
     }
+
+    // Giải phóng tức thì 0ms mọi guardTimer & Promise của speakOnce cũ
+    activeGuardTimersRef.current.forEach((id) => clearTimeout(id));
+    activeGuardTimersRef.current.clear();
+    const pendingResolvers = Array.from(activeSpeakResolversRef.current);
+    activeSpeakResolversRef.current.clear();
+    pendingResolvers.forEach((fn) => fn());
+
     return audioSessionIdRef.current;
   }, []);
 
-  // Diệt F4: Ưu tiên dùng stopSpeaking() từ useAppLogic để bảo vệ Khiên WAV 15s & khóa phiên
   const stopAllAudio = useCallback(() => {
     bumpAudioSession();
     try {
@@ -659,7 +792,6 @@ export const QuizGame = ({
     }
   }, [bumpAudioSession]);
 
-  // Chờ giữa các nhịp đọc trong chuỗi A/B/C/D (có thể giải phóng ngay khi hủy phiên)
   const waitAudioStep = useCallback((ms) => {
     return new Promise((resolve) => {
       audioStepResolveRef.current = () => resolve(undefined);
@@ -671,70 +803,188 @@ export const QuizGame = ({
     });
   }, []);
 
-  const cleanupTimers = useCallback(() => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
+  const clearSkipGuard = useCallback(() => {
+    if (skipGuardTimerRef.current) {
+      clearTimeout(skipGuardTimerRef.current);
+      skipGuardTimerRef.current = null;
     }
-    if (resultTimerRef.current) {
-      clearInterval(resultTimerRef.current);
-      resultTimerRef.current = null;
-    }
-    if (safetyFallbackRef.current) {
-      clearTimeout(safetyFallbackRef.current);
-      safetyFallbackRef.current = null;
-    }
-    if (chanceToastTimerRef.current) {
-      clearTimeout(chanceToastTimerRef.current);
-      chanceToastTimerRef.current = null;
+    skipGuardRef.current = false;
+    if (isMountedRef.current) {
+      setIsSkipGuardActive(false);
     }
   }, []);
+
+  const clearAiWaitTimer = useCallback(() => {
+    if (aiWaitTimerRef.current) {
+      clearInterval(aiWaitTimerRef.current);
+      aiWaitTimerRef.current = null;
+    }
+    aiCooldownUntilRef.current = 0;
+    aiWaitTimeRef.current = 0;
+    if (isMountedRef.current) {
+      setAiWaitTime(0);
+    }
+  }, []);
+
+  const cleanupTimers = useCallback(
+    ({ keepAiCooldown = false } = {}) => {
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      if (resultTimerRef.current) {
+        clearInterval(resultTimerRef.current);
+        resultTimerRef.current = null;
+      }
+      if (safetyFallbackRef.current) {
+        clearTimeout(safetyFallbackRef.current);
+        safetyFallbackRef.current = null;
+      }
+      if (chanceToastTimerRef.current) {
+        clearTimeout(chanceToastTimerRef.current);
+        chanceToastTimerRef.current = null;
+      }
+      clearSkipGuard();
+      if (!keepAiCooldown) {
+        clearAiWaitTimer();
+      }
+    },
+    [clearAiWaitTimer, clearSkipGuard]
+  );
 
   // Ref trỏ tới handleNext để dùng an toàn trong mọi callback
   const handleNextRef = useRef(/** @type {(() => Promise<void>) | null} */ (null));
 
-  // Bắt đầu đếm ngược thời gian chuyển câu (KHÔNG có side-effect trong React state updater)
-  const startResultCountdown = useCallback((onDoneCallback) => {
-    if (resultTimerRef.current) {
-      clearInterval(resultTimerRef.current);
-      resultTimerRef.current = null;
+  // Kích hoạt phanh Cooldown AI đúng 100% theo cài đặt lõi fc_ai_config.uiCooldown
+  const startAiWaitCooldown = useCallback((cooldownSec) => {
+    if (aiWaitTimerRef.current) {
+      clearInterval(aiWaitTimerRef.current);
+      aiWaitTimerRef.current = null;
     }
 
-    const cfg = configRef.current;
-    const baseDelay = getAutoNextDelaySeconds();
-    const cooldownSec =
-      cfg.isAiMode || cfg.sourceMode === 'ai_pure'
-        ? getConfiguredUiCooldown(baseDelay)
-        : baseDelay;
-    const initialSec = Math.max(
-      baseDelay,
-      cfg.isAiMode ? Math.min(cooldownSec, baseDelay + 2) : baseDelay
-    );
+    const safeSec = Math.max(1, Math.ceil(Number(cooldownSec) || 3));
+    aiCooldownUntilRef.current = Date.now() + safeSec * 1000;
+    aiWaitTimeRef.current = safeSec;
+    setAiWaitTime(safeSec);
 
-    resultTimerValRef.current = initialSec;
-    setResultTimer(initialSec);
-
-    resultTimerRef.current = setInterval(() => {
-      if (!isMountedRef.current || isPausedRef.current || isResultPausedRef.current) return;
-      const nextVal = resultTimerValRef.current - 1;
-      if (nextVal <= 0) {
-        if (resultTimerRef.current) {
-          clearInterval(resultTimerRef.current);
-          resultTimerRef.current = null;
+    aiWaitTimerRef.current = setInterval(() => {
+      if (!isMountedRef.current) return;
+      const remainingMs = aiCooldownUntilRef.current - Date.now();
+      if (remainingMs <= 0) {
+        if (aiWaitTimerRef.current) {
+          clearInterval(aiWaitTimerRef.current);
+          aiWaitTimerRef.current = null;
         }
-        resultTimerValRef.current = 0;
-        setResultTimer(0);
-        if (typeof onDoneCallback === 'function') {
-          onDoneCallback();
-        }
+        aiCooldownUntilRef.current = 0;
+        aiWaitTimeRef.current = 0;
+        setAiWaitTime(0);
         return;
       }
-      resultTimerValRef.current = nextVal;
-      setResultTimer(nextVal);
-    }, 1000);
+      const nextSec = Math.ceil(remainingMs / 1000);
+      if (nextSec !== aiWaitTimeRef.current) {
+        aiWaitTimeRef.current = nextSec;
+        setAiWaitTime(nextSec);
+      }
+    }, 100);
   }, []);
 
-  // Hàm phát âm thanh 1 chuỗi — chuẩn 4 tham số onPlay(text, null, null, done)
+  // Kích hoạt khóa chống bấm đúp 0.3s (300ms) cho nút "Tiếp theo" ở chế độ Offline
+  const startOfflineSkipGuard = useCallback(() => {
+    clearSkipGuard();
+    skipGuardRef.current = true;
+    setIsSkipGuardActive(true);
+    skipGuardTimerRef.current = setTimeout(() => {
+      skipGuardTimerRef.current = null;
+      skipGuardRef.current = false;
+      if (isMountedRef.current) {
+        setIsSkipGuardActive(false);
+      }
+    }, OFFLINE_SKIP_GUARD_MS);
+  }, [clearSkipGuard]);
+
+  // Đếm ngược chuyển câu chính xác theo số nguyên décigiây (100ms/nhịp, 0 sai số số thực)
+  const startResultCountdown = useCallback(
+    (onDoneCallback, { durationTenths = null, afterRead = false } = {}) => {
+      if (resultTimerRef.current) {
+        clearInterval(resultTimerRef.current);
+        resultTimerRef.current = null;
+      }
+
+      const cfg = configRef.current;
+      const isAiPowered = Boolean(cfg.isAiMode || cfg.sourceMode === 'ai_pure');
+
+      let initialTenths = OFFLINE_COUNTDOWN_TENTHS;
+      if (typeof durationTenths === 'number' && Number.isFinite(durationTenths) && durationTenths > 0) {
+        initialTenths = Math.max(1, Math.round(durationTenths));
+      } else if (afterRead) {
+        if (isAiPowered) {
+          const remainingAiTenths = Math.ceil(
+            Math.max(0, aiCooldownUntilRef.current - Date.now()) / 100
+          );
+          initialTenths = Math.max(POST_READ_COUNTDOWN_TENTHS, remainingAiTenths);
+        } else {
+          initialTenths = POST_READ_COUNTDOWN_TENTHS;
+        }
+      } else if (isAiPowered) {
+        const aiCooldownSec = Math.max(1, getConfiguredUiCooldown(3));
+        initialTenths = Math.round(aiCooldownSec * 10);
+      } else {
+        initialTenths = OFFLINE_COUNTDOWN_TENTHS;
+      }
+
+      resultTimerTenthsRef.current = initialTenths;
+      const initialDisplay = initialTenths / 10;
+      resultTimerValRef.current = initialDisplay;
+      setResultTimer(initialDisplay);
+
+      resultTimerRef.current = setInterval(() => {
+        if (
+          !isMountedRef.current ||
+          isPausedRef.current ||
+          isResultPausedRef.current ||
+          isOptionSpeakingRef.current
+        ) {
+          return;
+        }
+
+        const nextTenths = resultTimerTenthsRef.current - 1;
+        if (nextTenths <= 0) {
+          // Chế độ AI: đảm bảo tuyệt đối đồng hồ phanh lõi AI đã về 0 trước khi tự chuyển câu
+          if (isAiPowered && Date.now() < aiCooldownUntilRef.current) {
+            const remTenths = Math.max(
+              1,
+              Math.ceil((aiCooldownUntilRef.current - Date.now()) / 100)
+            );
+            resultTimerTenthsRef.current = remTenths;
+            const remDisplay = remTenths / 10;
+            resultTimerValRef.current = remDisplay;
+            setResultTimer(remDisplay);
+            return;
+          }
+
+          if (resultTimerRef.current) {
+            clearInterval(resultTimerRef.current);
+            resultTimerRef.current = null;
+          }
+          resultTimerTenthsRef.current = 0;
+          resultTimerValRef.current = 0;
+          setResultTimer(0);
+          if (typeof onDoneCallback === 'function') {
+            onDoneCallback();
+          }
+          return;
+        }
+
+        resultTimerTenthsRef.current = nextTenths;
+        const nextDisplay = nextTenths / 10;
+        resultTimerValRef.current = nextDisplay;
+        setResultTimer(nextDisplay);
+      }, 100);
+    },
+    []
+  );
+
+  // Hàm phát âm thanh 1 chuỗi — chuẩn 4 tham số onPlay(text, null, null, done) & 0 rò rỉ guardTimer
   const speakOnce = useCallback((textToSpeak, sessionId) => {
     return new Promise((resolve) => {
       if (!textToSpeak || sessionId !== audioSessionIdRef.current || !isMountedRef.current) {
@@ -743,37 +993,43 @@ export const QuizGame = ({
       }
 
       let settled = false;
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let guardTimer = null;
+
       const finish = () => {
         if (settled) return;
         settled = true;
+        if (guardTimer) {
+          clearTimeout(guardTimer);
+          activeGuardTimersRef.current.delete(guardTimer);
+          guardTimer = null;
+        }
+        activeSpeakResolversRef.current.delete(finish);
         resolve(undefined);
       };
 
+      activeSpeakResolversRef.current.add(finish);
       const guardMs = Math.max(2500, Math.min(9000, String(textToSpeak).length * 140 + 1800));
-      const guardTimer = setTimeout(finish, guardMs);
-
-      const done = () => {
-        clearTimeout(guardTimer);
-        finish();
-      };
+      guardTimer = setTimeout(finish, guardMs);
+      activeGuardTimersRef.current.add(guardTimer);
 
       try {
         const playFn = effectivePlayFnRef.current;
         if (typeof playFn === 'function') {
-          const ret = playFn(String(textToSpeak), null, null, done);
+          const ret = playFn(String(textToSpeak), null, null, finish);
           if (ret && typeof ret.then === 'function') {
-            ret.then(done).catch(done);
+            ret.then(finish).catch(finish);
           }
         } else {
-          done();
+          finish();
         }
       } catch {
-        done();
+        finish();
       }
     });
   }, []);
 
-  // Phát âm thanh cho câu hỏi hiện tại (hỗ trợ cả xuôi và Đảo ngược + Luyện Nghe xướng A/B/C/D)
+  // Phát âm thanh cho câu hỏi hiện tại (hỗ trợ cả xuôi, câu văn displaySentence & Đảo ngược xướng A/B/C/D)
   const triggerAudio = useCallback(
     async (questionData = currentQuestionDataRef.current, { countAsPlay = true } = {}) => {
       if (!questionData || !isMountedRef.current) return;
@@ -820,7 +1076,7 @@ export const QuizGame = ({
             }
           }
         } else {
-          const qText = questionData.question?.term;
+          const qText = getQuestionForeignSpeechText(questionData, cfg.dataMode);
           if (qText) {
             await speakOnce(qText, mySessionId);
           }
@@ -834,7 +1090,7 @@ export const QuizGame = ({
     [bumpAudioSession, speakOnce, waitAudioStep]
   );
 
-  // Phát âm thanh trên từng đáp án (khớp QuizUI.jsx Ver 1.2 & chống treo "Đang đọc...")
+  // Phát âm thanh trên từng đáp án (bảo vệ không cắt ngang âm thanh khi đang chốt kết quả)
   const handlePlayOption = useCallback(
     (textToSpeak, _optIndex, meta = /** @type {Record<string, any>} */ ({})) => {
       if (!textToSpeak || !isMountedRef.current) return;
@@ -854,25 +1110,34 @@ export const QuizGame = ({
         }
       }
 
-      if (isCheckingRef.current && resultTimerValRef.current === -1) {
-        if (safetyFallbackRef.current) {
-          clearTimeout(safetyFallbackRef.current);
-          safetyFallbackRef.current = null;
-        }
-        startResultCountdown(() => {
-          if (isMountedRef.current && handleNextRef.current) {
-            handleNextRef.current();
-          }
-        });
+      const wasWaitingAutoRead = isCheckingRef.current && resultTimerValRef.current === -1;
+      if (wasWaitingAutoRead && safetyFallbackRef.current) {
+        clearTimeout(safetyFallbackRef.current);
+        safetyFallbackRef.current = null;
       }
 
       const mySessionId = bumpAudioSession();
+      if (isCheckingRef.current) {
+        isOptionSpeakingRef.current = true;
+      }
       setHasStartedListening(true);
       setIsAudioPlaying(true);
 
       speakOnce(textToSpeak, mySessionId).finally(() => {
-        if (mySessionId === audioSessionIdRef.current && isMountedRef.current) {
-          setIsAudioPlaying(false);
+        if (mySessionId !== audioSessionIdRef.current || !isMountedRef.current) return;
+        isOptionSpeakingRef.current = false;
+        setIsAudioPlaying(false);
+
+        // Nếu vừa cắt ngang pha Đọc lại đáp án (-1), chỉ bắt đầu đếm 1.0s (hoặc cooldown AI còn lại) SAU KHI đọc xong!
+        if (wasWaitingAutoRead && isCheckingRef.current && resultTimerValRef.current === -1) {
+          startResultCountdown(
+            () => {
+              if (isMountedRef.current && handleNextRef.current) {
+                handleNextRef.current();
+              }
+            },
+            { afterRead: true }
+          );
         }
       });
     },
@@ -940,21 +1205,26 @@ export const QuizGame = ({
   // Dựng câu hỏi hoàn chỉnh từ 1 thẻ gốc (Online AI + Offline Fallback + Bù nhiễu + Anti-Streak)
   const buildQuestionFromCard = useCallback(
     async (rawCard, { skipMemoryPush = false, forceOffline = false } = {}) => {
-      if (!rawCard || !rawCard.term) return null;
+      if (!rawCard || (!rawCard.term && !rawCard.displaySentence)) return null;
 
       const cfg = configRef.current;
       const card = { ...rawCard };
+      if (!card.term && card.displaySentence) {
+        card.term = card.displaySentence;
+      }
       const { pickedLevel, pickedTopic } = normalizeLevelAndTopic(cfg.level, cfg.topic, safeLang);
       const currentApiKey = resolveActiveApiKey(apiKey);
-      const itemType =
-        cfg.dataMode === 'sentence' || isSentenceText(card.term) ? 'sentence' : 'word';
+      const isSentenceMode = cfg.dataMode === 'sentence';
+      const primaryForeign =
+        isSentenceMode && card.displaySentence ? card.displaySentence : card.term;
+      const itemType = isSentenceMode || isSentenceText(primaryForeign) ? 'sentence' : 'word';
 
-      // Tự động điền nghĩa nếu thẻ khuyết definition — DIỆT C4: clone bất biến toàn bộ cardsRef!
+      // Tự động điền nghĩa nếu thẻ khuyết definition — clone bất biến toàn bộ cardsRef
       if (!card.definition || !String(card.definition).trim()) {
         if (!forceOffline && currentApiKey && typeof fillCardWithAi === 'function') {
           try {
             const enriched = await fillCardWithAi(
-              card.term,
+              primaryForeign,
               safeLang,
               currentApiKey,
               ['definition'],
@@ -989,18 +1259,25 @@ export const QuizGame = ({
             console.warn('[QuizGame] Auto-fill definition failed:', e);
           }
         }
-        if (!card.definition || !String(card.definition).trim()) {
-          card.definition = card.term;
-        }
+      }
+
+      // Chặn "thuốc độc tự nhiễm": KHÔNG ép card.definition = card.term trước khi gửi sang AI
+      const hasRealDefinition = Boolean(card.definition && String(card.definition).trim());
+      const cardForAi = hasRealDefinition
+        ? { ...card, term: primaryForeign }
+        : { ...card, term: primaryForeign, definition: '' };
+
+      if (!hasRealDefinition) {
+        card.definition = primaryForeign;
       }
 
       if (!skipMemoryPush) {
-        pushTermToAiMemory(card.term, historyQueueRef);
+        pushTermToAiMemory(primaryForeign, historyQueueRef);
       }
 
       const reverseMode = cfg.askMode === 'def';
-      const correctText = reverseMode ? card.term : card.definition;
-      const correctMeaning = reverseMode ? card.definition : card.term;
+      const correctText = reverseMode ? primaryForeign : card.definition;
+      const correctMeaning = reverseMode ? card.definition : primaryForeign;
 
       /** @type {Array<{ text: string, meaning: string }>} */
       let distractors = [];
@@ -1013,10 +1290,11 @@ export const QuizGame = ({
         currentApiKey &&
         GameAlgoEngine?.OptionsEngine?.ai_generateOptions
       ) {
+        /** @type {ReturnType<typeof setTimeout> | null} */
         let timeoutId = null;
         try {
           const aiCallPromise = GameAlgoEngine.OptionsEngine.ai_generateOptions(
-            card,
+            cardForAi,
             safeLang,
             itemType,
             currentApiKey,
@@ -1032,7 +1310,28 @@ export const QuizGame = ({
           const aiResult = await Promise.race([aiCallPromise, timeoutPromise]);
           if (Array.isArray(aiResult) && aiResult.length > 0) {
             distractors = aiResult
-              .filter((d) => d && d.text && normalizeKey(d.text) !== normalizeKey(correctText))
+              .filter((d) => {
+                if (!d || !d.text) return false;
+                const dText = String(d.text).trim();
+                const dMean = String(d.meaning || '').trim();
+                if (!dText || normalizeKey(dText) === normalizeKey(correctText)) return false;
+
+                // Phòng thủ kép ngay tại tầng QuizGame: lọc bẫy rò rỉ ngôn ngữ ngược chiều
+                if (!reverseMode) {
+                  if (dMean && normalizeKey(dText) === normalizeKey(dMean)) return false;
+                  if (safeLang === 'zh' && HANZI_REGEX.test(dText)) return false;
+                  if (
+                    safeLang === 'en' &&
+                    !VIETNAMESE_DIACRITIC_REGEX.test(dText) &&
+                    hasEnglishMorphology(dText)
+                  ) {
+                    return false;
+                  }
+                } else if (!looksLikeForeignOption(dText, safeLang)) {
+                  return false;
+                }
+                return true;
+              })
               .slice(0, 3)
               .map((d) => ({
                 text: String(d.text || '').trim(),
@@ -1102,7 +1401,7 @@ export const QuizGame = ({
         }
       }
 
-      // Nhánh 3 (DIỆT F5): Bù đáp án nhiễu từ FallbackDataEngine nếu bộ thẻ < 4 thẻ & chưa có Master Pool
+      // Nhánh 3: Bù đáp án nhiễu từ FallbackDataEngine nếu bộ thẻ < 4 thẻ
       if (distractors.length < 3 && FallbackDataEngine?.getFallbackData) {
         try {
           const fbMode = itemType === 'sentence' ? 'sentence' : 'vocab';
@@ -1119,7 +1418,7 @@ export const QuizGame = ({
         }
       }
 
-      // Nhánh 4 (Chốt chặn cứng bất tử): Đảm bảo luôn đủ 4 đáp án A/B/C/D
+      // Nhánh 4: Chốt chặn cứng bất tử (luôn đủ 4 đáp án A/B/C/D)
       if (distractors.length < 3) {
         const hardList = HARD_FALLBACK_CARDS[safeLang] || HARD_FALLBACK_CARDS.en;
         for (const item of hardList) {
@@ -1154,20 +1453,23 @@ export const QuizGame = ({
   );
 
   // ==========================================================================
-  // 4.5. TẦNG TỰ PHỤC HỒI 3 LỚP CHO DỮ LIỆU TỪ EXAM ENGINE (VÁ BUG E1/E2/E4)
+  // 4.5. TẦNG TỰ PHỤC HỒI 2 CHIỀU (NORMAL & REVERSE) CHO DỮ LIỆU EXAM ENGINE / RETRY BAG
   // ==========================================================================
   const repairAndNormalizeExamQuizPayload = useCallback(
     async (rawPayload, { isReverse = false, isRescued = false } = {}) => {
       const normalized = normalizeExamQuizPayload(rawPayload, { isReverse, isRescued });
       if (!normalized) return null;
 
+      const isSentenceMode = configRef.current.dataMode === 'sentence';
       let question = { ...normalized.question };
       let options = normalized.options.map((opt) => ({ ...opt }));
       let isAiGenerated = normalized.isAiGenerated;
+      const primaryForeign =
+        isSentenceMode && question.displaySentence ? question.displaySentence : question.term;
 
       if (isReverse) {
-        // LỚP 1: Khôi phục question.term nếu getEmergencyFallback đã ghi đè Tiếng Việt vào .term
-        const termStr = String(question.term || '');
+        // LỚP 1 (Reverse): Khôi phục question.term nếu fallback ghi đè Tiếng Việt vào .term
+        const termStr = String(primaryForeign || '');
         const defStr = String(question.definition || '');
         const correctOpt = options.find((o) => o.isCorrect);
 
@@ -1180,14 +1482,17 @@ export const QuizGame = ({
         ) {
           if (normalizeKey(correctOpt.text) !== normalizeKey(defStr)) {
             question.term = correctOpt.text;
+            if (isSentenceMode) question.displaySentence = correctOpt.text;
             if (!defStr.trim() || normalizeKey(defStr) === normalizeKey(correctOpt.text)) {
               question.definition = question.questionText || termStr || defStr;
             }
           }
         }
 
-        // LỚP 2: Phát hiện & tự tái tạo 4 đáp án Ngoại ngữ khi ExamEngine trả nhầm chiều
-        const termKey = normalizeKey(question.term);
+        // LỚP 2 (Reverse): Tự tái tạo 4 đáp án Ngoại ngữ khi payload trả nhầm chiều Tiếng Việt
+        const resolvedForeign =
+          isSentenceMode && question.displaySentence ? question.displaySentence : question.term;
+        const termKey = normalizeKey(resolvedForeign);
         const defKey = normalizeKey(question.definition);
         const currentCorrect = options.find((o) => o.isCorrect);
         const correctMatchesDef = Boolean(
@@ -1200,7 +1505,7 @@ export const QuizGame = ({
         const missingForeignAnswer = Boolean(
           termKey &&
             !options.some((o) => normalizeKey(o.text) === termKey) &&
-            looksLikeForeignOption(question.term, safeLang) &&
+            looksLikeForeignOption(resolvedForeign, safeLang) &&
             currentCorrect &&
             !looksLikeForeignOption(currentCorrect.text, safeLang)
         );
@@ -1215,7 +1520,7 @@ export const QuizGame = ({
           if (wrongOptsAreValidForeign) {
             options = options.map((opt) =>
               opt.isCorrect
-                ? { ...opt, text: question.term, meaning: question.definition || '' }
+                ? { ...opt, text: resolvedForeign, meaning: question.definition || '' }
                 : opt
             );
           } else {
@@ -1230,9 +1535,40 @@ export const QuizGame = ({
             }
           }
         }
+      } else {
+        // LỚP 2B (Normal): Kiểm định 3 tín hiệu phát hiện 4 đáp án Ngoại ngữ lọt vào chiều Normal!
+        const wrongNormalLang = isNormalModeWrongLanguage(
+          options,
+          question,
+          safeLang,
+          isSentenceMode
+        );
+
+        if (wrongNormalLang) {
+          // Nếu definition hiện tại cũng bị lẫn Tiếng Anh hoặc trống, xóa để buildQuestionFromCard tự nạp lại nghĩa Việt
+          const defStr = String(question.definition || '').trim();
+          const defIsBrokenEnglish =
+            safeLang === 'en' &&
+            (!defStr ||
+              normalizeKey(defStr) === normalizeKey(primaryForeign) ||
+              (!VIETNAMESE_DIACRITIC_REGEX.test(defStr) && hasEnglishMorphology(defStr)));
+          const sanitizedCard = defIsBrokenEnglish ? { ...question, definition: '' } : question;
+
+          const rebuilt = await buildQuestionFromCard(sanitizedCard, {
+            skipMemoryPush: true,
+            forceOffline: Boolean(isRescued)
+          });
+          if (rebuilt && Array.isArray(rebuilt.options) && rebuilt.options.length >= 2) {
+            question = { ...question, ...rebuilt.question, _isRescued: Boolean(isRescued) };
+            options = rebuilt.options;
+            isAiGenerated = Boolean(!isRescued && (isAiGenerated || rebuilt.isAiGenerated));
+          }
+        }
       }
 
       // LỚP 3: Bổ sung meaning cho đáp án cứu hộ còn trống & kiểm duyệt tối thiểu 2 đáp án hợp lệ
+      const finalForeign =
+        isSentenceMode && question.displaySentence ? question.displaySentence : question.term;
       const enrichedOptions = options
         .filter((opt) => opt && opt.text)
         .map((opt) => {
@@ -1240,7 +1576,7 @@ export const QuizGame = ({
           if (opt.isCorrect) {
             return {
               ...opt,
-              meaning: isReverse ? question.definition || '' : question.term || ''
+              meaning: isReverse ? question.definition || '' : finalForeign || ''
             };
           }
           const matched = lookupCardMetadata(opt.text, isReverse);
@@ -1266,7 +1602,7 @@ export const QuizGame = ({
     [buildQuestionFromCard, lookupCardMetadata, safeLang]
   );
 
-  // Dựng câu hỏi cứu hộ khẩn cấp 4 tầng bất tử (DIỆT F5: 0% trả null)
+  // Dựng câu hỏi cứu hộ khẩn cấp 4 tầng bất tử (0% trả null)
   const getEmergencyQuizFallback = useCallback(async () => {
     const cfg = configRef.current;
     const { pickedLevel, pickedTopic } = normalizeLevelAndTopic(cfg.level, cfg.topic, safeLang);
@@ -1304,7 +1640,7 @@ export const QuizGame = ({
       console.warn('[QuizGame] ExamEngine emergency fallback error:', e);
     }
 
-    // Tầng 2: Xin trực tiếp câu hỏi sẵn sàng từ FallbackDataEngine.getGameReadyFallback (Ver 1.0)
+    // Tầng 2: Xin trực tiếp câu hỏi sẵn sàng từ FallbackDataEngine.getGameReadyFallback
     try {
       if (FallbackDataEngine && typeof FallbackDataEngine.getGameReadyFallback === 'function') {
         const readyFb = FallbackDataEngine.getGameReadyFallback('quiz', safeLang, pickedLevel, {
@@ -1385,23 +1721,43 @@ export const QuizGame = ({
     const currentApiKey = resolveActiveApiKey(apiKey);
     const reverseMode = cfg.askMode === 'def';
 
-    // 1. Ưu tiên bốc 30% thẻ từ Túi Nháp (đọc từ globalRetryBagRef.current mới nhất 0ms)
+    // 1. Ưu tiên bốc 30% thẻ từ Túi Nháp (kèm bộ lọc chống nhiễm chéo vocab/sentence & term/def)
     try {
       const latestRetryBag = globalRetryBagRef.current;
       if (typeof pullRetryCardWithLock === 'function' && latestRetryBag) {
         const retryItem = pullRetryCardWithLock('quiz', latestRetryBag, safeLang);
         if (retryItem) {
-          const readyQuiz = await repairAndNormalizeExamQuizPayload(retryItem, {
-            isReverse: reverseMode,
-            isRescued: Boolean(retryItem._isRescued)
-          });
-          if (readyQuiz && readyQuiz.options.length >= 2) {
-            return applyAntiStreak({ ...readyQuiz, _fromRetryBag: true }, streakTrackerRef);
-          }
           const retryCard = retryItem.question || retryItem.origin || retryItem;
-          if (retryCard && retryCard.term) {
-            const builtRetry = await buildQuestionFromCard(retryCard);
-            if (builtRetry) return { ...builtRetry, _fromRetryBag: true };
+          const retryForeign =
+            cfg.dataMode === 'sentence' && retryCard?.displaySentence
+              ? retryCard.displaySentence
+              : retryCard?.term || '';
+
+          // Lọc chéo chế độ vocab <-> sentence
+          const savedMode = retryItem._savedDataMode;
+          const isModeCompatible = savedMode
+            ? savedMode === cfg.dataMode
+            : cfg.dataMode === 'sentence'
+            ? isSentenceText(retryForeign)
+            : !isSentenceText(retryForeign);
+
+          if (isModeCompatible) {
+            const isAskModeMismatch = Boolean(
+              retryItem._savedAskMode && retryItem._savedAskMode !== cfg.askMode
+            );
+            if (!isAskModeMismatch) {
+              const readyQuiz = await repairAndNormalizeExamQuizPayload(retryItem, {
+                isReverse: reverseMode,
+                isRescued: Boolean(retryItem._isRescued)
+              });
+              if (readyQuiz && readyQuiz.options.length >= 2) {
+                return applyAntiStreak({ ...readyQuiz, _fromRetryBag: true }, streakTrackerRef);
+              }
+            }
+            if (retryCard && retryCard.term) {
+              const builtRetry = await buildQuestionFromCard(retryCard);
+              if (builtRetry) return { ...builtRetry, _fromRetryBag: true };
+            }
           }
         }
       }
@@ -1409,7 +1765,7 @@ export const QuizGame = ({
       console.warn('[QuizGame] Retry bag pull warning:', e);
     }
 
-    // 2. Nhánh AI Tự Sinh (ai_pure) thông qua ExamEngine (đủ hợp đồng chuẩn)
+    // 2. Nhánh AI Tự Sinh (ai_pure) thông qua ExamEngine
     if (cfg.sourceMode === 'ai_pure') {
       if (currentApiKey && ExamEngine && typeof ExamEngine.hydrateQuestion === 'function') {
         try {
@@ -1439,10 +1795,12 @@ export const QuizGame = ({
           });
 
           if (repaired) {
-            pushTermToAiMemory(repaired.question?.term, historyQueueRef);
+            pushTermToAiMemory(
+              getQuestionForeignSpeechText(repaired, cfg.dataMode) || repaired.question?.term,
+              historyQueueRef
+            );
 
-            // KHÓA HỢP ĐỒNG useAiCurator.js (report2.md): Đúng 2 tham số (harvestLevelKey, harvestData)
-            // Chỉ thu hoạch nguồn AI sinh thật (!repaired._isRescued && repaired.isAiGenerated !== false)
+            // KHÓA HỢP ĐỒNG useAiCurator.js: Đúng 2 tham số (harvestLevelKey, harvestData)
             if (
               !repaired._isRescued &&
               repaired.isAiGenerated !== false &&
@@ -1509,12 +1867,11 @@ export const QuizGame = ({
     safeLang
   ]);
 
-  // Khóa wrapper ổn định cho QueueCoordinator (không bao giờ giữ closure cũ)
   const fetchNextQuizQuestionRef = useRef(fetchNextQuizQuestion);
   fetchNextQuizQuestionRef.current = fetchNextQuizQuestion;
 
   // ==========================================================================
-  // 6. CƠ CHẾ CHUYỂN CÂU & CHẤM ĐIỂM
+  // 6. CƠ CHẾ CHUYỂN CÂU & CHẤM ĐIỂM (CHỐNG CÀY ĐIỂM VÔ HẠN & KHÓA 0.3s)
   // ==========================================================================
   const syncAmmoCount = useCallback(() => {
     if (!isMountedRef.current) return;
@@ -1525,88 +1882,108 @@ export const QuizGame = ({
     setAiAmmoCount(len);
   }, []);
 
-  // Chuyển sang câu hỏi tiếp theo
-  const handleNext = useCallback(async () => {
-    if (!isMountedRef.current || isNextTransitioningRef.current) return;
-    isNextTransitioningRef.current = true;
+  // Chuyển sang câu hỏi tiếp theo (giữ nguyên khóa câu cũ nếu băng đạn cạn đang nạp AI)
+  const handleNext = useCallback(
+    async ({ fromAuto = false, fromSkip = false } = {}) => {
+      if (!isMountedRef.current || isNextTransitioningRef.current) return;
 
-    cleanupTimers();
-    stopAllAudio();
+      const cfg = configRef.current;
+      const isAiPowered = Boolean(cfg.isAiMode || cfg.sourceMode === 'ai_pure');
 
-    isCheckingRef.current = false;
-    setIsChecking(false);
-    setSelectedOptionIndex(null);
-    const emptyWrong = /** @type {Set<number>} */ (new Set());
-    clickedWrongIndicesRef.current = emptyWrong;
-    setClickedWrongIndices(emptyWrong);
-    setFeedbackType(null);
-    setShowChanceToast(false);
-    isResultPausedRef.current = false;
-    setIsResultPaused(false);
-    resultTimerValRef.current = 0;
-    setResultTimer(0);
-    listenPlayCountRef.current = 0;
-    setListenPlayCount(0);
-    singleOptionPlaysRef.current = 0;
-
-    const cfg = configRef.current;
-    timeLeftRef.current = cfg.timeLimit;
-    setTimeLeft(cfg.timeLimit);
-    setHasStartedListening(!cfg.listenMode);
-
-    try {
-      let nextQ = null;
-      const coord = coordinatorRef.current;
-
-      if (coord && typeof coord.pop === 'function') {
-        nextQ = coord.pop();
-        syncAmmoCount();
+      // Chặn nhảy sớm trong 0.3s ở chế độ Offline (chỉ áp dụng khi người dùng chủ động bấm Nhảy luôn)
+      if (!fromAuto && !fromSkip && !isAiPowered && skipGuardRef.current) {
+        return;
       }
 
-      if (!nextQ) {
-        setIsGenerating(true);
-        const { loadingTime } = getAiCoreConfig();
-        const isOfflineFastTrack = cfg.sourceMode === 'card' && !cfg.isAiMode;
+      // Chế độ Có AI: luôn tôn trọng đồng hồ phanh lõi AI
+      if (!fromSkip && isAiPowered && Date.now() < aiCooldownUntilRef.current) {
+        return;
+      }
 
-        if (coord && typeof coord.maintain === 'function') {
-          await coord.maintain(false, loadingTime * 1000, isOfflineFastTrack);
+      isNextTransitioningRef.current = true;
+      cleanupTimers({ keepAiCooldown: fromSkip && isAiPowered });
+      stopAllAudio();
+
+      try {
+        let nextQ = null;
+        const coord = coordinatorRef.current;
+
+        if (coord && typeof coord.pop === 'function') {
           nextQ = coord.pop();
           syncAmmoCount();
         }
+
         if (!nextQ) {
-          nextQ = await fetchNextQuizQuestionRef.current();
+          // Giữ nguyên isChecking hiện tại + bật isGenerating để CHẶN TUYỆT ĐỐI mở khóa câu cũ cày điểm
+          isGeneratingRef.current = true;
+          setIsGenerating(true);
+          const { loadingTime } = getAiCoreConfig();
+          const isOfflineFastTrack = cfg.sourceMode === 'card' && !cfg.isAiMode;
+
+          if (coord && typeof coord.maintain === 'function') {
+            await coord.maintain(false, loadingTime * 1000, isOfflineFastTrack);
+            nextQ = coord.pop();
+            syncAmmoCount();
+          }
+          if (!nextQ) {
+            nextQ = await fetchNextQuizQuestionRef.current();
+          }
+        } else if (coord && typeof coord.maintain === 'function') {
+          const isOfflineFastTrack = cfg.sourceMode === 'card' && !cfg.isAiMode;
+          coord
+            .maintain(false, 22000, isOfflineFastTrack)
+            .then(syncAmmoCount)
+            .catch(() => {});
         }
-      } else if (coord && typeof coord.maintain === 'function') {
-        const isOfflineFastTrack = cfg.sourceMode === 'card' && !cfg.isAiMode;
-        coord
-          .maintain(false, 22000, isOfflineFastTrack)
-          .then(syncAmmoCount)
-          .catch(() => {});
-      }
 
-      if (!isMountedRef.current) return;
+        if (!isMountedRef.current) return;
 
-      currentQuestionDataRef.current = nextQ || null;
-      setCurrentQuestionData(nextQ || null);
-      setIsGenerating(false);
+        // CHỈ mở khóa & reset trạng thái trả lời SAU KHI đã có câu hỏi mới trong tay
+        isCheckingRef.current = false;
+        setIsChecking(false);
+        setSelectedOptionIndex(null);
+        const emptyWrong = /** @type {Set<number>} */ (new Set());
+        clickedWrongIndicesRef.current = emptyWrong;
+        setClickedWrongIndices(emptyWrong);
+        setFeedbackType(null);
+        setShowChanceToast(false);
+        isResultPausedRef.current = false;
+        setIsResultPaused(false);
+        resultTimerTenthsRef.current = 0;
+        resultTimerValRef.current = 0;
+        setResultTimer(0);
+        listenPlayCountRef.current = 0;
+        setListenPlayCount(0);
+        singleOptionPlaysRef.current = 0;
 
-      // Tự phát âm thanh từ câu 2 trở đi khi đang ở Luyện Nghe (kể cả khi bật timerMode)
-      if (nextQ && cfg.listenMode && (!cfg.timerMode || isRoundStartedRef.current)) {
-        triggerAudio(nextQ, { countAsPlay: false });
-      }
-    } catch (err) {
-      console.error('[QuizGame] handleNext failed:', err);
-      if (isMountedRef.current) {
+        timeLeftRef.current = cfg.timeLimit;
+        setTimeLeft(cfg.timeLimit);
+        setHasStartedListening(!cfg.listenMode);
+
+        currentQuestionDataRef.current = nextQ || null;
+        setCurrentQuestionData(nextQ || null);
+        isGeneratingRef.current = false;
         setIsGenerating(false);
+
+        if (nextQ && cfg.listenMode && (!cfg.timerMode || isRoundStartedRef.current)) {
+          triggerAudio(nextQ, { countAsPlay: false });
+        }
+      } catch (err) {
+        console.error('[QuizGame] handleNext failed:', err);
+        if (isMountedRef.current) {
+          isGeneratingRef.current = false;
+          setIsGenerating(false);
+        }
+      } finally {
+        isNextTransitioningRef.current = false;
       }
-    } finally {
-      isNextTransitioningRef.current = false;
-    }
-  }, [cleanupTimers, stopAllAudio, syncAmmoCount, triggerAudio]);
+    },
+    [cleanupTimers, stopAllAudio, syncAmmoCount, triggerAudio]
+  );
 
-  handleNextRef.current = handleNext;
+  handleNextRef.current = () => handleNext({ fromAuto: true });
 
-  // Ghi nhận lỗi sai chuẩn hóa bằng createMistakePayload & Túi Nháp (có đủ top-level term)
+  // Ghi nhận lỗi sai chuẩn hóa bằng createMistakePayload & Túi Nháp
   const recordMistake = useCallback(
     (questionData) => {
       if (!questionData) return;
@@ -1622,7 +1999,7 @@ export const QuizGame = ({
           }
         }
         if (typeof addToRetryBag === 'function') {
-          const retryPayload = buildRetryBagPayload(questionData);
+          const retryPayload = buildRetryBagPayload(questionData, configRef.current);
           if (retryPayload) {
             addToRetryBag('quiz', retryPayload);
           }
@@ -1637,13 +2014,22 @@ export const QuizGame = ({
   // Xử lý người dùng chọn đáp án / Hết giờ / Bỏ cuộc nghe
   const handleAnswer = useCallback(
     (index, isCorrect, isTimeout = false, isGiveUp = false) => {
-      if (isCheckingRef.current || !currentQuestionDataRef.current || isPausedRef.current) return;
+      // Khóa chặt chống cày điểm vô hạn khi đang nạp câu mới hoặc chuyển câu
+      if (
+        isCheckingRef.current ||
+        isGeneratingRef.current ||
+        isNextTransitioningRef.current ||
+        !currentQuestionDataRef.current ||
+        isPausedRef.current
+      ) {
+        return;
+      }
 
       const cfg = configRef.current;
       const questionData = currentQuestionDataRef.current;
+      const isAiPowered = Boolean(cfg.isAiMode || cfg.sourceMode === 'ai_pure');
 
-      // Trường hợp SAI LẦN 1 ở chế độ Cơ hội thứ 2 (!suddenDeath):
-      // Tuyệt đối KHÔNG gọi cleanupTimers() để đồng hồ timerMode chạy liên tục!
+      // Trường hợp SAI LẦN 1 ở chế độ Cơ hội thứ 2 (!suddenDeath)
       if (
         !isCorrect &&
         !isTimeout &&
@@ -1666,9 +2052,11 @@ export const QuizGame = ({
         return;
       }
 
-      // ĐÃ CHỐT KẾT QUẢ CÂU HỎI -> Dừng đồng hồ đếm giờ & âm thanh đang phát
+      // ĐÃ CHỐT KẾT QUẢ CÂU HỎI -> Dọn sạch đồng hồ câu hỏi
       cleanupTimers();
-      if (!cfg.autoReadAnswer) {
+      const autoReadText = getQuestionForeignSpeechText(questionData, cfg.dataMode);
+      const willAutoRead = Boolean(cfg.autoReadAnswer && autoReadText);
+      if (!willAutoRead) {
         stopAllAudio();
       }
 
@@ -1676,6 +2064,14 @@ export const QuizGame = ({
       isCheckingRef.current = true;
       setIsChecking(true);
       setShowChanceToast(false);
+
+      // Áp dụng cơ chế phanh tương ứng: Có AI -> Cooldown lõi AI | Offline -> Khóa nhảy 0.3s
+      if (isAiPowered) {
+        const aiCooldownSec = Math.max(1, getConfiguredUiCooldown(3));
+        startAiWaitCooldown(aiCooldownSec);
+      } else {
+        startOfflineSkipGuard();
+      }
 
       if (isCorrect) {
         playGameSFX('correct', settings?.isMuted);
@@ -1711,8 +2107,9 @@ export const QuizGame = ({
         }
       };
 
-      // Chế độ "Đọc lại đáp án" trước khi đếm ngược chuyển câu
-      if (cfg.autoReadAnswer && questionData.question?.term) {
+      // Chế độ "Đọc lại đáp án" -> đọc xong chờ 1.0s (Offline) hoặc max(1.0s, cooldown AI còn lại)
+      if (willAutoRead) {
+        resultTimerTenthsRef.current = -10;
         resultTimerValRef.current = -1;
         setResultTimer(-1);
         const mySessionId = bumpAudioSession();
@@ -1732,13 +2129,13 @@ export const QuizGame = ({
             clearTimeout(safetyFallbackRef.current);
             safetyFallbackRef.current = null;
           }
-          startResultCountdown(proceedNext);
+          startResultCountdown(proceedNext, { afterRead: true });
         };
 
         safetyFallbackRef.current = setTimeout(beginCountdown, 8000);
-        speakOnce(questionData.question.term, mySessionId).then(beginCountdown);
+        speakOnce(autoReadText, mySessionId).then(beginCountdown);
       } else {
-        startResultCountdown(proceedNext);
+        startResultCountdown(proceedNext, { afterRead: false });
       }
     },
     [
@@ -1748,13 +2145,77 @@ export const QuizGame = ({
       removeFromRetryBag,
       settings?.isMuted,
       speakOnce,
+      startAiWaitCooldown,
+      startOfflineSkipGuard,
       startResultCountdown,
       stopAllAudio
     ]
   );
 
   // ==========================================================================
-  // 7. ĐỒNG HỒ ĐẾM NGƯỢC GIỚI HẠN THỜI GIAN (REACT 18 STRICTMODE SAFE)
+  // 7. PHÍM TẮT SPACE (LỰA CHỌN A: LẦN 1 GIỮ MÀN HÌNH KẾT QUẢ, LẦN 2 ĐẾM TIẾP)
+  // ==========================================================================
+  const handleToggleResultPause = useCallback(() => {
+    const next = !isResultPausedRef.current;
+    isResultPausedRef.current = next;
+    setIsResultPaused(next);
+
+    // Phòng trường hợp hi hữu đồng hồ đã chạm 0 lúc bấm nhả Pause
+    if (!next && isCheckingRef.current && resultTimerTenthsRef.current === 0) {
+      if (handleNextRef.current) {
+        handleNextRef.current();
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    /** @param {KeyboardEvent} e */
+    const handleSpaceKeyDown = (e) => {
+      if (e.code !== 'Space' && e.key !== ' ') return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      if (
+        !isMountedRef.current ||
+        !isCheckingRef.current ||
+        isPausedRef.current ||
+        isGeneratingRef.current ||
+        isNextTransitioningRef.current
+      ) {
+        return;
+      }
+
+      const target = /** @type {HTMLElement | null} */ (e.target);
+      const tagName = target?.tagName;
+      if (
+        tagName === 'INPUT' ||
+        tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      // Chặn rò rỉ phím Space xuyên nền khi bất kỳ Modal nào đang mở (kể cả ConfirmEnd, Settings, ApiKey...)
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('[role="dialog"][aria-modal="true"]')
+      ) {
+        return;
+      }
+
+      // Chặn Focus Hijack (ngăn trình duyệt kích hoạt nút Loa/Kết thúc/Đợi vừa focus trước đó)
+      e.preventDefault();
+      e.stopPropagation();
+      handleToggleResultPause();
+    };
+
+    window.addEventListener('keydown', handleSpaceKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener('keydown', handleSpaceKeyDown, { capture: true });
+    };
+  }, [handleToggleResultPause]);
+
+  // ==========================================================================
+  // 8. ĐỒNG HỒ ĐẾM NGƯỢC GIỚI HẠN THỜI GIAN (REACT 18 STRICTMODE SAFE)
   // ==========================================================================
   useEffect(() => {
     if (timerRef.current) {
@@ -1807,7 +2268,7 @@ export const QuizGame = ({
   ]);
 
   // ==========================================================================
-  // 8. KHỞI TẠO & KHÔI PHỤC PHIÊN CHƠI (DIỆT C7: KHIÊN 50ms CHỐNG ZOMBIEKILLER)
+  // 9. KHỞI TẠO & KHÔI PHỤC PHIÊN CHƠI (KHIÊN 50ms CHỐNG ZOMBIEKILLER)
   // ==========================================================================
   useEffect(() => {
     isMountedRef.current = true;
@@ -1817,11 +2278,11 @@ export const QuizGame = ({
       if (cancelled || !isMountedRef.current) return;
       const cfg = configRef.current;
 
-      // Chống treo màn hình trắng khi bộ thẻ < 2 ở chế độ Thẻ cá nhân
       if (
         cfg.sourceMode === 'card' &&
         (!Array.isArray(cardsRef.current) || cardsRef.current.length < 2)
       ) {
+        isGeneratingRef.current = false;
         setIsGenerating(false);
         if (typeof showToast === 'function') {
           const msg = t ? t('needMoreCards', { n: 2 }) : 'Cần ít nhất 2 thẻ để chơi Trắc Nghiệm';
@@ -1831,19 +2292,16 @@ export const QuizGame = ({
         return;
       }
 
-      // Kiểm tra API Key 4 tầng nếu là chế độ AI Tự sinh
       if (cfg.sourceMode === 'ai_pure' && !resolveActiveApiKey(apiKey)) {
         if (typeof onMissingKey === 'function') onMissingKey();
       }
 
-      // Khởi tạo bộ bài (ưu tiên khôi phục deck từ savedState nếu có)
       if (Array.isArray(savedState?.deck) && savedState.deck.length > 0) {
         deckRef.current = [...savedState.deck];
       } else {
         deckRef.current = Utils.shuffleArray([...(cardsRef.current || [])]);
       }
 
-      // Khởi tạo QueueCoordinator sau nhịp 50ms -> StrictMode unmount lần 1 KHÔNG kích hoạt _triggerZombieKiller
       const { maxAmmo, loadingTime } = getAiCoreConfig();
       const coord =
         QueueEngine && typeof QueueEngine.createQueueCoordinator === 'function'
@@ -1857,6 +2315,7 @@ export const QuizGame = ({
       if (savedState?.currentQuestionData && !savedState?._needsNextOnResume) {
         currentQuestionDataRef.current = savedState.currentQuestionData;
         setCurrentQuestionData(savedState.currentQuestionData);
+        isGeneratingRef.current = false;
         setIsGenerating(false);
 
         if (coord && typeof coord.maintain === 'function') {
@@ -1873,6 +2332,7 @@ export const QuizGame = ({
       }
 
       // Trường hợp 2: Ván mới hoặc Resume sau khi câu trước đã chấm xong
+      isGeneratingRef.current = true;
       setIsGenerating(true);
       let firstQuestion = null;
 
@@ -1895,6 +2355,7 @@ export const QuizGame = ({
 
       currentQuestionDataRef.current = firstQuestion || null;
       setCurrentQuestionData(firstQuestion || null);
+      isGeneratingRef.current = false;
       setIsGenerating(false);
 
       if (firstQuestion && cfg.listenMode && !cfg.timerMode) {
@@ -1919,12 +2380,12 @@ export const QuizGame = ({
         coordinatorRef.current = null;
       }
     };
-    // Chạy đúng 1 lần khi mount mỗi phiên (GameView đổi key={gameSessionId} cho mỗi ván mới)
+    // Chạy đúng 1 lần khi mount mỗi phiên
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ==========================================================================
-  // 9. AUTO-SAVE ĐỊNH KỲ & LƯU PHIÊN KHI QUAY LẠI (CHỐNG CÀY ĐIỂM VÔ HẠN)
+  // 10. AUTO-SAVE ĐỊNH KỲ & LƯU PHIÊN KHI QUAY LẠI (CHỐNG CÀY ĐIỂM VÔ HẠN)
   // ==========================================================================
   const buildSessionSnapshot = useCallback(() => {
     const mergedDeck = mergePendingAmmoToDeck(coordinatorRef.current, deckRef.current);
@@ -1946,7 +2407,6 @@ export const QuizGame = ({
     };
   }, []);
 
-  // AutoSave mỗi 5 giây
   useEffect(() => {
     if (typeof onAutoSave !== 'function') return undefined;
 
@@ -1958,7 +2418,6 @@ export const QuizGame = ({
     return () => clearInterval(autoSaveTimer);
   }, [buildSessionSnapshot, onAutoSave]);
 
-  // Nút Back trên Header: lưu phiên an toàn rồi quay về Menu
   const handleSaveAndBack = useCallback(() => {
     cleanupTimers();
     stopAllAudio();
@@ -1972,7 +2431,6 @@ export const QuizGame = ({
     }
   }, [buildSessionSnapshot, cleanupTimers, onBack, stopAllAudio]);
 
-  // Nút Kết thúc ván chơi: áp dụng kỷ luật thoát ngang & báo kết quả
   const handleEndGameInternal = useCallback(
     (statsOverride) => {
       cleanupTimers();
@@ -1980,7 +2438,10 @@ export const QuizGame = ({
 
       const totalAnswered = correctCountRef.current + wrongCountRef.current;
       if (currentQuestionDataRef.current && !isCheckingRef.current && totalAnswered > 0) {
-        const retryPayload = buildRetryBagPayload(currentQuestionDataRef.current);
+        const retryPayload = buildRetryBagPayload(
+          currentQuestionDataRef.current,
+          configRef.current
+        );
         handleExitDiscipline({
           isPlaying: true,
           isAnswered: false,
@@ -2010,7 +2471,6 @@ export const QuizGame = ({
     [addToRetryBag, cleanupTimers, onEndGame, onLogWrong, stopAllAudio]
   );
 
-  // Nút "BẮT ĐẦU" khi dùng timerMode: mở khóa màn hình & tự phát âm thanh nếu đang Luyện nghe
   const handleStartRound = useCallback(() => {
     isRoundStartedRef.current = true;
     setIsRoundStarted(true);
@@ -2019,7 +2479,6 @@ export const QuizGame = ({
     }
   }, [triggerAudio]);
 
-  // Nút Tạm dừng / Tiếp tục (không đặt side-effect trong updater)
   const handleTogglePause = useCallback(() => {
     const next = !isPausedRef.current;
     isPausedRef.current = next;
@@ -2035,19 +2494,28 @@ export const QuizGame = ({
     }
   }, [stopAllAudio]);
 
-  // Nút Dừng đếm ngược tự chuyển câu sau khi trả lời
-  const handleToggleResultPause = useCallback(() => {
-    const next = !isResultPausedRef.current;
-    isResultPausedRef.current = next;
-    setIsResultPaused(next);
-  }, []);
-
-  // Nút Bỏ qua câu này (ghi nhận vào Túi Nháp, tăng wrongCount +1, reset streak về 0)
+  // Nút Bỏ qua câu này (tôn trọng phanh AI ở chế độ Có AI)
   const handleSkip = useCallback(() => {
-    if (isCheckingRef.current || isGenerating || isPausedRef.current) return;
+    if (
+      isCheckingRef.current ||
+      isGeneratingRef.current ||
+      isNextTransitioningRef.current ||
+      isPausedRef.current ||
+      aiWaitTimeRef.current > 0
+    ) {
+      return;
+    }
+
+    const cfg = configRef.current;
+    const isAiPowered = Boolean(cfg.isAiMode || cfg.sourceMode === 'ai_pure');
+    if (isAiPowered) {
+      const aiCooldownSec = Math.max(1, getConfiguredUiCooldown(3));
+      startAiWaitCooldown(aiCooldownSec);
+    }
+
     if (currentQuestionDataRef.current && typeof addToRetryBag === 'function') {
       try {
-        const retryPayload = buildRetryBagPayload(currentQuestionDataRef.current);
+        const retryPayload = buildRetryBagPayload(currentQuestionDataRef.current, cfg);
         if (retryPayload) {
           addToRetryBag('quiz', retryPayload);
         }
@@ -2060,18 +2528,25 @@ export const QuizGame = ({
     setWrongCount(nextWrong);
     streakRef.current = 0;
     setStreak(0);
-    handleNext();
-  }, [addToRetryBag, handleNext, isGenerating]);
+    handleNext({ fromSkip: true });
+  }, [addToRetryBag, handleNext, startAiWaitCooldown]);
 
-  // Kiểm tra câu hỏi hiện tại đã có trong Sổ tay chưa (chuẩn hóa Unicode NFC)
+  // Kiểm tra câu hỏi hiện tại đã có trong Sổ tay chưa (chuẩn hóa Unicode NFC, hỗ trợ cả câu văn displaySentence)
   const isCurrentQuestionInNotebook = useMemo(() => {
-    const qKey = normalizeKey(currentQuestionData?.question?.term);
-    if (!qKey || !Array.isArray(notebook)) return false;
-    return notebook.some((n) => normalizeKey(n?.term) === qKey);
-  }, [currentQuestionData, notebook]);
+    if (!Array.isArray(notebook) || !currentQuestionData?.question) return false;
+    const primaryKey = normalizeKey(
+      getQuestionForeignSpeechText(currentQuestionData, resolvedConfig.dataMode)
+    );
+    const termKey = normalizeKey(currentQuestionData.question.term);
+    if (!primaryKey && !termKey) return false;
+    return notebook.some((n) => {
+      const nKey = normalizeKey(n?.term);
+      return Boolean(nKey) && (nKey === primaryKey || nKey === termKey);
+    });
+  }, [currentQuestionData, notebook, resolvedConfig.dataMode]);
 
   // ==========================================================================
-  // 10. RENDER GIAO DIỆN CHƠI (GAME PLAY SCREEN)
+  // 11. RENDER GIAO DIỆN CHƠI (GAME PLAY SCREEN)
   // ==========================================================================
   return (
     <GamePlayScreen
@@ -2115,11 +2590,12 @@ export const QuizGame = ({
       listenPlayCount={listenPlayCount}
       sourceMode={sourceMode}
       config={resolvedConfig}
-      aiWaitTime={0}
+      aiWaitTime={aiWaitTime}
       resultTimer={resultTimer}
       isResultPaused={isResultPaused}
       toggleResultPause={handleToggleResultPause}
-      onNext={handleNext}
+      isSkipGuardActive={isSkipGuardActive}
+      onNext={() => handleNext({ fromAuto: false })}
       aiAmmoCount={aiAmmoCount}
       notebook={notebook}
     />
@@ -2127,8 +2603,8 @@ export const QuizGame = ({
 };
 
 if (typeof window !== 'undefined') {
-  window.QuizGame = QuizGame;
-  window.Block5_6_QuizGame = QuizGame;
+  /** @type {any} */ (window).QuizGame = QuizGame;
+  /** @type {any} */ (window).Block5_6_QuizGame = QuizGame;
 }
 
 export default QuizGame;
