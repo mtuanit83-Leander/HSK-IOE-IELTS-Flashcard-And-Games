@@ -1,22 +1,20 @@
 // ============================================================================
 // FILE 56/85: src/features/games/QuizUI.jsx
 // NGUỒN GỐC: tang_5.js (Block 5.5 - Quiz UI V1.35)
-// PHIÊN BẢN: Ver 1.3
-// NGÀY GIỜ NÂNG CẤP: 30/11/2026 - 23:25 (GMT+7)
+// PHIÊN BẢN: Ver 1.4
+// NGÀY GIỜ NÂNG CẤP: 01/12/2026 - 22:50 (GMT+7)
 // NHIỆM VỤ: Giao diện Cài đặt (QuizSetup), Màn hình chơi (GamePlayScreen) và
 //           Màn hình kết quả (GameResult) cho trò chơi Trắc Nghiệm (Multiple Choice).
-//           Nâng cấp Ver 1.3 (Đồng bộ hoàn chỉnh QuizGame.jsx Ver 1.4):
-//           1. Nhận prop isSkipGuardActive (khóa nhẹ nút "Tiếp theo" trong 0.3s
-//              ở chế độ Offline chống bấm nhầm, không nhấp nháy spinner).
-//           2. Hiển thị đếm ngược thập phân 1.5s / 1.0s mượt mà (tabular-nums,
-//              không nhảy giật bề rộng nút) kèm huy hiệu phím tắt Space (Lựa chọn
-//              A: bấm lần 1 tạm giữ màn hình kết quả, bấm lần 2 đếm tiếp).
-//           3. Diệt lỗ hổng cày điểm vô hạn: khóa tuyệt đối 4 ô đáp án khi
-//              isGenerating === true (băng đạn cạn đang nạp câu mới).
-//           4. Đồng bộ Bookmark & kiểm tra Sổ tay (NFC) theo displaySentence
-//              khi chơi ở chế độ Câu văn (dataMode === 'sentence').
-//           5. Bảo toàn 100% Ver 1.2: 0 Radar (Utils.safeLocalStorageSet +
-//              ES Module getGrammarTopics), 0 lỗi tsc/checkJs & A11y Dialog.
+//           Nâng cấp Ver 1.4 (Đồng bộ Kỷ luật Thoát ngang với QuizGame.jsx Ver 1.5):
+//           1. Bảo toàn ván đang dở khi Hủy Loading/Lỗi nạp lúc Resume:
+//              handleExitOrAbort luôn gọi onBack() thay vì ép onEndGame() xóa phiên.
+//           2. Gỡ ghi đè statsOverride ở nút "Kết thúc" (handleConfirmExit gọi
+//              onEndGame() không tham số) để giữ nguyên án phạt +1 sai từ QuizGame.
+//           3. Cập nhật Popup "Kết thúc sớm?" cảnh báo rõ ràng án phạt (+1 sai)
+//              khi câu hiện tại đã lộ đề và chưa hoàn thành.
+//           4. Giữ trọn Ver 1.3: formatLevelBadge chuẩn, khóa 0.3s isSkipGuardActive,
+//              đếm ngược thập phân 1.5s/1.0s + Space, chặn cày điểm khi isGenerating,
+//              đồng bộ Bookmark NFC displaySentence, 0 Radar & 0 lỗi tsc/checkJs.
 // ============================================================================
 
 import React, { useState, useEffect, useMemo } from 'react';
@@ -758,24 +756,26 @@ export const GamePlayScreen = ({
     }
   };
 
-  // Thoát từ Loading / Lỗi nạp dữ liệu: nếu chưa trả lời câu nào (0/0) thì quay thẳng về Menu
+  // [Ver 1.4] Hủy màn Loading hoặc Lỗi nạp dữ liệu: luôn gọi onBack() để quay về Menu
+  // mà vẫn bảo toàn nguyên vẹn phiên chơi đang dở (khi Resume), KHÔNG ép onEndGame() xóa phiên!
   const handleExitOrAbort = () => {
     stopBrowserSpeech();
-    const totalAnswered = (Number(correctCount) || 0) + (Number(wrongCount) || 0);
-    if (totalAnswered === 0 && typeof onBack === 'function') {
+    if (typeof onBack === 'function') {
       onBack();
       return;
     }
     if (typeof onEndGame === 'function') {
-      onEndGame({ correct: correctCount, wrong: wrongCount });
+      onEndGame();
     }
   };
 
+  // [Ver 1.4] Xác nhận kết thúc ván chơi: KHÔNG truyền statsOverride cũ để QuizGame.jsx Ver 1.5
+  // tự tính chuẩn án phạt thoát ngang (+1 sai nếu câu hiện tại đã lộ đề và chưa trả lời).
   const handleConfirmExit = () => {
     setShowConfirmEnd(false);
     stopBrowserSpeech();
     if (typeof onEndGame === 'function') {
-      onEndGame({ correct: correctCount, wrong: wrongCount });
+      onEndGame();
     }
   };
 
@@ -833,6 +833,11 @@ export const GamePlayScreen = ({
   const isReverse = askMode === 'def';
   const isReverseListen = gameMode === 'listen' && isReverse;
   const isSentenceMode = config?.dataMode === 'sentence';
+
+  // [Ver 1.4] Xác định câu hiện tại đã lộ đề và chưa trả lời (để cảnh báo rõ án phạt +1 sai)
+  const isCurrentExposedUnanswered = Boolean(
+    currentQuestionData && (!timerMode || isRoundStarted) && !isChecking
+  );
 
   // Chuỗi ngoại ngữ chính dùng đồng nhất cho hiển thị, Bookmark & tra cứu Sổ tay (ưu tiên displaySentence ở chế độ Câu văn)
   const primaryForeignText =
@@ -936,7 +941,7 @@ export const GamePlayScreen = ({
 
   return (
     <div className="w-full h-full bg-gray-50 rounded-2xl shadow-xl flex flex-col border-2 border-gray-200 animate-in overflow-hidden relative">
-      {/* POPUP XÁC NHẬN THOÁT GAME (A11y Dialog + Backdrop + Escape) */}
+      {/* POPUP XÁC NHẬN THOÁT GAME (A11y Dialog + Backdrop + Escape + Cảnh báo kỷ luật +1 sai) */}
       {showConfirmEnd && (
         <div
           role="dialog"
@@ -956,7 +961,15 @@ export const GamePlayScreen = ({
               Kết thúc sớm?
             </h3>
             <p className="text-gray-600 text-sm mb-6">
-              Tiến trình của câu hỏi hiện tại sẽ không được lưu lại. Bạn có chắc chắn muốn thoát?
+              {isCurrentExposedUnanswered ? (
+                <>
+                  Câu hỏi hiện tại chưa trả lời xong sẽ bị tính là{' '}
+                  <span className="font-bold text-red-600">trả lời sai (+1)</span> và đặt lại chuỗi
+                  đúng. Bạn có chắc chắn muốn kết thúc?
+                </>
+              ) : (
+                'Kết quả các câu hỏi đã hoàn thành sẽ được tổng kết ngay bây giờ. Bạn có chắc chắn muốn kết thúc?'
+              )}
             </p>
             <div className="flex w-full gap-3">
               <button

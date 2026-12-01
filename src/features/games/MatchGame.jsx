@@ -1192,7 +1192,11 @@ export const MatchGame = ({
               safeTopicStr
             );
             const returnedDistortion =
-              type === 'word' ? res?.wrongWord : res?.wrongSentence;
+              type === 'word'
+  ? res?.wrongWord
+  : res && 'wrongSentence' in res
+  ? res.wrongSentence
+  : undefined;
             if (
               returnedDistortion &&
               normalizeKey(returnedDistortion) !== normalizeKey(trapCard.term)

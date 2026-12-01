@@ -1536,13 +1536,13 @@ export const GameOfflineEngine = {
 export const GameAlgoEngine = {
   _cleanWord: (word) => GameOfflineEngine._cleanWord(word),
   _getLevelContext: (...args) =>
-    GameAiEngine && GameAiEngine._getLevelContext ? GameAiEngine._getLevelContext(...args) : '',
+    (level, lang) => GameAiEngine && GameAiEngine._getLevelContext ? GameAiEngine._getLevelContext(level, lang) : '',
   GrammarRouter: {
     getMicroPrompt: (...args) => GameOfflineEngine.offline_getGrammarMicroPrompt(...args)
   },
   DistortionEngine: {
     offline_distort: (...args) => GameOfflineEngine.offline_distort(...args),
-    ai_distort: (...args) => GameAiEngine.ai_distort(...args)
+    ai_distort: (term, lang, type, apiKey, level, topic) => GameAiEngine.ai_distort(term, lang, type, apiKey, level, topic)
   },
   OptionsEngine: {
     offline_generateOptions: (
@@ -1565,15 +1565,15 @@ export const GameAlgoEngine = {
         safeIsHard
       );
     },
-    ai_generateOptions: (...args) => GameAiEngine.ai_generateOptions(...args)
+    ai_generateOptions: (card, lang, type, apiKey, count, level, topic, isReverse) => GameAiEngine.ai_generateOptions(card, lang, type, apiKey, count, level, topic, isReverse)
   },
   ScrambleNoiseEngine: {
     offline_getNoise: (...args) => GameOfflineEngine.offline_getNoise(...args),
-    ai_getNoise: (...args) => GameAiEngine.ai_getNoise(...args)
+    ai_getNoise: (term, lang, type, apiKey, count, level, topic) => GameAiEngine.ai_getNoise(term, lang, type, apiKey, count, level, topic)
   },
   ClozeEngine: {
     offline_mask: (...args) => GameOfflineEngine.offline_mask(...args),
-    ai_mask: (...args) => GameAiEngine.ai_mask(...args)
+    ai_mask: (term, def, lang, apiKey, level, topic) => GameAiEngine.ai_mask(term, def, lang, apiKey, level, topic)
   },
   OddOneOutEngine: {
     offline_generate: (...args) => GameOfflineEngine.offline_generateOddOneOut(...args)
