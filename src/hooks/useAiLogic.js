@@ -1,34 +1,34 @@
 // ============================================================================
 // FILE 76/85: src/hooks/useAiLogic.js
 // NGUỒN GỐC: Tầng 6 - Block 6.2 (AI Logic - Version 1.23)
-// PHIÊN BẢN: Ver 1.6
-// NGÀY GIỜ NÂNG CẤP: 29/11/2026 - 23:38 (GMT+7)
-// NHIỆM VỤ: Cung cấp hook useAiLogic xử lý tự động phát (Auto-Play), hàng đợi
-//           tự động điền Sổ tay và Động cơ Làm giàu Thẻ Đơn luồng 2 Công tắc:
+// PHIÊN BẢN: Ver 1.7
+// NGÀY GIỜ NÂNG CẤP: 03/12/2026 - 21:30 (GMT+7)
+// NHIỆM VỤ: Cung cấp hook useAiLogic xử lý tự động phát (Auto-Play đa nền tảng
+//           xuyên tắt màn hình & chuyển tab), hàng đợi tự động điền Sổ tay và
+//           Động cơ Làm giàu Thẻ Đơn luồng 2 Công tắc (V6.0):
 //           - Công tắc 1 (`isAiModeLearn`): PA 1 (Dwell 900ms khi đổi thẻ,
 //             chạy ngay 0ms khi vừa bật, Finish-In-Flight trần 20s, cửa sổ [0,+1,+2]).
 //           - Công tắc 2 (`isAiEnrichAll`): Làm giàu Ngầm Độc lập Hoàn toàn +
 //             Vòng lặp Vô hạn (`Continuous Pass Loop`) tự thử lại thẻ nghẽn ở
 //             vòng mới, Standby 0% CPU khi đủ 100%, giãn nhịp thông minh
 //             `5s -> 15s -> 30s -> 60s` khi gặp vòng trắng tay.
-//           Nâng cấp Ver 1.6 (Vá dứt điểm treo cứng Chrome HSK 2 — 2 Lớp):
-//           1. [Lớp 1 — Định vị chuẩn xác thẻ trùng `term` / từ đa âm đa nghĩa]:
-//              - Nâng cấp `buildCardProcessingKey` kết hợp chữ ký
-//                `(term + pronunciation + definition + partOfSpeech + occurrence)`
-//                để phân tách tuyệt đối các thẻ trùng chữ Hán (VD: "还" hái vs huán)
-//                hoặc trùng lặp dòng Excel.
-//              - Nâng cấp `findCardIndex(list, cardTerm, matchHint)` ưu tiên
-//                `preferredIndex` + đối khớp đa trường `referenceCard` + ưu tiên
-//                thẻ đang thiếu trường (`preferMissing`) xuyên suốt cả
-//                `handleAiEnrichCard`, `handleExplainGrammar` & `syncCardAcrossPools`.
-//           2. [Lớp 2 — Zero-Freeze Guardrail chống Microtask Starvation]:
-//              - Trong cả Công tắc 2 (`all`) & Công tắc 1 (`smart`), mọi nhánh
-//                `apiHit === false` đều bắt buộc đánh dấu bỏ qua trong vòng hiện
-//                tại + nhường luồng UI tối thiểu `50ms` Macrotask trước `continue`,
-//                triệt tiêu 100% nguy cơ treo cứng tab Chrome.
-//           3. Bảo toàn 100% Ver 1.5 (V6.0 + F1..F18): Radar 0/0/0/0, 0 lỗi
-//              `tsc --noEmit`, React 18 StrictMode-safe và tương thích 100%
-//              Vitest (`aiEnrichWorker.test.js`) & Playwright (`ai_enrich.spec.js`).
+//           Nâng cấp Ver 1.7 (Universal Background Auto-Play — Chuẩn zingmp3.vn):
+//           1. Tích hợp `BackgroundAudioEngine` cho `runAutoPlay` (mặc định luôn
+//              bật `settings.backgroundAudioMode !== false`): dùng duy nhất 1 thẻ
+//              <audio> + đồng hồ WAV 10Hz (`waitMs`) chạy xuyên tắt màn hình trên
+//              mọi OS & trình duyệt (iOS, Android, Windows, macOS, Linux).
+//           2. Cập nhật `MediaSession` Metadata tức thì mỗi thẻ (từ vựng, phiên âm,
+//              số thứ tự thẻ & ảnh bìa) cho Màn hình khóa, AirPods & phím Media.
+//           3. Thuần ngoại ngữ ('en' | 'zh', KHÔNG đọc tiếng Việt, R06A = 0):
+//              Bổ sung tùy chọn `settings.autoReadBackExample` (mặc định tắt) đọc
+//              câu ví dụ ngoại ngữ sạch sau khi lật mặt sau qua
+//              `BackgroundAudioEngine.extractForeignExampleText`.
+//           4. Dùng `advanceCardForBackground(1)` chuyển thẻ 0ms không cắt phiên
+//              âm thanh nền; tự đảo trình tự thông minh theo `settings.startSide`
+//              ('term' vs 'def') & xử lý an toàn thẻ SRS chưa đến hạn.
+//           5. Bảo toàn 100% Ver 1.6 (V6.0 + Vá treo cứng HSK 2 Lớp 1 & Lớp 2):
+//              Radar 0/0/0/0, 0 lỗi `tsc --noEmit`, StrictMode-safe và tương thích
+//              100% Vitest (`aiEnrichWorker.test.js`) & Playwright (`ai_enrich.spec.js`).
 // ============================================================================
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -42,6 +42,7 @@ import {
 } from '@/utils/helpers';
 import { FcDB } from '@/services/db';
 import { fillCardWithAi } from '@/services/geminiApi';
+import { BackgroundAudioEngine } from '@/services/backgroundAudioEngine';
 
 // ============================================================================
 // HẰNG SỐ VẬN HÀNH ĐỘNG CƠ LÀM GIÀU ĐƠN LUỒNG (V6.0)
@@ -151,6 +152,44 @@ const normalizeSubKey = (val) => {
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
+};
+
+/**
+ * Chọn giọng đọc cục bộ dự phòng (cho Tầng 2 Offline khi màn hình đang bật)
+ * @param {any[]} voices
+ * @param {'en' | 'zh'} lang
+ * @param {string} [selectedVoiceName='']
+ * @returns {SpeechSynthesisVoice | null}
+ */
+const resolveFallbackVoice = (voices, lang, selectedVoiceName = '') => {
+  if (!Array.isArray(voices) || voices.length === 0) return null;
+  const prefix = lang === 'zh' ? 'zh' : 'en';
+  if (selectedVoiceName) {
+    const exact = voices.find(
+      (v) =>
+        v &&
+        v.name === selectedVoiceName &&
+        typeof v.lang === 'string' &&
+        v.lang.toLowerCase().startsWith(prefix)
+    );
+    if (exact) return exact;
+  }
+  const exactLocale = lang === 'zh' ? 'zh-cn' : 'en-us';
+  return (
+    voices.find(
+      (v) =>
+        v &&
+        typeof v.lang === 'string' &&
+        v.lang.replace('_', '-').toLowerCase() === exactLocale
+    ) ||
+    voices.find(
+      (v) =>
+        v &&
+        typeof v.lang === 'string' &&
+        v.lang.toLowerCase().startsWith(prefix)
+    ) ||
+    null
+  );
 };
 
 /**
@@ -844,7 +883,8 @@ const buildDeckContextKey = (
 };
 
 /**
- * Hook quản lý Auto-Play và các tác vụ AI Gemini (Làm giàu thẻ đơn luồng 2 công tắc, Giải thích ngữ pháp, Hàng đợi Sổ tay)
+ * Hook quản lý Auto-Play (xuyên tắt màn hình đa nền tảng) và các tác vụ AI Gemini
+ * (Làm giàu thẻ đơn luồng 2 công tắc, Giải thích ngữ pháp, Hàng đợi Sổ tay)
  * @param {Record<string, any>} core
  * @param {import('react').MutableRefObject<any>} latestStateRef
  * @param {Record<string, any>} [callbacks={}]
@@ -1118,13 +1158,15 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     []
   );
 
-  // Dọn dẹp toàn bộ timers, AbortController & Promise đang chờ khi unmount (hỗ trợ remount StrictMode)
+  // Dọn dẹp toàn bộ timers, AbortController, Audio nền & Promise đang chờ khi unmount (hỗ trợ remount StrictMode)
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
       workerSessionRef.current += 1;
+      autoPlaySessionRef.current += 1;
       cancelPendingAutoPlayWait();
+      BackgroundAudioEngine.stop();
       if (bgAbortControllerRef.current) {
         try {
           bgAbortControllerRef.current.abort('Component unmounted');
@@ -1423,7 +1465,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
   // ==================================================================================
   const wait = useCallback(
     /**
-     * Hàm đợi an toàn dùng riêng cho AutoPlay (có thể bị ngắt & resolve tức thì bởi cancelPendingAutoPlayWait)
+     * Hàm đợi an toàn dùng cho AutoPlay nhánh cổ điển (có thể bị ngắt & resolve tức thì)
      * @param {number} ms
      * @returns {Promise<void>}
      */
@@ -1465,7 +1507,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
   );
 
   // ==================================================================================
-  // 2. LOGIC AUTO-PLAY (STABLE VERSION - KHÔI PHỤC NGUYÊN BẢN BLOCK 6.2 + DIỆT S11/S12)
+  // 2. LOGIC AUTO-PLAY ĐA NỀN TẢNG (UNIVERSAL BACKGROUND ENGINE + FALLBACK CỔ ĐIỂN)
   // ==================================================================================
   const runAutoPlay = useCallback(async () => {
     if (isLoopRunning.current) return;
@@ -1473,22 +1515,179 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
 
     isLoopRunning.current = true;
     const sessionId = ++autoPlaySessionRef.current;
+
+    const liveAtStart = latestStateRef.current;
+    const useBackgroundEngine = Boolean(
+      liveAtStart?.settings?.backgroundAudioMode !== false &&
+        BackgroundAudioEngine.isSupported()
+    );
+    const bgToken = useBackgroundEngine
+      ? BackgroundAudioEngine.bumpSession()
+      : 0;
+
     const isSessionValid = () =>
       Boolean(
         isMountedRef.current &&
           latestStateRef?.current?.isAutoPlaying &&
-          autoPlaySessionRef.current === sessionId
+          autoPlaySessionRef.current === sessionId &&
+          (!useBackgroundEngine ||
+            BackgroundAudioEngine.getSessionToken() === bgToken)
       );
+
+    /**
+     * Đồng hồ chờ thông minh:
+     * - Khi bật Nghe nền: dùng WAV 10Hz trên <audio> duy nhất (không bị iOS/Android bóp nhịp)
+     * - Khi tắt Nghe nền: dùng wait() cổ điển
+     * @param {number} ms
+     * @returns {Promise<boolean>}
+     */
+    const smartWait = async (ms) => {
+      if (!isSessionValid()) return false;
+      const safeMs = Math.max(0, Number(ms) || 0);
+      if (safeMs <= 0) return true;
+      if (useBackgroundEngine) {
+        const ok = await BackgroundAudioEngine.waitMs(safeMs, bgToken);
+        return Boolean(ok && isSessionValid());
+      }
+      await wait(safeMs);
+      return isSessionValid();
+    };
+
+    /**
+     * Đọc văn bản ngoại ngữ ('en' | 'zh') xuyên tắt màn hình hoặc qua TTS cổ điển
+     * @param {string} text
+     * @param {'en' | 'zh'} activeLang
+     * @param {Record<string, any>} settingsObj
+     * @returns {Promise<boolean>}
+     */
+    const smartSpeakForeign = async (text, activeLang, settingsObj) => {
+      if (!isSessionValid()) return false;
+      const cleanText = typeof text === 'string' ? text.trim() : '';
+      if (!cleanText) return true;
+
+      const safeRate =
+        typeof settingsObj?.rate === 'number' &&
+        Number.isFinite(settingsObj.rate)
+          ? settingsObj.rate
+          : 0.9;
+
+      if (useBackgroundEngine) {
+        const availableVoices = Array.isArray(coreRef.current?.voices)
+          ? coreRef.current.voices
+          : [];
+        const fallbackVoice = resolveFallbackVoice(
+          availableVoices,
+          activeLang,
+          settingsObj?.selectedVoice || ''
+        );
+        const startTs = Date.now();
+        const ok = await BackgroundAudioEngine.speakText(cleanText, {
+          lang: activeLang,
+          rate: safeRate,
+          workerUrl: settingsObj?.bgTtsWorkerUrl || '',
+          isMuted: Boolean(latestStateRef.current?.isMuted),
+          sessionToken: bgToken,
+          fallbackVoice
+        });
+        if (!ok || !isSessionValid()) return false;
+
+        // Giữ nhịp tối thiểu 1200ms cho các từ rất ngắn để người học kịp nghe rõ
+        const elapsed = Date.now() - startTs;
+        if (elapsed < 1200) {
+          return await smartWait(1200 - elapsed);
+        }
+        return isSessionValid();
+      }
+
+      // Nhánh cổ điển (khi người dùng chủ động tắt backgroundAudioMode)
+      const minTimePromise = wait(1500);
+      const speakPromise = new Promise((resolve) => {
+        let settled = false;
+        const finishSpeak = () => {
+          if (settled) return;
+          settled = true;
+          if (autoPlaySpeakResolveRef.current === finishSpeak) {
+            autoPlaySpeakResolveRef.current = null;
+          }
+          resolve('done');
+        };
+        autoPlaySpeakResolveRef.current = finishSpeak;
+
+        if (typeof callbacksRef.current?.speak === 'function') {
+          callbacksRef.current.speak(cleanText, null, null, finishSpeak);
+        } else {
+          finishSpeak();
+        }
+      });
+
+      const dynamicTimeoutMs = Math.max(10000, cleanText.length * 150);
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let speakTimeoutId = null;
+      const timeoutPromise = new Promise((resolve) => {
+        speakTimeoutId = setTimeout(() => resolve('timeout'), dynamicTimeoutMs);
+      });
+
+      try {
+        await Promise.all([
+          Promise.race([speakPromise, timeoutPromise]),
+          minTimePromise
+        ]);
+      } finally {
+        if (speakTimeoutId) clearTimeout(speakTimeoutId);
+        autoPlaySpeakResolveRef.current = null;
+      }
+
+      return isSessionValid();
+    };
+
+    // Chuyển thẻ tiếp theo (0ms không cắt phiên Audio nền khi bật Nghe nền)
+    const advanceNextCard = () => {
+      if (
+        useBackgroundEngine &&
+        typeof callbacksRef.current?.advanceCardForBackground === 'function'
+      ) {
+        callbacksRef.current.advanceCardForBackground(1);
+      } else if (typeof callbacksRef.current?.handleNext === 'function') {
+        callbacksRef.current.handleNext();
+      }
+    };
 
     try {
       const live = latestStateRef.current;
       const idx = live.currentCardIndex;
-      const settings = live.settings;
-      const card = live.cards?.[idx] || getActiveCardsArray(live)?.[idx];
+      const settings = live.settings || {};
+      const activeDeck = getActiveCardsArray(live);
+      const card = live.cards?.[idx] || activeDeck?.[idx];
 
       if (!card) {
         isLoopRunning.current = false;
         return;
+      }
+
+      const activeLang = BackgroundAudioEngine.resolveForeignAudioLang(
+        live.lang ?? coreRef.current?.lang,
+        card.term || ''
+      );
+
+      // Cập nhật thông tin Màn hình khóa / Notification / Tai nghe Bluetooth
+      if (useBackgroundEngine) {
+        const totalCards = activeDeck.length || live.cards?.length || 1;
+        const artistParts = [];
+        if (card.pronunciation) artistParts.push(String(card.pronunciation));
+        if (card.definition) artistParts.push(String(card.definition));
+        const sourceLabel = live.studySourceName
+          ? String(live.studySourceName)
+          : activeLang === 'zh'
+          ? 'Tiếng Trung'
+          : 'Tiếng Anh';
+
+        BackgroundAudioEngine.updateMediaMetadata({
+          title: String(card.term || 'Flashcard 3D'),
+          artist: artistParts.join(' • ') || sourceLabel,
+          album: `Thẻ ${idx + 1}/${totalCards} • ${sourceLabel}`,
+          artworkUrl: checkIsValidImage(card.image) ? String(card.image) : '',
+          lang: activeLang
+        });
       }
 
       // --- KIỂM TRA SRS ---
@@ -1497,89 +1696,117 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         card.srs_due &&
         card.srs_due > Date.now()
       ) {
-        await wait(2000);
-        if (isSessionValid()) {
+        const nowTs = Date.now();
+        const hasAnyDueCard = activeDeck.some(
+          (c) => !c?.srs_due || c.srs_due <= nowTs
+        );
+        // Nếu vẫn còn thẻ đến hạn -> bỏ qua nhanh (200ms); nếu cả bộ chưa đến hạn -> chờ 2s tránh xoay vòng 0ms
+        const skipDelayMs =
+          useBackgroundEngine && hasAnyDueCard ? 200 : 2000;
+        const waited = await smartWait(skipDelayMs);
+        if (waited && isSessionValid()) {
           isLoopRunning.current = false;
-          if (typeof callbacksRef.current?.handleNext === 'function') {
-            callbacksRef.current.handleNext();
-          }
+          advanceNextCard();
         }
         return;
       }
 
-      const textToSpeak = card.term;
-      const repeatCount = Math.max(1, settings?.repeatCount || 1);
+      const textToSpeak = String(card.term || '').trim();
+      const repeatCount = Math.max(1, Number(settings?.repeatCount) || 1);
+      const isDefFirst = settings?.startSide === 'def';
+      const shouldReadBackExample = Boolean(settings?.autoReadBackExample);
+      const foreignExampleText = shouldReadBackExample
+        ? BackgroundAudioEngine.extractForeignExampleText(
+            card.example,
+            activeLang,
+            textToSpeak
+          )
+        : '';
 
       // --- VÒNG LẶP LẠI ---
       for (let i = 0; i < repeatCount; i++) {
         if (!isSessionValid()) break;
 
-        // 1. Reset mặt trước
+        // 1. Reset về mặt trước
         setIsContentHidden(false);
         if (latestStateRef.current.isFlipped) {
           setIsFlipped(false);
-          await wait(600);
+          if (!(await smartWait(600))) break;
         }
 
         if (!isSessionValid()) break;
 
-        // 2. Đọc (Speak) kèm cơ chế giải phóng Promise & dọn timer an toàn chống rò rỉ
-        const minTimePromise = wait(1500);
-        const speakPromise = new Promise((resolve) => {
-          let settled = false;
-          const finishSpeak = () => {
-            if (settled) return;
-            settled = true;
-            if (autoPlaySpeakResolveRef.current === finishSpeak) {
-              autoPlaySpeakResolveRef.current = null;
-            }
-            resolve('done');
-          };
-          autoPlaySpeakResolveRef.current = finishSpeak;
+        if (isDefFirst) {
+          // Chế độ "Nghĩa trước -> Từ sau" (KHÔNG đọc tiếng Việt):
+          // Cho người học thời gian nhớ từ ở mặt Nghĩa -> Lật sang mặt Từ ngoại ngữ -> Đọc từ (+ ví dụ nếu bật)
+          if (!(await smartWait(settings?.delayAfterRead || 1000))) break;
 
-          if (typeof callbacksRef.current?.speak === 'function') {
-            callbacksRef.current.speak(textToSpeak, null, null, finishSpeak);
-          } else {
-            finishSpeak();
+          if (!latestStateRef.current.isFlipLocked) {
+            setIsFlipped(true);
+            if (!(await smartWait(600))) break;
           }
-        });
 
-        const dynamicTimeoutMs = Math.max(
-          10000,
-          (textToSpeak ? String(textToSpeak).length : 0) * 150
-        );
-        /** @type {ReturnType<typeof setTimeout> | null} */
-        let speakTimeoutId = null;
-        const timeoutPromise = new Promise((resolve) => {
-          speakTimeoutId = setTimeout(
-            () => resolve('timeout'),
-            dynamicTimeoutMs
-          );
-        });
+          if (!(await smartSpeakForeign(textToSpeak, activeLang, settings))) {
+            break;
+          }
 
-        try {
-          await Promise.all([
-            Promise.race([speakPromise, timeoutPromise]),
-            minTimePromise
-          ]);
-        } finally {
-          if (speakTimeoutId) clearTimeout(speakTimeoutId);
-          autoPlaySpeakResolveRef.current = null;
-        }
+          if (foreignExampleText) {
+            if (!(await smartWait(350))) break;
+            if (
+              !(await smartSpeakForeign(
+                foreignExampleText,
+                activeLang,
+                settings
+              ))
+            ) {
+              break;
+            }
+          }
 
-        if (!isSessionValid()) break;
-        await wait(settings?.delayAfterRead || 1000);
-
-        if (!isSessionValid()) break;
-
-        // 3. Lật ra sau
-        if (!latestStateRef.current.isFlipLocked) {
-          setIsFlipped(true);
-          await wait(600);
-          if (!isSessionValid()) break;
-          await wait(settings?.delayFlip || 2000);
+          if (!(await smartWait(settings?.delayFlip || 2000))) break;
         } else {
-          await wait(settings?.delayFlip || 2000);
+          // Chế độ mặc định "Từ trước -> Nghĩa sau":
+          // 2. Đọc mặt trước (Từ/Câu ngoại ngữ)
+          if (!(await smartSpeakForeign(textToSpeak, activeLang, settings))) {
+            break;
+          }
+
+          if (!(await smartWait(settings?.delayAfterRead || 1000))) break;
+
+          // 3. Lật ra mặt sau
+          if (!latestStateRef.current.isFlipLocked) {
+            setIsFlipped(true);
+            if (!(await smartWait(600))) break;
+
+            // Tùy chọn mới: Đọc câu ví dụ ngoại ngữ ở mặt sau (nếu người dùng bật & có câu ví dụ hợp lệ)
+            if (foreignExampleText) {
+              if (
+                !(await smartSpeakForeign(
+                  foreignExampleText,
+                  activeLang,
+                  settings
+                ))
+              ) {
+                break;
+              }
+            }
+
+            if (!(await smartWait(settings?.delayFlip || 2000))) break;
+          } else {
+            // Đang khóa lật: vẫn có thể đọc ví dụ nếu bật chế độ nghe sâu
+            if (foreignExampleText) {
+              if (
+                !(await smartSpeakForeign(
+                  foreignExampleText,
+                  activeLang,
+                  settings
+                ))
+              ) {
+                break;
+              }
+            }
+            if (!(await smartWait(settings?.delayFlip || 2000))) break;
+          }
         }
 
         // 4. Nghỉ giữa các lần lặp
@@ -1587,10 +1814,9 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
           if (!isSessionValid()) break;
           if (!latestStateRef.current.isFlipLocked) {
             setIsFlipped(false);
-            await wait(600);
+            if (!(await smartWait(600))) break;
           }
-          if (!isSessionValid()) break;
-          await wait(800);
+          if (!(await smartWait(800))) break;
         }
       }
 
@@ -1598,16 +1824,13 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
       if (isSessionValid()) {
         if (latestStateRef.current.isFlipped) {
           setIsFlipped(false);
-          await wait(600);
+          if (!(await smartWait(600))) return;
         }
-        if (!isSessionValid()) return;
-        await wait(settings?.delayNext || 1500);
+        if (!(await smartWait(settings?.delayNext || 1500))) return;
         if (!isSessionValid()) return;
 
         isLoopRunning.current = false;
-        if (typeof callbacksRef.current?.handleNext === 'function') {
-          callbacksRef.current.handleNext();
-        }
+        advanceNextCard();
       }
     } catch (e) {
       console.error('AutoPlay Error:', e);
@@ -1626,12 +1849,15 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     cancelPendingAutoPlayWait();
 
     if (isAutoPlaying) {
+      // Tăng phiên để hủy mọi bước chờ của thẻ cũ NHƯNG không gọi stop() để giữ phiên Audio nền trên iOS/Android
+      autoPlaySessionRef.current += 1;
       isLoopRunning.current = false;
       runAutoPlay();
     } else {
       autoPlaySessionRef.current += 1;
       isLoopRunning.current = false;
       setIsContentHidden(false);
+      BackgroundAudioEngine.stop();
       if (typeof callbacksRef.current?.stopSpeaking === 'function') {
         callbacksRef.current.stopSpeaking();
       }

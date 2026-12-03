@@ -1,42 +1,35 @@
 // ============================================================================
 // FILE 36/85: src/components/modals/SettingsModal.jsx
 // NGUỒN GỐC: tang_4.js (Block 4.2)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 26/11/2026 - 18:31 (GMT+7)
-// NHIỆM VỤ: Modal Cài đặt hệ thống, cấu hình SRS, giọng đọc, tốc độ Auto-play
-//           và Hộp đen Nhật ký hệ thống (systemLogs).
-//           Nâng cấp Lượt 4.1 (Diệt 1H Radar, dập 20+ lỗi tsc & vá S17..S23):
-//           1. Diệt 1/1 HIGH Radar (R05): Thay localStorage.setItem('fc_total_tokens')
-//              bằng Utils.safeLocalStorageSet; bọc try/catch toàn bộ đọc/xóa Storage.
-//           2. Diệt F18 & S17: Chụp ảnh cấu hình gốc (originalSettingsRef &
-//              originalUiLangRef) đúng lúc mở modal qua prevIsOpenRef để nút Cancel
-//              hoàn tác chuẩn xác cho phiên hiện tại (gồm cả uiLang).
-//           3. Diệt S18: Kẹp an toàn đầu vào SRS (d: 0..365, h: 0..23, m: 0..59)
-//              chống số âm & tràn mốc thời gian.
-//           4. Diệt F19, S19 & S20: Dọn 100% Drag Listeners & 3 Timers khi đóng
-//              hoặc unmount; kiểm tra an toàn TouchEvent & kẹp tọa độ kéo trong
-//              khung nhìn; bổ sung nút đóng X, Backdrop 2 nhịp, Escape bảo vệ IME
-//              và đầy đủ A11y (role="dialog", aria-modal, type="button").
-//           5. Diệt F20 & F21: Gọi AiMemoryManager.clear() hủy timer debounce 3s
-//              trước khi xóa trí nhớ AI; đọc API Key 3 tầng tương thích kép
-//              (fc_gemini_api_key / fc_apikey / fc_paid_apikey); chống NaN Token.
-//           6. Diệt F22, S22 & S23: Bảng màu tĩnh SETTINGS_COLOR_THEMES &
-//              SRS_ROW_THEMES (xóa 100% class động), Math.round(v * 1000) chống
-//              lệch dấu phẩy động, sửa (undefinedx) -> (rate ?? 0.8), thêm option
-//              mặc định cho <select> giọng đọc và hỗ trợ prop showToast tùy chọn.
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 03/12/2026 - 21:55 (GMT+7)
+// NHIỆM VỤ: Modal Cài đặt hệ thống, cấu hình SRS, giọng đọc, tốc độ Auto-play,
+//           Phát nền đa nền tảng (Universal Background Audio) và Hộp đen Nhật ký.
+//           Nâng cấp Ver 1.1 (Universal Background Auto-Play + Thuần Ngoại ngữ):
+//           1. Bổ sung khu vực Phát nền xuyên tắt màn hình (luôn bật mặc định
+//              cho mọi OS & Trình duyệt — Màn hình khóa, AirPods, phím Media).
+//           2. Bổ sung tùy chọn `autoReadBackExample` (mặc định `false` để giữ
+//              nhịp nhanh; khi bật sẽ tự đọc câu ví dụ ngoại ngữ Anh/Trung ở
+//              mặt sau thẻ sau khi lật, tự lọc bỏ dịch Việt & ngoặc Pinyin).
+//           3. Thuần ngoại ngữ 100%: Không có tùy chọn đọc tiếng Việt mặt sau
+//              (`R06A = 0`).
+//           4. Bổ sung ô nhập `bgTtsWorkerUrl` (Cloudflare TTS Worker tùy chọn)
+//              kèm nút "Nghe thử giọng nền" có khóa chống bấm đúp & dọn timer.
+//           5. Kế thừa trọn vẹn Ver 1.0: `0/0/0/0` Radar Audit, `0` lỗi `tsc`,
+//              bảng màu tĩnh 100%, Cancel hoàn tác chuẩn phiên mở, kéo thả kẹp
+//              khung nhìn, Backdrop 2 nhịp & `Escape` bảo vệ bộ gõ IME.
 // ============================================================================
-
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Icons } from '../common/Icons';
 import { STORAGE_KEYS } from '../../config/constants';
 import { Utils } from '../../utils/helpers';
 import { AiMemoryManager } from '../../utils/memoryManager';
-
+import { BackgroundAudioEngine } from '../../services/backgroundAudioEngine';
 
 /**
  * Bảng màu tĩnh 100% chống Tailwind JIT purge (Diệt F22)
- * @type {Record<string, { optionActive: string, accent: string, voiceBtn: string, tokenText: string, aiResetBtn: string, primaryBtn: string }>}
+ * @type {Record<string, { optionActive: string, accent: string, voiceBtn: string, tokenText: string, aiResetBtn: string, primaryBtn: string, bgBox: string, bgTitle: string }>}
  */
 const SETTINGS_COLOR_THEMES = {
   sky: {
@@ -45,7 +38,9 @@ const SETTINGS_COLOR_THEMES = {
     voiceBtn: 'bg-sky-100 text-sky-600 hover:bg-sky-200',
     tokenText: 'text-sky-600',
     aiResetBtn: 'text-sky-600 border border-sky-200 hover:bg-sky-50',
-    primaryBtn: 'bg-sky-600 hover:bg-sky-700'
+    primaryBtn: 'bg-sky-600 hover:bg-sky-700',
+    bgBox: 'bg-sky-50 border-sky-200',
+    bgTitle: 'text-sky-800'
   },
   blue: {
     optionActive: 'bg-white text-blue-600 shadow',
@@ -53,7 +48,9 @@ const SETTINGS_COLOR_THEMES = {
     voiceBtn: 'bg-blue-100 text-blue-600 hover:bg-blue-200',
     tokenText: 'text-blue-600',
     aiResetBtn: 'text-blue-600 border border-blue-200 hover:bg-blue-50',
-    primaryBtn: 'bg-blue-600 hover:bg-blue-700'
+    primaryBtn: 'bg-blue-600 hover:bg-blue-700',
+    bgBox: 'bg-blue-50 border-blue-200',
+    bgTitle: 'text-blue-800'
   },
   red: {
     optionActive: 'bg-white text-red-600 shadow',
@@ -61,7 +58,9 @@ const SETTINGS_COLOR_THEMES = {
     voiceBtn: 'bg-red-100 text-red-600 hover:bg-red-200',
     tokenText: 'text-red-600',
     aiResetBtn: 'text-red-600 border border-red-200 hover:bg-red-50',
-    primaryBtn: 'bg-red-600 hover:bg-red-700'
+    primaryBtn: 'bg-red-600 hover:bg-red-700',
+    bgBox: 'bg-red-50 border-red-200',
+    bgTitle: 'text-red-800'
   },
   indigo: {
     optionActive: 'bg-white text-indigo-600 shadow',
@@ -69,7 +68,9 @@ const SETTINGS_COLOR_THEMES = {
     voiceBtn: 'bg-indigo-100 text-indigo-600 hover:bg-indigo-200',
     tokenText: 'text-indigo-600',
     aiResetBtn: 'text-indigo-600 border border-indigo-200 hover:bg-indigo-50',
-    primaryBtn: 'bg-indigo-600 hover:bg-indigo-700'
+    primaryBtn: 'bg-indigo-600 hover:bg-indigo-700',
+    bgBox: 'bg-indigo-50 border-indigo-200',
+    bgTitle: 'text-indigo-800'
   },
   emerald: {
     optionActive: 'bg-white text-emerald-600 shadow',
@@ -77,7 +78,9 @@ const SETTINGS_COLOR_THEMES = {
     voiceBtn: 'bg-emerald-100 text-emerald-600 hover:bg-emerald-200',
     tokenText: 'text-emerald-600',
     aiResetBtn: 'text-emerald-600 border border-emerald-200 hover:bg-emerald-50',
-    primaryBtn: 'bg-emerald-600 hover:bg-emerald-700'
+    primaryBtn: 'bg-emerald-600 hover:bg-emerald-700',
+    bgBox: 'bg-emerald-50 border-emerald-200',
+    bgTitle: 'text-emerald-800'
   },
   purple: {
     optionActive: 'bg-white text-purple-600 shadow',
@@ -85,7 +88,9 @@ const SETTINGS_COLOR_THEMES = {
     voiceBtn: 'bg-purple-100 text-purple-600 hover:bg-purple-200',
     tokenText: 'text-purple-600',
     aiResetBtn: 'text-purple-600 border border-purple-200 hover:bg-purple-50',
-    primaryBtn: 'bg-purple-600 hover:bg-purple-700'
+    primaryBtn: 'bg-purple-600 hover:bg-purple-700',
+    bgBox: 'bg-purple-50 border-purple-200',
+    bgTitle: 'text-purple-800'
   },
   orange: {
     optionActive: 'bg-white text-orange-600 shadow',
@@ -93,7 +98,9 @@ const SETTINGS_COLOR_THEMES = {
     voiceBtn: 'bg-orange-100 text-orange-600 hover:bg-orange-200',
     tokenText: 'text-orange-600',
     aiResetBtn: 'text-orange-600 border border-orange-200 hover:bg-orange-50',
-    primaryBtn: 'bg-orange-600 hover:bg-orange-700'
+    primaryBtn: 'bg-orange-600 hover:bg-orange-700',
+    bgBox: 'bg-orange-50 border-orange-200',
+    bgTitle: 'text-orange-800'
   },
   pink: {
     optionActive: 'bg-white text-pink-600 shadow',
@@ -101,7 +108,9 @@ const SETTINGS_COLOR_THEMES = {
     voiceBtn: 'bg-pink-100 text-pink-600 hover:bg-pink-200',
     tokenText: 'text-pink-600',
     aiResetBtn: 'text-pink-600 border border-pink-200 hover:bg-pink-50',
-    primaryBtn: 'bg-pink-600 hover:bg-pink-700'
+    primaryBtn: 'bg-pink-600 hover:bg-pink-700',
+    bgBox: 'bg-pink-50 border-pink-200',
+    bgTitle: 'text-pink-800'
   },
   cyan: {
     optionActive: 'bg-white text-cyan-600 shadow',
@@ -109,7 +118,9 @@ const SETTINGS_COLOR_THEMES = {
     voiceBtn: 'bg-cyan-100 text-cyan-600 hover:bg-cyan-200',
     tokenText: 'text-cyan-600',
     aiResetBtn: 'text-cyan-600 border border-cyan-200 hover:bg-cyan-50',
-    primaryBtn: 'bg-cyan-600 hover:bg-cyan-700'
+    primaryBtn: 'bg-cyan-600 hover:bg-cyan-700',
+    bgBox: 'bg-cyan-50 border-cyan-200',
+    bgTitle: 'text-cyan-800'
   },
   slate: {
     optionActive: 'bg-white text-slate-600 shadow',
@@ -117,10 +128,11 @@ const SETTINGS_COLOR_THEMES = {
     voiceBtn: 'bg-slate-100 text-slate-600 hover:bg-slate-200',
     tokenText: 'text-slate-600',
     aiResetBtn: 'text-slate-600 border border-slate-200 hover:bg-slate-50',
-    primaryBtn: 'bg-slate-600 hover:bg-slate-700'
+    primaryBtn: 'bg-slate-600 hover:bg-slate-700',
+    bgBox: 'bg-slate-50 border-slate-200',
+    bgTitle: 'text-slate-800'
   }
 };
-
 
 /**
  * Bảng màu tĩnh cho các hàng cấu hình SRS (Diệt F22)
@@ -131,7 +143,6 @@ const SRS_ROW_THEMES = {
   blue: { border: 'border-blue-500', text: 'text-blue-600' },
   green: { border: 'border-green-500', text: 'text-green-600' }
 };
-
 
 /**
  * Đọc an toàn từ localStorage
@@ -147,7 +158,6 @@ const safeStorageGet = (key) => {
   }
 };
 
-
 /**
  * Xóa an toàn một khóa khỏi localStorage
  * @param {string} key
@@ -161,7 +171,6 @@ const safeStorageRemove = (key) => {
   }
 };
 
-
 /**
  * Làm sạch chuỗi API Key khỏi dấu nháy & khoảng trắng thừa
  * @param {any} raw
@@ -169,7 +178,6 @@ const safeStorageRemove = (key) => {
  */
 const cleanApiKey = (raw) =>
   typeof raw === 'string' ? raw.replace(/['"\s]/g, '').trim() : '';
-
 
 /**
  * Kẹp số nguyên an toàn trong khoảng [min, max] (Diệt S18)
@@ -183,7 +191,6 @@ const clampInt = (val, min, max) => {
   if (!Number.isFinite(num)) return min;
   return Math.min(max, Math.max(min, num));
 };
-
 
 /**
  * Trích xuất tọa độ con trỏ an toàn cho cả chuột và cảm ứng (Diệt S19)
@@ -199,9 +206,7 @@ const getPointerCoords = (ev) => {
   return { x: ev.clientX, y: ev.clientY };
 };
 
-
 // --- HELPER COMPONENTS CHO CẤU HÌNH SRS ---
-
 
 /**
  * Ô nhập số có đơn vị thời gian cho SRS
@@ -230,7 +235,6 @@ const NumberUnitInput = ({ value, onChange, label, min = 0, max = 365 }) => (
   </div>
 );
 
-
 /**
  * Hàng cấu hình khoảng lặp lại SRS theo từng mức độ (Khó / Tốt / Dễ)
  * @param {Object} props
@@ -241,7 +245,6 @@ const NumberUnitInput = ({ value, onChange, label, min = 0, max = 365 }) => (
  */
 const LevelConfigRow = ({ levelLabel, color, valueStr, onChange }) => {
   const rowTheme = SRS_ROW_THEMES[color] || SRS_ROW_THEMES.blue;
-
 
   /**
    * @param {any} str
@@ -261,7 +264,6 @@ const LevelConfigRow = ({ levelLabel, color, valueStr, onChange }) => {
     return { d, h, m };
   };
 
-
   /**
    * @param {{ d: number, h: number, m: number }} obj
    * @returns {string}
@@ -274,9 +276,7 @@ const LevelConfigRow = ({ levelLabel, color, valueStr, onChange }) => {
     return parts.join(' ') || '0m';
   };
 
-
   const data = parse(valueStr);
-
 
   /**
    * @param {'d' | 'h' | 'm'} field
@@ -288,7 +288,6 @@ const LevelConfigRow = ({ levelLabel, color, valueStr, onChange }) => {
     const newData = { ...data, [field]: num };
     onChange(format(newData));
   };
-
 
   return (
     <div
@@ -331,7 +330,6 @@ const LevelConfigRow = ({ levelLabel, color, valueStr, onChange }) => {
   );
 };
 
-
 /**
  * Nhóm nút chọn cấu hình phân đoạn
  * @param {Object} props
@@ -370,7 +368,6 @@ const SettingOption = ({ label, options, current, onChange, mainColor }) => {
     </div>
   );
 };
-
 
 /**
  * Thanh trượt điều chỉnh thông số
@@ -421,7 +418,6 @@ const SettingSlider = ({
   );
 };
 
-
 /**
  * Modal Cài đặt Toàn Hệ thống (SettingsModal)
  * @param {Object} props
@@ -431,6 +427,7 @@ const SettingSlider = ({
  * @param {Record<string, any>} [props.initialSettings]
  * @param {any[]} [props.voices]
  * @param {((text: string, rate?: number, voice?: any) => void) | undefined} [props.testSpeak]
+ * @param {((text?: string, rate?: number, workerUrl?: string) => Promise<void> | void) | undefined} [props.onTestBackgroundAudio]
  * @param {(() => void) | undefined} [props.onResetData]
  * @param {string} [props.currentLang]
  * @param {((key: string) => string) | undefined} [props.t]
@@ -452,6 +449,7 @@ export const SettingsModal = ({
   initialSettings = {},
   voices = [],
   testSpeak = undefined,
+  onTestBackgroundAudio = undefined,
   onResetData = undefined,
   currentLang = 'en',
   t = (k) => k,
@@ -477,12 +475,11 @@ export const SettingsModal = ({
       : 0
   );
   const [showLogs, setShowLogs] = useState(false);
-
+  const [isTestingBgAudio, setIsTestingBgAudio] = useState(false);
 
   // State xác nhận 2 bước an toàn (thay thế hộp thoại native)
   const [confirmAiReset, setConfirmAiReset] = useState(false);
   const [confirmTokenReset, setConfirmTokenReset] = useState(false);
-
 
   // Refs quản lý ảnh chụp gốc cho nút Cancel (Diệt F18 & S17) và dọn dẹp tài nguyên (Diệt F19 & S19)
   const prevIsOpenRef = useRef(false);
@@ -492,6 +489,7 @@ export const SettingsModal = ({
   const originalUiLangRef = useRef(uiLang);
   const modalBoxRef = useRef(/** @type {HTMLDivElement | null} */ (null));
   const backdropMouseDownRef = useRef(false);
+  const isMountedRef = useRef(true);
   const dragRef = useRef({
     isDragging: false,
     startX: 0,
@@ -509,11 +507,14 @@ export const SettingsModal = ({
   const reloadTimerRef = useRef(
     /** @type {ReturnType<typeof setTimeout> | null} */ (null)
   );
+  const bgTestGuardTimerRef = useRef(
+    /** @type {ReturnType<typeof setTimeout> | null} */ (null)
+  );
   const handleCancelRef = useRef(/** @type {() => void} */ (() => {}));
 
-
   const theme = SETTINGS_COLOR_THEMES[mainColor] || SETTINGS_COLOR_THEMES.sky;
-
+  const HeadphonesIcon =
+    /** @type {any} */ (Icons)?.Headphones || Icons.Volume2;
 
   // Helper hiển thị Toast ưu tiên prop showToast -> fallback globalShowToast
   const notify = useCallback(
@@ -534,7 +535,6 @@ export const SettingsModal = ({
     [showToast]
   );
 
-
   // Dọn sạch toàn bộ Drag Listeners & Timers (Diệt F19)
   const cleanupDragAndTimers = useCallback(() => {
     if (dragCleanupRef.current) {
@@ -542,7 +542,6 @@ export const SettingsModal = ({
       dragCleanupRef.current = null;
     }
     dragRef.current.isDragging = false;
-
 
     if (aiResetTimerRef.current) {
       clearTimeout(aiResetTimerRef.current);
@@ -556,16 +555,20 @@ export const SettingsModal = ({
       clearTimeout(reloadTimerRef.current);
       reloadTimerRef.current = null;
     }
+    if (bgTestGuardTimerRef.current) {
+      clearTimeout(bgTestGuardTimerRef.current);
+      bgTestGuardTimerRef.current = null;
+    }
   }, []);
-
 
   // Dọn tài nguyên tuyệt đối khi unmount
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       cleanupDragAndTimers();
     };
   }, [cleanupDragAndTimers]);
-
 
   const safeVoices = Array.isArray(voices) ? voices : [];
   const filteredVoices = safeVoices.filter((v) => {
@@ -585,14 +588,12 @@ export const SettingsModal = ({
   });
   const voiceOptions = filteredVoices.length > 0 ? filteredVoices : safeVoices;
 
-
   // Đồng bộ localSettings khi mở hoặc khi initialSettings thay đổi từ ngoài
   useEffect(() => {
     if (isOpen) {
       setLocalSettings({ ...(initialSettings || {}) });
     }
   }, [isOpen, initialSettings]);
-
 
   useEffect(() => {
     const safePropTokens = Number(totalTokens);
@@ -603,12 +604,10 @@ export const SettingsModal = ({
     );
   }, [totalTokens]);
 
-
   // Chụp ảnh cấu hình gốc & nạp thống kê mỗi khi mở Modal (Diệt F18, S17, F21)
   useEffect(() => {
     const wasOpen = prevIsOpenRef.current;
     prevIsOpenRef.current = Boolean(isOpen);
-
 
     if (isOpen && !wasOpen) {
       originalSettingsRef.current = { ...(initialSettings || {}) };
@@ -617,7 +616,7 @@ export const SettingsModal = ({
       setPosition({ x: 0, y: 0 });
       setConfirmAiReset(false);
       setConfirmTokenReset(false);
-
+      setIsTestingBgAudio(false);
 
       // Đếm số Key hợp lệ trong Pool (lọc chuỗi rỗng/quá ngắn)
       const rawPool = Utils?.safeJsonParse
@@ -627,7 +626,6 @@ export const SettingsModal = ({
         ? rawPool.filter((k) => cleanApiKey(k).length >= 10).length
         : 0;
 
-
       // Đọc API Key đang kích hoạt theo 3 tầng tương thích kép (Diệt F21)
       const primaryKey = cleanApiKey(
         safeStorageGet(STORAGE_KEYS?.API_KEY || 'fc_gemini_api_key')
@@ -635,7 +633,6 @@ export const SettingsModal = ({
       const legacyKey = cleanApiKey(safeStorageGet('fc_apikey'));
       const paidKey = cleanApiKey(safeStorageGet('fc_paid_apikey'));
       const activeKey = primaryKey || legacyKey || paidKey;
-
 
       setKeyStats({
         count: validPoolCount,
@@ -645,7 +642,6 @@ export const SettingsModal = ({
             : `...${activeKey}`
           : 'Chưa có'
       });
-
 
       // Đọc tổng Token chống NaN
       const rawSavedTokens = safeStorageGet('fc_total_tokens');
@@ -669,9 +665,9 @@ export const SettingsModal = ({
       cleanupDragAndTimers();
       setConfirmAiReset(false);
       setConfirmTokenReset(false);
+      setIsTestingBgAudio(false);
     }
   }, [isOpen, initialSettings, uiLang, totalTokens, cleanupDragAndTimers]);
-
 
   /**
    * Cập nhật 1 thuộc tính cài đặt & phát trực tiếp ra cha để xem trước
@@ -683,7 +679,6 @@ export const SettingsModal = ({
     setLocalSettings(newSettings);
     if (typeof onUpdate === 'function') onUpdate(newSettings);
   };
-
 
   // Hoàn tác chính xác về ảnh chụp của phiên mở hiện tại (gồm cả uiLang) (Diệt F18 & S17)
   const handleCancel = useCallback(() => {
@@ -701,17 +696,26 @@ export const SettingsModal = ({
     if (typeof onClose === 'function') onClose();
   }, [cleanupDragAndTimers, onUpdate, setUiLang, uiLang, onClose]);
 
-
   handleCancelRef.current = handleCancel;
-
 
   const handleSave = () => {
     cleanupDragAndTimers();
+    // Chuẩn hóa trim URL Worker & luôn đảm bảo backgroundAudioMode bật
+    const cleanWorkerUrl =
+      typeof localSettings.bgTtsWorkerUrl === 'string'
+        ? localSettings.bgTtsWorkerUrl.trim()
+        : '';
+    const finalizedSettings = {
+      ...localSettings,
+      backgroundAudioMode: true,
+      autoReadBackExample: Boolean(localSettings.autoReadBackExample),
+      bgTtsWorkerUrl: cleanWorkerUrl
+    };
+    if (typeof onUpdate === 'function') onUpdate(finalizedSettings);
     if (typeof onDone === 'function') onDone();
-    else if (typeof onApply === 'function') onApply(localSettings);
+    else if (typeof onApply === 'function') onApply(finalizedSettings);
     else if (typeof onClose === 'function') onClose();
   };
-
 
   // Hỗ trợ đóng Modal bằng phím Escape (bảo vệ bộ gõ IME Tiếng Trung/Việt) (Diệt S20)
   useEffect(() => {
@@ -727,7 +731,6 @@ export const SettingsModal = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen]);
 
-
   /**
    * Kéo thả hộp thoại có giới hạn khung nhìn & tự dọn sạch Listener (Diệt F19 & S19)
    * @param {React.MouseEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement>} e
@@ -739,13 +742,11 @@ export const SettingsModal = ({
     const startCoords = getPointerCoords(e);
     if (!startCoords) return;
 
-
     // Dọn listener cũ nếu có thao tác chồng chéo
     if (dragCleanupRef.current) {
       dragCleanupRef.current();
       dragCleanupRef.current = null;
     }
-
 
     dragRef.current = {
       isDragging: true,
@@ -755,7 +756,6 @@ export const SettingsModal = ({
       initialY: position.y
     };
 
-
     /** @param {MouseEvent | TouchEvent} ev */
     const move = (ev) => {
       if (!dragRef.current.isDragging) return;
@@ -763,10 +763,8 @@ export const SettingsModal = ({
       const coords = getPointerCoords(ev);
       if (!coords) return;
 
-
       const rawX = dragRef.current.initialX + (coords.x - dragRef.current.startX);
       const rawY = dragRef.current.initialY + (coords.y - dragRef.current.startY);
-
 
       // Kẹp tọa độ trong khung nhìn để Header không bao giờ trôi khỏi màn hình
       const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
@@ -775,18 +773,15 @@ export const SettingsModal = ({
       const boxW = boxRect?.width || Math.min(448, vw - 32);
       const boxH = boxRect?.height || Math.min(600, vh * 0.9);
 
-
       const maxX = Math.max(40, (vw + boxW) / 2 - 80);
       const minY = Math.min(0, -(vh - boxH) / 2 + 8);
       const maxY = Math.max(40, (vh + boxH) / 2 - 72);
-
 
       setPosition({
         x: Math.min(maxX, Math.max(-maxX, rawX)),
         y: Math.min(maxY, Math.max(minY, rawY))
       });
     };
-
 
     const up = () => {
       dragRef.current.isDragging = false;
@@ -798,7 +793,6 @@ export const SettingsModal = ({
       dragCleanupRef.current = null;
     };
 
-
     dragCleanupRef.current = up;
     document.addEventListener('mousemove', move);
     document.addEventListener('mouseup', up);
@@ -807,6 +801,62 @@ export const SettingsModal = ({
     document.addEventListener('touchcancel', up);
   };
 
+  /**
+   * Nghe thử giọng đọc nền đa nền tảng (thuần ngoại ngữ Anh/Trung)
+   */
+  const handleTestBgVoice = async () => {
+    if (isTestingBgAudio) return;
+
+    const cleanWorkerUrl =
+      typeof localSettings.bgTtsWorkerUrl === 'string'
+        ? localSettings.bgTtsWorkerUrl.trim()
+        : '';
+
+    if (cleanWorkerUrl && !/^https?:\/\//i.test(cleanWorkerUrl)) {
+      notify('Link TTS Worker phải bắt đầu bằng https:// hoặc http://', 'warning');
+      return;
+    }
+
+    const safeRateVal =
+      Number.isFinite(Number(localSettings.rate)) && Number(localSettings.rate) > 0
+        ? Number(localSettings.rate)
+        : 0.8;
+    const targetLang = currentLang === 'zh' ? 'zh' : 'en';
+    const sampleText =
+      targetLang === 'zh'
+        ? '你好，后台语音播放正常。'
+        : 'Hello, background audio playback is ready.';
+
+    setIsTestingBgAudio(true);
+    if (bgTestGuardTimerRef.current) clearTimeout(bgTestGuardTimerRef.current);
+    bgTestGuardTimerRef.current = setTimeout(() => {
+      bgTestGuardTimerRef.current = null;
+      if (isMountedRef.current) setIsTestingBgAudio(false);
+    }, 8000);
+
+    try {
+      if (typeof onTestBackgroundAudio === 'function') {
+        await onTestBackgroundAudio(sampleText, safeRateVal, cleanWorkerUrl);
+      } else {
+        await BackgroundAudioEngine.unlockFromUserGesture();
+       // ✅ CHUẨN HỢP ĐỒNG 2 THAM SỐ: speakText(text, options)
+await BackgroundAudioEngine.speakText(sampleText, {
+  lang: targetLang,
+  rate: safeRateVal,
+  workerUrl: cleanWorkerUrl
+});
+
+      }
+    } catch {
+      notify('Không phát được giọng nền, vui lòng kiểm tra kết nối mạng.', 'warning');
+    } finally {
+      if (bgTestGuardTimerRef.current) {
+        clearTimeout(bgTestGuardTimerRef.current);
+        bgTestGuardTimerRef.current = null;
+      }
+      if (isMountedRef.current) setIsTestingBgAudio(false);
+    }
+  };
 
   const handleResetAIBank = () => {
     if (!confirmAiReset) {
@@ -820,12 +870,10 @@ export const SettingsModal = ({
       return;
     }
 
-
     if (aiResetTimerRef.current) {
       clearTimeout(aiResetTimerRef.current);
       aiResetTimerRef.current = null;
     }
-
 
     // Diệt F20 & S21: Hủy timer debounce 3s & xóa RAM buffer của AiMemoryManager trước
     try {
@@ -836,13 +884,11 @@ export const SettingsModal = ({
       // Tiếp tục dọn sạch localStorage
     }
 
-
     safeStorageRemove('fc_ai_memory_en');
     safeStorageRemove('fc_ai_memory_zh');
     safeStorageRemove('fc_ai_memory');
     safeStorageRemove('fc_match_history');
     setConfirmAiReset(false);
-
 
     notify('Đã làm mới! Hệ thống đang tải lại...', 'success');
     if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
@@ -853,7 +899,6 @@ export const SettingsModal = ({
       }
     }, 500);
   };
-
 
   const handleResetTokens = () => {
     if (!confirmTokenReset) {
@@ -866,12 +911,10 @@ export const SettingsModal = ({
       return;
     }
 
-
     if (tokenResetTimerRef.current) {
       clearTimeout(tokenResetTimerRef.current);
       tokenResetTimerRef.current = null;
     }
-
 
     // Diệt 1/1 HIGH Radar (R05): Ghi an toàn qua Utils.safeLocalStorageSet
     Utils?.safeLocalStorageSet?.('fc_total_tokens', '0');
@@ -881,16 +924,17 @@ export const SettingsModal = ({
     notify('Đã đặt lại bộ đếm Token', 'success');
   };
 
-
   if (!isOpen) return null;
-
 
   const safeRate =
     Number.isFinite(Number(localSettings.rate)) && Number(localSettings.rate) > 0
       ? Number(localSettings.rate)
       : 0.8;
   const safeSystemLogs = Array.isArray(systemLogs) ? systemLogs : [];
-
+  const workerUrlValue =
+    typeof localSettings.bgTtsWorkerUrl === 'string'
+      ? localSettings.bgTtsWorkerUrl
+      : '';
 
   return (
     <div
@@ -913,7 +957,6 @@ export const SettingsModal = ({
           if (shouldClose) handleCancel();
         }}
       ></div>
-
 
       <div
         ref={modalBoxRef}
@@ -945,7 +988,6 @@ export const SettingsModal = ({
           </button>
         </div>
 
-
         {/* Nội dung cuộn */}
         <div className="p-6 space-y-6 overflow-y-auto custom-scrollbar flex-1">
           {/* Thống kê API Key Pool */}
@@ -964,7 +1006,6 @@ export const SettingsModal = ({
             </div>
           </div>
 
-
           {/* Ngôn ngữ giao diện */}
           <SettingOption
             label={t('uiLanguage')}
@@ -978,7 +1019,6 @@ export const SettingsModal = ({
             }}
             mainColor={mainColor}
           />
-
 
           {/* Cấu hình SRS (Spaced Repetition System) */}
           <div className="space-y-2">
@@ -1016,7 +1056,6 @@ export const SettingsModal = ({
             )}
           </div>
 
-
           {/* Chế độ hiển thị mặt thẻ */}
           <SettingOption
             label={t('displayMode')}
@@ -1028,7 +1067,6 @@ export const SettingsModal = ({
             onChange={(v) => handleChange('startSide', v)}
             mainColor={mainColor}
           />
-
 
           {/* Phông chữ */}
           <SettingOption
@@ -1060,7 +1098,6 @@ export const SettingsModal = ({
             mainColor={mainColor}
           />
 
-
           {/* Độ đậm chữ */}
           <SettingOption
             label={t('fontWeightLabel')}
@@ -1072,7 +1109,6 @@ export const SettingsModal = ({
             onChange={(v) => handleChange('fontWeight', v)}
             mainColor={mainColor}
           />
-
 
           {/* Giọng đọc & Tốc độ đọc (Diệt S22 & S23) */}
           <div className="space-y-3">
@@ -1087,7 +1123,10 @@ export const SettingsModal = ({
               >
                 <option value="">Mặc định trình duyệt</option>
                 {voiceOptions.map((v, idx) => (
-                  <option key={`${v?.name || 'voice'}_${v?.lang || ''}_${idx}`} value={v?.name || ''}>
+                  <option
+                    key={`${v?.name || 'voice'}_${v?.lang || ''}_${idx}`}
+                    value={v?.name || ''}
+                  >
                     {v?.name} ({v?.lang})
                   </option>
                 ))}
@@ -1123,7 +1162,6 @@ export const SettingsModal = ({
               className={`w-full ${theme.accent}`}
             />
           </div>
-
 
           {/* Cỡ chữ & Kích thước thẻ */}
           <div className="grid grid-cols-2 gap-4">
@@ -1161,12 +1199,109 @@ export const SettingsModal = ({
             />
           </div>
 
-
-          {/* Cấu hình Tự động phát (Auto-Play) — dùng Math.round chống sai số float (Diệt S22) */}
-          <div className="pt-4 border-t">
-            <h3 className="text-sm font-bold uppercase mb-3 text-gray-500">
+          {/* Cấu hình Tự động phát (Auto-Play) & Nghe nền xuyên tắt màn hình */}
+          <div className="pt-4 border-t space-y-4">
+            <h3 className="text-sm font-bold uppercase text-gray-500">
               {t('autoConfig')}
             </h3>
+
+            {/* Thẻ trạng thái Nghe nền đa nền tảng (luôn bật) */}
+            <div
+              className={`p-3 rounded-lg border space-y-3 ${theme.bgBox}`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <HeadphonesIcon
+                    size={16}
+                    className={`mt-0.5 shrink-0 ${theme.bgTitle}`}
+                  />
+                  <div>
+                    <div
+                      className={`text-xs font-bold flex items-center gap-1.5 ${theme.bgTitle}`}
+                    >
+                      <span>Phát nền xuyên tắt màn hình</span>
+                      <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-emerald-100 text-emerald-700 border border-emerald-200">
+                        Luôn bật
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-gray-600 leading-snug mt-0.5">
+                      Hỗ trợ tắt màn hình, chuyển tab và điều khiển qua Màn hình
+                      khóa / tai nghe trên iOS, Android, Windows &amp; macOS.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Tùy chọn Đọc câu ví dụ ngoại ngữ mặt sau (Mặc định Tắt) */}
+              <div className="bg-white/80 p-2.5 rounded-lg border border-white space-y-1.5">
+                <SettingOption
+                  label="Đọc thêm câu ví dụ ngoại ngữ ở mặt sau"
+                  options={[
+                    { val: false, label: 'Tắt (Nhịp nhanh)' },
+                    { val: true, label: 'Bật (Nghe ví dụ)' }
+                  ]}
+                  current={Boolean(localSettings.autoReadBackExample)}
+                  onChange={(v) =>
+                    handleChange('autoReadBackExample', Boolean(v))
+                  }
+                  mainColor={mainColor}
+                />
+                <p className="text-[11px] text-gray-500 leading-snug">
+                  Khi lật mặt sau thẻ, hệ thống tự tách và đọc câu ví dụ bằng
+                  ngoại ngữ đang học (nếu thẻ có ví dụ).
+                </p>
+              </div>
+
+              {/* Link TTS Worker tùy chọn + Nút Nghe thử giọng nền */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="bg-tts-worker-url"
+                  className="text-xs font-bold text-gray-700 block"
+                >
+                  Link TTS Worker tùy chọn (Để trống để dùng giọng Online mặc định)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="bg-tts-worker-url"
+                    type="url"
+                    value={workerUrlValue}
+                    onChange={(e) =>
+                      handleChange('bgTtsWorkerUrl', e.target.value)
+                    }
+                    placeholder="https://tts-worker.example.workers.dev"
+                    className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-gray-300 rounded outline-none focus:ring-2 focus:ring-sky-200 focus:border-sky-400"
+                  />
+                  {workerUrlValue.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => handleChange('bgTtsWorkerUrl', '')}
+                      title="Xóa link Worker"
+                      aria-label="Xóa link Worker"
+                      className="px-2 py-1.5 rounded bg-white border border-gray-200 text-gray-400 hover:text-red-500 hover:border-red-200 transition-colors"
+                    >
+                      <Icons.X size={14} />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={isTestingBgAudio}
+                  onClick={handleTestBgVoice}
+                  className={`w-full py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                    isTestingBgAudio
+                      ? 'bg-gray-200 text-gray-500 cursor-not-allowed'
+                      : theme.voiceBtn
+                  }`}
+                >
+                  <Icons.Volume2 size={15} />
+                  {isTestingBgAudio
+                    ? 'Đang phát thử giọng nền...'
+                    : 'Nghe thử giọng phát nền'}
+                </button>
+              </div>
+            </div>
+
+            {/* Các thanh trượt độ trễ Auto-Play — dùng Math.round chống sai số float (Diệt S22) */}
             <div className="space-y-4">
               <SettingSlider
                 label={`${t('delayFlip')} (Đọc → Lật)`}
@@ -1217,7 +1352,6 @@ export const SettingsModal = ({
             </div>
           </div>
 
-
           {/* Bộ đếm Token */}
           <div className="bg-gray-100 p-3 rounded-lg flex justify-between items-center text-xs text-gray-500 font-mono mt-4">
             <span>Tổng Token đã dùng:</span>
@@ -1243,7 +1377,6 @@ export const SettingsModal = ({
               </button>
             </div>
           </div>
-
 
           {/* Hộp đen sự kiện (System Logs) */}
           <div className="mt-4 border border-gray-200 rounded-lg overflow-hidden">
@@ -1335,7 +1468,6 @@ export const SettingsModal = ({
             )}
           </div>
 
-
           {/* Nút Làm mới Ngân hàng AI & Reset Cài đặt */}
           <div className="mt-4 space-y-2">
             <button
@@ -1365,7 +1497,6 @@ export const SettingsModal = ({
           </div>
         </div>
 
-
         {/* Footer */}
         <div className="p-4 border-t bg-gray-50 rounded-b-xl flex justify-end gap-3">
           <button
@@ -1388,12 +1519,9 @@ export const SettingsModal = ({
   );
 };
 
-
 // Gắn vào window để tương thích ngược trong quá trình chuyển đổi
 if (typeof window !== 'undefined') {
   /** @type {any} */ (window).SettingsModal = SettingsModal;
 }
 
-
 export default SettingsModal;
-

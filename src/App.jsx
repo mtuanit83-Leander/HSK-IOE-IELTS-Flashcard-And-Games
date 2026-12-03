@@ -1,22 +1,24 @@
 // ============================================================================
 // FILE 84/85: src/App.jsx
 // NGUỒN GỐC: Tầng 7 (Block 7.1 - Version 1.15)
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 29/11/2026 - 13:18 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 03/12/2026 - 22:00 (GMT+7)
 // NHIỆM VỤ: Điểm lắp ráp chính (Main Entry Point), điều phối Layout
-//           (Trái/Giữa/Phải), Learn/Game View và hệ thống 15 Modals.
-//           Nâng cấp Ver 1.1 (Chốt V6.0 — Đồng bộ Công tắc 2 & Zero-TSC):
-//           1. Import bổ sung `AiEnrichAllSwitch` từ `Controls.jsx (Ver 1.0)`.
-//           2. Nối trọn vẹn 4 props mới (`AiEnrichAllSwitch`, `isAiEnrichAll`,
-//              `setIsAiEnrichAll`, `enrichWorkerStatus`) vào
-//              `FlashcardDisplay (Ver 1.2)`.
-//           3. Hoàn thiện JSDoc kiểu cho bảng màu tĩnh & callback chuẩn
-//              0 lỗi `tsc --noEmit` và giữ nguyên Radar 0/0/0/0.
-//           4. Kế thừa 100% Ver 1.0: Hợp đồng Props chuẩn 15 Modals,
-//              `Utils.safeLocalStorageSet`, tĩnh hóa nền Tailwind và Toast an toàn.
+//           (Trái/Giữa/Phải), Learn/Game View, lớp phủ tiết kiệm pin OLED
+//           và hệ thống 15 Modals.
+//           Nâng cấp Ver 1.2 (Universal Background Auto-Play + OLED Saver):
+//           1. Truyền `isBatterySaverMode` xuống `ControlBar (Ver 1.0)` để
+//              đồng bộ trạng thái nút Rảnh tay.
+//           2. Truyền `onTestBackgroundAudio={actions?.handleTestBackgroundAudio}`
+//              và `showToast={handleGlobalToast}` xuống `SettingsModal (Ver 1.1)`.
+//           3. Bổ sung lớp phủ tối đen tiết kiệm pin OLED (`z-[260]`, nằm dưới
+//              Toast `z-[300]`) cho chế độ Rảnh tay: hỗ trợ chạm đúp `<= 400ms`
+//              trên mọi thiết bị cảm ứng/chuột và phím `Escape` (bảo vệ IME).
+//           4. Kế thừa trọn vẹn Ver 1.1: Công tắc AI V6.0, 0 lỗi `tsc --noEmit`,
+//              0/0/0/0 Radar Audit, tĩnh hóa màu Tailwind & Hợp đồng 15 Modals.
 // ============================================================================
 
-import React, { useContext } from 'react';
+import React, { useContext, useEffect, useRef } from 'react';
 import { AppContext, AppProvider, useAppContext } from '@/context/AppContext';
 import { Utils } from '@/utils/helpers';
 
@@ -73,6 +75,51 @@ const MainAppContent = () => {
     handleUpdateCards
   } = useAppContext();
 
+  // Refs & Effect quản lý Lớp phủ Tiết kiệm pin OLED (đặt trước Early Return chuẩn Rules of Hooks)
+  const lastBatteryTapRef = useRef(0);
+  const exitBatterySaverRef = useRef(/** @type {() => void} */ (() => {}));
+  exitBatterySaverRef.current = () => {
+    lastBatteryTapRef.current = 0;
+    if (typeof actions?.toggleBatterySaver === 'function') {
+      actions.toggleBatterySaver();
+    } else if (typeof coreState.setIsBatterySaverMode === 'function') {
+      coreState.setIsBatterySaverMode(false);
+    }
+  };
+
+  const isBatterySaverActive = Boolean(coreState.isBatterySaverMode);
+
+  // Hỗ trợ thoát Lớp phủ Tiết kiệm pin OLED bằng phím Escape (bảo vệ bộ gõ IME)
+  useEffect(() => {
+    if (!isBatterySaverActive) {
+      lastBatteryTapRef.current = 0;
+      return undefined;
+    }
+    /** @param {KeyboardEvent} e */
+    const handleBatteryKeyDown = (e) => {
+      if (e.key === 'Escape' && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        exitBatterySaverRef.current();
+      }
+    };
+    window.addEventListener('keydown', handleBatteryKeyDown);
+    return () => window.removeEventListener('keydown', handleBatteryKeyDown);
+  }, [isBatterySaverActive]);
+
+  // Chạm đúp (2 lần liên tiếp <= 400ms) để mở lại màn hình từ lớp phủ OLED
+  const handleBatteryOverlayTap = () => {
+    const now = Date.now();
+    if (
+      lastBatteryTapRef.current > 0 &&
+      now - lastBatteryTapRef.current <= 400
+    ) {
+      exitBatterySaverRef.current();
+      return;
+    }
+    lastBatteryTapRef.current = now;
+  };
+
   // ============================================================================
   // 1. CHỐT CHẶN CƠ SỞ DỮ LIỆU INDEXEDDB (EARLY RETURN)
   // ============================================================================
@@ -102,6 +149,17 @@ const MainAppContent = () => {
   const incorrectCount = Array.isArray(coreState.incorrectList)
     ? coreState.incorrectList.length
     : 0;
+
+  const totalCardsCount = Array.isArray(coreState.cards)
+    ? coreState.cards.length
+    : 0;
+  const currentCardNumber =
+    totalCardsCount > 0
+      ? Math.min(
+          totalCardsCount,
+          Math.max(1, (Number(coreState.currentCardIndex) || 0) + 1)
+        )
+      : 0;
 
   // Fallback mở hộp thoại API Key an toàn cho Learn Mode
   const handleMissingKey =
@@ -387,6 +445,7 @@ const MainAppContent = () => {
             mainColor={appMainColor}
             isCurrentCardInNotebook={state?.isCurrentCardInNotebook}
             onToggleBatterySaver={actions?.toggleBatterySaver}
+            isBatterySaverMode={isBatterySaverActive}
           />
         </div>
       )}
@@ -406,7 +465,7 @@ const MainAppContent = () => {
   ) : null;
 
   // ============================================================================
-  // 5. MAIN LAYOUT & MODALS (KHỚP 100% HỢP ĐỒNG PROPS)
+  // 5. MAIN LAYOUT, MODALS & LỚP PHỦ TIẾT KIỆM PIN OLED
   // ============================================================================
   return (
     <div
@@ -434,8 +493,10 @@ const MainAppContent = () => {
           onResetTokens={() => coreState.setTotalTokens(0)}
           voices={coreState.voices}
           testSpeak={actions?.speak}
+          onTestBackgroundAudio={actions?.handleTestBackgroundAudio}
           systemLogs={coreState.systemLogs}
           onClearLogs={() => coreState.setSystemLogs([])}
+          showToast={handleGlobalToast}
         />
       )}
 
@@ -611,6 +672,49 @@ const MainAppContent = () => {
           setAiConfig={coreState.setAiConfig}
           mainColor={appMainColor}
         />
+      )}
+
+      {/* Lớp phủ tối đen tiết kiệm pin OLED (chạm đúp 2 lần hoặc nhấn Esc để mở lại) */}
+      {isBatterySaverActive && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Chế độ Tiết kiệm pin OLED"
+          onClick={handleBatteryOverlayTap}
+          className="fixed inset-0 z-[260] bg-black flex flex-col items-center justify-center p-6 select-none cursor-pointer touch-manipulation"
+        >
+          <div className="flex flex-col items-center gap-3 text-center max-w-xs pointer-events-none">
+            <div className="w-12 h-12 rounded-full border border-neutral-800 flex items-center justify-center text-neutral-600">
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                width={22}
+                height={22}
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
+                <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
+              </svg>
+            </div>
+            <p className="text-neutral-500 text-sm font-semibold tracking-wide">
+              {coreState.isAutoPlaying
+                ? 'Đang phát tự động nền...'
+                : 'Chế độ Rảnh tay (Tiết kiệm pin OLED)'}
+            </p>
+            {totalCardsCount > 0 && (
+              <p className="text-neutral-600 text-xs font-mono">
+                Thẻ {currentCardNumber} / {totalCardsCount}
+              </p>
+            )}
+            <p className="text-neutral-700 text-xs mt-2">
+              Chạm đúp (2 lần) vào màn hình để mở lại
+            </p>
+          </div>
+        </div>
       )}
 
       {toastContent && (

@@ -1,26 +1,26 @@
 // ============================================================================
 // FILE 82/85: src/hooks/useAppLogic.js
 // NGUỒN GỐC: Tầng 6 - Block 6.4 (Main Controller - Version 1.09)
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 29/11/2026 - 13:16 (GMT+7)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 03/12/2026 - 21:40 (GMT+7)
 // NHIỆM VỤ: "Switchboard" điều phối toàn cục. Hợp nhất AI Logic (6.2),
 //           Data I/O (6.3), Study Progress (6.5), AI Curator (6.6),
 //           Mock Test Logic (6.7) và Exam Pool Logic (6.8).
-//           Nâng cấp Ver 1.2 (Chốt V6.0 — Đồng bộ Công tắc 2 & Zero-TSC):
-//           1. Xuất khẩu `enrichWorkerStatus` từ `useAiLogic (Ver 1.5)` vào
-//              `state` để `App.jsx` truyền xuống `FlashcardDisplay (Ver 1.2)`.
-//           2. Đồng bộ đầy đủ `isAiEnrichAll`, `isAiModeLearn`, `dataMode`,
-//              `currentLevel`, `currentTopic`, `viewMode`, `apiKey`, `aiConfig`
-//              vào `latestStateRef` (truy cập tức thì 0ms cho các Sub-Hooks).
-//           3. Chủ động tắt Công tắc 2 (`setIsAiEnrichAll(false)`) ngay 0ms
-//              khi đổi ngữ cảnh bộ thẻ (`handleReviewWithGame`,
-//              `handleExitStudyMode`, rời tab `learn`), nhưng giữ nguyên độc
-//              lập hoàn toàn khi Next/Prev/Jump/Shuffle/Auto-Play.
-//           4. Dọn sạch 100% fallback legacy `window.UI_TEXT` / `window.FcDB`
-//              sang ES Module thuần & bổ sung JSDoc chuẩn 0 lỗi `tsc --noEmit`.
-//           5. Kế thừa 100% Ver 1.1: Khiên WAV 15s + khóa phiên `speakSessionIdRef`,
-//              chặn `e.repeat`, `WakeLock` try/catch, Túi Nháp khớp 1:1 `db.js`
-//              & `pendingRetryPersistMapRef` chống race condition đa ngôn ngữ.
+//           Nâng cấp Ver 1.3 (Universal Background Auto-Play — Chuẩn zingmp3.vn):
+//           1. Mở khóa <audio> duy nhất & bật `audioSession = 'playback'` ngay
+//              trong cú chạm `toggleAutoPlay()` (`unlockFromUserGesture`) và tắt
+//              `fc_tingAudio` cũ để tránh 2 thẻ <audio> xung đột trên iOS/Android.
+//           2. Bổ sung `advanceCardForBackground(delta)` chuyển thẻ 0ms không gọi
+//              `stop()`/`stopSpeaking()`, giữ sống phiên phát nền xuyên tắt màn
+//              hình & tự dùng cho `handleNext`/`handlePrev` khi đang Auto-Play nền.
+//           3. Nối đầy đủ nút điều khiển Màn hình khóa, Tai nghe Bluetooth & Phím
+//              Media (`Play / Pause / Next / Prev / Stop`) + tự bắt sự kiện OS Pause
+//              (cuộc gọi đến / tháo tai nghe / mở app nhạc khác) để đồng bộ UI.
+//           4. Tự động xin lại `WakeLock` khi quay lại màn hình (`visibilitychange`)
+//              lúc đang bật Chế độ Rảnh tay (`isBatterySaverMode`) & bổ sung
+//              `handleTestBackgroundAudio` phục vụ nút nghe thử giọng nền.
+//           5. Bảo toàn 100% Ver 1.2 (`V6.0` Công tắc 2, Khiên WAV 15s cho
+//              Mini-Games & đọc thủ công, Túi Nháp 10/10, 0/0/0/0 Radar & 0 tsc).
 // ============================================================================
 
 import { useRef, useEffect, useCallback, useMemo } from 'react';
@@ -28,6 +28,7 @@ import { UI_TEXT } from '@/config/i18n';
 import { STORAGE_KEYS } from '@/config/constants';
 import { Utils } from '@/utils/helpers';
 import { FcDB } from '@/services/db';
+import { BackgroundAudioEngine } from '@/services/backgroundAudioEngine';
 import { useAiLogic } from './useAiLogic';
 import { useDataIO } from './useDataIO';
 import { useStudyProgress } from './useStudyProgress';
@@ -81,6 +82,44 @@ const pickFirstNonEmptyString = (candidates) => {
     }
   }
   return '';
+};
+
+/**
+ * Chọn giọng đọc cục bộ dự phòng theo ngôn ngữ ngoại ngữ ('en' | 'zh')
+ * @param {any[]} voices
+ * @param {'en' | 'zh'} lang
+ * @param {string} [selectedVoiceName='']
+ * @returns {SpeechSynthesisVoice | null}
+ */
+const resolveLocalFallbackVoice = (voices, lang, selectedVoiceName = '') => {
+  if (!Array.isArray(voices) || voices.length === 0) return null;
+  const prefix = lang === 'zh' ? 'zh' : 'en';
+  if (selectedVoiceName) {
+    const exact = voices.find(
+      (v) =>
+        v &&
+        v.name === selectedVoiceName &&
+        typeof v.lang === 'string' &&
+        v.lang.toLowerCase().startsWith(prefix)
+    );
+    if (exact) return exact;
+  }
+  const exactLocale = lang === 'zh' ? 'zh-cn' : 'en-us';
+  return (
+    voices.find(
+      (v) =>
+        v &&
+        typeof v.lang === 'string' &&
+        v.lang.replace('_', '-').toLowerCase() === exactLocale
+    ) ||
+    voices.find(
+      (v) =>
+        v &&
+        typeof v.lang === 'string' &&
+        v.lang.toLowerCase().startsWith(prefix)
+    ) ||
+    null
+  );
 };
 
 /**
@@ -334,7 +373,7 @@ const releaseShieldDebounced = () => {
   }, 3500);
 };
 
-// Cắt khiên tức thời (dùng khi người dùng chủ động bấm Dừng / Mute / Unmount)
+// Cắt khiên tức thời (dùng khi người dùng chủ động bấm Dừng / Mute / Unmount / Chuyển sang BackgroundAudioEngine)
 const stopShieldImmediately = () => {
   if (typeof window === 'undefined') return;
   const win = /** @type {any} */ (window);
@@ -878,6 +917,65 @@ export const useAppLogic = (core) => {
     }
   }, [audioTimeoutRef, autoPlayTimeoutRef]);
 
+  // Nghe thử giọng đọc nền đa nền tảng (phục vụ nút Test trong SettingsModal)
+  const handleTestBackgroundAudio = useCallback(
+    /**
+     * @param {string} [sampleText='']
+     * @param {number | null} [customRate=null]
+     * @param {string} [customWorkerUrl='']
+     */
+    (sampleText = '', customRate = null, customWorkerUrl = '') => {
+      const s = latestStateRef.current;
+      const activeLang = BackgroundAudioEngine.resolveForeignAudioLang(
+        s.lang,
+        sampleText
+      );
+      const cleanText =
+        typeof sampleText === 'string' && sampleText.trim()
+          ? sampleText.trim()
+          : activeLang === 'zh'
+          ? '你好，欢迎学习中文。'
+          : 'Hello, welcome to Flashcard 3D.';
+
+      const settingsObj = s.settings || {};
+      const safeRate =
+        typeof customRate === 'number' && Number.isFinite(customRate)
+          ? customRate
+          : typeof settingsObj.rate === 'number' &&
+            Number.isFinite(settingsObj.rate)
+          ? settingsObj.rate
+          : 0.9;
+      const workerUrl =
+        typeof customWorkerUrl === 'string' && customWorkerUrl.trim()
+          ? customWorkerUrl.trim()
+          : settingsObj.bgTtsWorkerUrl || '';
+
+      if (!BackgroundAudioEngine.isSupported()) {
+        speak(cleanText, safeRate);
+        return;
+      }
+
+      stopShieldImmediately();
+      BackgroundAudioEngine.unlockFromUserGesture();
+      const token = BackgroundAudioEngine.bumpSession();
+      const fallbackVoice = resolveLocalFallbackVoice(
+        voices,
+        activeLang,
+        settingsObj.selectedVoice || ''
+      );
+
+      BackgroundAudioEngine.speakText(cleanText, {
+        lang: activeLang,
+        rate: safeRate,
+        workerUrl,
+        isMuted: false,
+        sessionToken: token,
+        fallbackVoice
+      }).catch(() => {});
+    },
+    [speak, voices]
+  );
+
   // Dọn đồng bộ toàn bộ trạng thái Auto-Play / Lật thẻ / TTS của màn hình Học Thẻ
   const resetLearnPlaybackState = useCallback(() => {
     clearPendingNavTimeouts();
@@ -885,6 +983,7 @@ export const useAppLogic = (core) => {
     setIsAutoMode(false);
     setIsFlipped(false);
     setIsContentHidden(false);
+    BackgroundAudioEngine.stop();
     stopSpeaking();
   }, [
     clearPendingNavTimeouts,
@@ -906,18 +1005,96 @@ export const useAppLogic = (core) => {
     prevViewModeRef.current = viewMode;
   }, [viewMode, resetLearnPlaybackState, setIsAiEnrichAll]);
 
-  // Cleanup toàn bộ timer & Khiên âm thanh khi unmount
+  // Tự động xin lại WakeLock khi quay lại màn hình (nếu đang bật Chế độ Rảnh tay)
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    const handleVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        latestStateRef.current.isBatterySaverMode
+      ) {
+        Utils.requestWakeLock().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
+
+  // Cleanup toàn bộ timer, Audio nền & Khiên âm thanh khi unmount
   useEffect(() => {
     return () => {
       clearPendingNavTimeouts();
+      BackgroundAudioEngine.stop();
       stopSpeaking();
     };
   }, [clearPendingNavTimeouts, stopSpeaking]);
 
   // ==========================================================================
-  // 3. NAVIGATION (ĐIỀU HƯỚNG THẺ & PLAYBACK CONTROLS)
+  // 3. NAVIGATION (ĐIỀU HƯỚNG THẺ & PLAYBACK CONTROLS ĐA NỀN TẢNG)
   // ==========================================================================
+  // Chuyển thẻ 0ms KHÔNG gọi stop()/stopSpeaking() để giữ phiên <audio> nền sống liên tục
+  const advanceCardForBackground = useCallback(
+    /** @param {number} [delta=1] */
+    (delta = 1) => {
+      clearPendingNavTimeouts();
+      BackgroundAudioEngine.bumpSession();
+      setIsFlipped(false);
+      setIsContentHidden(false);
+
+      const {
+        cards: currentCards,
+        isShuffle: currentShuffle,
+        currentCardIndex: idx
+      } = latestStateRef.current;
+
+      if (!Array.isArray(currentCards) || currentCards.length === 0) return;
+
+      const len = currentCards.length;
+      if (delta < 0) {
+        setCurrentCardIndex(
+          (/** @type {number} */ prev) => (((prev - 1) % len) + len) % len
+        );
+        return;
+      }
+
+      if (currentShuffle) {
+        if (idx >= len - 1) {
+          const reshuffled = Utils.shuffleArray([...currentCards]);
+          setCards(reshuffled);
+          setCurrentCardIndex(0);
+          showToast('Đã đi hết 1 vòng! Đang xáo trộn lại bộ bài.', 'info');
+        } else {
+          setCurrentCardIndex((/** @type {number} */ prev) =>
+            Math.min(prev + 1, len - 1)
+          );
+        }
+      } else {
+        setCurrentCardIndex((/** @type {number} */ prev) => (prev + 1) % len);
+      }
+    },
+    [
+      clearPendingNavTimeouts,
+      setCards,
+      setCurrentCardIndex,
+      setIsContentHidden,
+      setIsFlipped,
+      showToast
+    ]
+  );
+
   const handleNext = useCallback(() => {
+    const s = latestStateRef.current;
+    if (
+      s.isAutoPlaying &&
+      s.settings?.backgroundAudioMode !== false &&
+      BackgroundAudioEngine.isSupported()
+    ) {
+      advanceCardForBackground(1);
+      return;
+    }
+
     clearPendingNavTimeouts();
     setIsFlipped(false);
     setIsContentHidden(false);
@@ -944,10 +1121,13 @@ export const useAppLogic = (core) => {
           );
         }
       } else {
-        setCurrentCardIndex((/** @type {number} */ prev) => (prev + 1) % currentCards.length);
+        setCurrentCardIndex(
+          (/** @type {number} */ prev) => (prev + 1) % currentCards.length
+        );
       }
     }, 150);
   }, [
+    advanceCardForBackground,
     clearPendingNavTimeouts,
     scheduleNavTimeout,
     setCards,
@@ -959,6 +1139,16 @@ export const useAppLogic = (core) => {
   ]);
 
   const handlePrev = useCallback(() => {
+    const s = latestStateRef.current;
+    if (
+      s.isAutoPlaying &&
+      s.settings?.backgroundAudioMode !== false &&
+      BackgroundAudioEngine.isSupported()
+    ) {
+      advanceCardForBackground(-1);
+      return;
+    }
+
     clearPendingNavTimeouts();
     setIsFlipped(false);
     setIsContentHidden(false);
@@ -968,9 +1158,12 @@ export const useAppLogic = (core) => {
       const { cards: currentCards } = latestStateRef.current;
       if (!Array.isArray(currentCards) || currentCards.length === 0) return;
       const len = currentCards.length;
-      setCurrentCardIndex((/** @type {number} */ prev) => (((prev - 1) % len) + len) % len);
+      setCurrentCardIndex(
+        (/** @type {number} */ prev) => (((prev - 1) % len) + len) % len
+      );
     }, 150);
   }, [
+    advanceCardForBackground,
     clearPendingNavTimeouts,
     scheduleNavTimeout,
     setCurrentCardIndex,
@@ -983,7 +1176,8 @@ export const useAppLogic = (core) => {
     /** @param {string | number} inputNumber */
     (inputNumber) => {
       clearPendingNavTimeouts();
-      const { cards: currentCards } = latestStateRef.current;
+      const s = latestStateRef.current;
+      const currentCards = s.cards;
       if (!Array.isArray(currentCards) || currentCards.length === 0) return;
       const targetIndex = parseInt(String(inputNumber), 10) - 1;
       if (
@@ -991,10 +1185,18 @@ export const useAppLogic = (core) => {
         targetIndex >= 0 &&
         targetIndex < currentCards.length
       ) {
+        if (
+          s.isAutoPlaying &&
+          s.settings?.backgroundAudioMode !== false &&
+          BackgroundAudioEngine.isSupported()
+        ) {
+          BackgroundAudioEngine.bumpSession();
+        } else {
+          stopSpeaking();
+        }
         setCurrentCardIndex(targetIndex);
         setIsFlipped(false);
         setIsContentHidden(false);
-        stopSpeaking();
       }
     },
     [
@@ -1007,20 +1209,34 @@ export const useAppLogic = (core) => {
   );
 
   const toggleAutoPlay = useCallback(() => {
-    if (latestStateRef.current.isAutoPlaying) {
+    const s = latestStateRef.current;
+    if (s.isAutoPlaying) {
       clearPendingNavTimeouts();
       setIsAutoPlaying(false);
       setIsContentHidden(false);
+      BackgroundAudioEngine.stop();
       stopSpeaking();
     } else {
-      // Đánh thức trực tiếp Khiên âm thanh HTML5 trên iOS/Safari ngay trong user gesture
-      if (!latestStateRef.current.isMuted) {
+      const useBgAudio = Boolean(
+        s.settings?.backgroundAudioMode !== false &&
+          BackgroundAudioEngine.isSupported()
+      );
+      if (useBgAudio) {
+        // Tắt fc_tingAudio cũ & mở khóa thẻ <audio> duy nhất ngay trong cú chạm Play (iOS/Android/Desktop)
+        stopShieldImmediately();
+        BackgroundAudioEngine.unlockFromUserGesture();
+      } else if (!s.isMuted) {
         playTing();
       }
       setIsAutoMode(true);
       setIsAutoPlaying(true);
       setIsContentHidden(false);
-      showToast('Bắt đầu tự động phát', 'success');
+      showToast(
+        useBgAudio
+          ? 'Bắt đầu tự động phát (Hỗ trợ tắt màn hình)'
+          : 'Bắt đầu tự động phát',
+        'success'
+      );
     }
   }, [
     clearPendingNavTimeouts,
@@ -1037,31 +1253,113 @@ export const useAppLogic = (core) => {
     showToast('Đã dừng và quay về đầu!', 'info');
   }, [resetLearnPlaybackState, setCurrentCardIndex, showToast]);
 
-  const toggleBatterySaver = useCallback(async () => {
-    try {
-      if (!latestStateRef.current.isBatterySaverMode) {
-        await Utils.requestWakeLock();
-        setIsBatterySaverMode(true);
-        showToast('Đã bật Chế độ Rảnh tay (Màn hình luôn sáng)', 'success');
-      } else {
-        await Utils.releaseWakeLock();
-        setIsBatterySaverMode(false);
+  // Đăng ký nút điều khiển Màn hình khóa, Tai nghe Bluetooth, Windows/macOS Media Keys & bắt OS Pause
+  useEffect(() => {
+    BackgroundAudioEngine.setControlHandlers({
+      onPlay: () => {
+        const s = latestStateRef.current;
+        if (s.viewMode !== 'learn') return;
+        if (!s.isAutoPlaying) {
+          stopShieldImmediately();
+          BackgroundAudioEngine.unlockFromUserGesture();
+          setIsAutoMode(true);
+          setIsAutoPlaying(true);
+          setIsContentHidden(false);
+        }
+      },
+      onPause: () => {
+        if (latestStateRef.current.isAutoPlaying) {
+          clearPendingNavTimeouts();
+          setIsAutoPlaying(false);
+          setIsContentHidden(false);
+          BackgroundAudioEngine.stop();
+          stopSpeaking();
+        }
+      },
+      onStop: () => {
+        handleStopAutoPlay();
+      },
+      onNext: () => {
+        const s = latestStateRef.current;
+        if (s.viewMode !== 'learn') return;
+        if (s.isAutoPlaying) {
+          advanceCardForBackground(1);
+        } else {
+          handleNext();
+        }
+      },
+      onPrev: () => {
+        const s = latestStateRef.current;
+        if (s.viewMode !== 'learn') return;
+        if (s.isAutoPlaying) {
+          advanceCardForBackground(-1);
+        } else {
+          handlePrev();
+        }
+      },
+      onExternalPause: () => {
+        // Hệ điều hành ngắt âm thanh (cuộc gọi đến, tháo tai nghe, mở app nhạc khác) -> đồng bộ UI về Tạm dừng
+        if (latestStateRef.current.isAutoPlaying) {
+          clearPendingNavTimeouts();
+          setIsAutoPlaying(false);
+          setIsContentHidden(false);
+          BackgroundAudioEngine.stop();
+        }
       }
-    } catch (err) {
-      console.warn('[useAppLogic] WakeLock error:', err);
-      showToast(
-        'Trình duyệt không hỗ trợ hoặc từ chối giữ sáng màn hình',
-        'warning'
-      );
+    });
+
+    return () => {
+      BackgroundAudioEngine.setControlHandlers({
+        onPlay: null,
+        onPause: null,
+        onStop: null,
+        onNext: null,
+        onPrev: null,
+        onExternalPause: null
+      });
+    };
+  }, [
+    advanceCardForBackground,
+    clearPendingNavTimeouts,
+    handleNext,
+    handlePrev,
+    handleStopAutoPlay,
+    setIsAutoMode,
+    setIsAutoPlaying,
+    setIsContentHidden,
+    stopSpeaking
+  ]);
+
+  const toggleBatterySaver = useCallback(async () => {
+    if (!latestStateRef.current.isBatterySaverMode) {
+      setIsBatterySaverMode(true);
+      try {
+        await Utils.requestWakeLock();
+        showToast('Đã bật Chế độ Rảnh tay (Màn hình tối tiết kiệm pin)', 'success');
+      } catch (err) {
+        console.warn('[useAppLogic] WakeLock fallback:', err);
+        showToast('Đã bật lớp phủ Rảnh tay tiết kiệm pin', 'info');
+      }
+    } else {
+      setIsBatterySaverMode(false);
+      try {
+        await Utils.releaseWakeLock();
+      } catch (err) {
+        console.warn('[useAppLogic] Release WakeLock error:', err);
+      }
     }
   }, [setIsBatterySaverMode, showToast]);
 
   // Loại bỏ 100% side-effect khỏi React state updater & cắt Khiên âm thanh đầy đủ khi Mute
   const handleToggleMute = useCallback(() => {
-    const newState = !latestStateRef.current.isMuted;
+    const s = latestStateRef.current;
+    const newState = !s.isMuted;
     setIsMuted(newState);
     if (newState) {
       stopSpeaking();
+      if (!s.isAutoPlaying) {
+        BackgroundAudioEngine.stop();
+      }
     }
     showToast(
       newState ? 'Đã tắt tiếng (Giả lập thời gian đọc)' : 'Đã bật tiếng',
@@ -1257,6 +1555,7 @@ export const useAppLogic = (core) => {
   const aiLogic = useAiLogic(core, latestStateRef, {
     speak,
     handleNext,
+    advanceCardForBackground,
     showToast,
     stopSpeaking
   });
@@ -1620,6 +1919,8 @@ export const useAppLogic = (core) => {
       getCardStyle,
       speak,
       stopSpeaking,
+      handleTestBackgroundAudio,
+      advanceCardForBackground,
       handleNext,
       handlePrev,
       toggleAutoPlay,
