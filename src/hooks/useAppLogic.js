@@ -1,26 +1,22 @@
 // ============================================================================
 // FILE 82/85: src/hooks/useAppLogic.js
 // NGUỒN GỐC: Tầng 6 - Block 6.4 (Main Controller - Version 1.09)
-// PHIÊN BẢN: Ver 1.3
-// NGÀY GIỜ NÂNG CẤP: 03/12/2026 - 21:40 (GMT+7)
+// PHIÊN BẢN: Ver 1.4
+// NGÀY GIỜ NÂNG CẤP: 03/12/2026 - 22:28 (GMT+7)
 // NHIỆM VỤ: "Switchboard" điều phối toàn cục. Hợp nhất AI Logic (6.2),
 //           Data I/O (6.3), Study Progress (6.5), AI Curator (6.6),
 //           Mock Test Logic (6.7) và Exam Pool Logic (6.8).
-//           Nâng cấp Ver 1.3 (Universal Background Auto-Play — Chuẩn zingmp3.vn):
-//           1. Mở khóa <audio> duy nhất & bật `audioSession = 'playback'` ngay
-//              trong cú chạm `toggleAutoPlay()` (`unlockFromUserGesture`) và tắt
-//              `fc_tingAudio` cũ để tránh 2 thẻ <audio> xung đột trên iOS/Android.
-//           2. Bổ sung `advanceCardForBackground(delta)` chuyển thẻ 0ms không gọi
-//              `stop()`/`stopSpeaking()`, giữ sống phiên phát nền xuyên tắt màn
-//              hình & tự dùng cho `handleNext`/`handlePrev` khi đang Auto-Play nền.
-//           3. Nối đầy đủ nút điều khiển Màn hình khóa, Tai nghe Bluetooth & Phím
-//              Media (`Play / Pause / Next / Prev / Stop`) + tự bắt sự kiện OS Pause
-//              (cuộc gọi đến / tháo tai nghe / mở app nhạc khác) để đồng bộ UI.
-//           4. Tự động xin lại `WakeLock` khi quay lại màn hình (`visibilitychange`)
-//              lúc đang bật Chế độ Rảnh tay (`isBatterySaverMode`) & bổ sung
-//              `handleTestBackgroundAudio` phục vụ nút nghe thử giọng nền.
-//           5. Bảo toàn 100% Ver 1.2 (`V6.0` Công tắc 2, Khiên WAV 15s cho
-//              Mini-Games & đọc thủ công, Túi Nháp 10/10, 0/0/0/0 Radar & 0 tsc).
+//           Nâng cấp Ver 1.4 (Đồng bộ chuẩn API BackgroundAudioEngine Ver 1.1):
+//           1. Sửa dứt điểm 2 lời gọi `BackgroundAudioEngine.setControlHandlers`
+//              -> `BackgroundAudioEngine.setMediaHandlers` khớp 100% hợp đồng
+//              xuất khẩu của `src/services/backgroundAudioEngine.js` (Ver 1.1).
+//           2. Nâng cấp `handleTestBackgroundAudio` thành hàm `async` trả về
+//              `Promise<void>` chờ đúng tiến trình đọc (`speakText` / fallback
+//              `speak`), giúp nút "Nghe thử giọng phát nền" trong `SettingsModal`
+//              khóa chống bấm đúp chính xác và đạt 0 lỗi `tsc --noEmit`.
+//           3. Bảo toàn 100% Ver 1.3 (Universal Background Auto-Play đa nền
+//              tảng, `advanceCardForBackground`, `WakeLock` tự khôi phục,
+//              `V6.0` Công tắc 2, Khiên WAV 15s, Túi Nháp 10/10 & 0/0/0/0 Radar).
 // ============================================================================
 
 import { useRef, useEffect, useCallback, useMemo } from 'react';
@@ -917,14 +913,15 @@ export const useAppLogic = (core) => {
     }
   }, [audioTimeoutRef, autoPlayTimeoutRef]);
 
-  // Nghe thử giọng đọc nền đa nền tảng (phục vụ nút Test trong SettingsModal)
+  // Nghe thử giọng đọc nền đa nền tảng (phục vụ nút Test trong SettingsModal — trả Promise<void> chuẩn)
   const handleTestBackgroundAudio = useCallback(
     /**
      * @param {string} [sampleText='']
      * @param {number | null} [customRate=null]
      * @param {string} [customWorkerUrl='']
+     * @returns {Promise<void>}
      */
-    (sampleText = '', customRate = null, customWorkerUrl = '') => {
+    async (sampleText = '', customRate = null, customWorkerUrl = '') => {
       const s = latestStateRef.current;
       const activeLang = BackgroundAudioEngine.resolveForeignAudioLang(
         s.lang,
@@ -951,7 +948,9 @@ export const useAppLogic = (core) => {
           : settingsObj.bgTtsWorkerUrl || '';
 
       if (!BackgroundAudioEngine.isSupported()) {
-        speak(cleanText, safeRate);
+        await new Promise((resolve) => {
+          speak(cleanText, safeRate, null, () => resolve(undefined));
+        });
         return;
       }
 
@@ -964,14 +963,14 @@ export const useAppLogic = (core) => {
         settingsObj.selectedVoice || ''
       );
 
-      BackgroundAudioEngine.speakText(cleanText, {
+      await BackgroundAudioEngine.speakText(cleanText, {
         lang: activeLang,
         rate: safeRate,
         workerUrl,
         isMuted: false,
         sessionToken: token,
         fallbackVoice
-      }).catch(() => {});
+      });
     },
     [speak, voices]
   );
@@ -1255,7 +1254,7 @@ export const useAppLogic = (core) => {
 
   // Đăng ký nút điều khiển Màn hình khóa, Tai nghe Bluetooth, Windows/macOS Media Keys & bắt OS Pause
   useEffect(() => {
-    BackgroundAudioEngine.setControlHandlers({
+    BackgroundAudioEngine.setMediaHandlers({
       onPlay: () => {
         const s = latestStateRef.current;
         if (s.viewMode !== 'learn') return;
@@ -1309,7 +1308,7 @@ export const useAppLogic = (core) => {
     });
 
     return () => {
-      BackgroundAudioEngine.setControlHandlers({
+      BackgroundAudioEngine.setMediaHandlers({
         onPlay: null,
         onPause: null,
         onStop: null,

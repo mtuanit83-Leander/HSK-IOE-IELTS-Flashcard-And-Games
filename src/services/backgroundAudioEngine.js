@@ -1,27 +1,20 @@
 // ============================================================================
 // FILE NEW: src/services/backgroundAudioEngine.js
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ TẠO: 03/12/2026 - 21:20 (GMT+7)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 03/12/2026 - 22:25 (GMT+7)
 // NHIỆM VỤ: Động cơ Phát tự động xuyên tắt màn hình & chuyển tab ĐA NỀN TẢNG
 //           ("Universal Single-Audio Podcast Engine" — chuẩn zingmp3.vn).
-//           Tương thích toàn diện:
-//           - iOS (Safari / Chrome / Edge / Firefox — nhân WebKit):
-//             1 thẻ <audio> duy nhất mở khóa trong user gesture,
-//             navigator.audioSession.type = 'playback', đồng hồ WAV 10Hz
-//             nối đuôi 0ms trong onended, ép tắt seekbackward/seekforward
-//             để Màn hình khóa & AirPods hiện đủ nút |<< và >>|.
-//           - Android (Chrome / Edge / Samsung Internet / Firefox):
-//             WAV sóng sin 10Hz biên độ 0.5% vượt Silence Detector,
-//             setPositionState an toàn, ảnh bìa PNG 192x192 tạo bằng Canvas
-//             (tránh SVG bị Android/iOS từ chối).
-//           - Desktop (Windows / macOS / Linux — Chrome / Edge / Safari / Firefox):
-//             Phím Media bàn phím & Widget hệ điều hành, preservesPitch đa nhân,
-//             chống reset playbackRate khi đổi src, chạy chuẩn khi thu nhỏ tab.
-//           - Gián đoạn OS (cuộc gọi, tháo tai nghe, app nhạc khác):
-//             Tự phát hiện pause ngoài ý muốn để đồng bộ UI sạch sẽ.
-//           - Ngôn ngữ học thuần ngoại ngữ ('en' | 'zh'):
-//             KHÔNG đọc tiếng Việt; hỗ trợ trích xuất sạch câu ví dụ ngoại ngữ
-//             (extractForeignExampleText) cho tùy chọn autoReadBackExample.
+//           Nâng cấp Ver 1.1:
+//           1. Diệt Race Condition khi chuyển nguồn <audio>: thay cờ boolean
+//              `isInternalTransition` bằng bộ đếm chiều sâu giao dịch
+//              `internalTransitionDepth` (kèm chốt idempotent & safety guard)
+//              để `unlockFromUserGesture()` -> `playSingleUrl()` tuyệt đối
+//              không kích hoạt oan `onExternalPause()` làm tắt Auto-Play.
+//           2. Giữ tên phương thức chuẩn `setMediaHandlers` và bổ sung alias
+//              phòng thủ `setControlHandlers` nhằm tương thích 2 lớp.
+//           3. Bảo toàn 100% tương thích đa nền tảng (iOS WebKit, Android
+//              Chrome/Samsung/Firefox, Windows/macOS/Linux Desktop), thuần
+//              ngoại ngữ ('en' | 'zh', R06A = 0), 0/0/0/0 Radar & 0 lỗi tsc.
 // ============================================================================
 
 const HANZI_REGEX = /[\u4e00-\u9fff]/;
@@ -476,7 +469,9 @@ const buildTtsCandidateUrls = (chunk, lang, workerUrl = '') => {
 let sharedAudio = null;
 let sessionToken = 0;
 let isBackgroundPlaying = false;
-let isInternalTransition = false;
+
+// Bộ đếm chiều sâu giao dịch nội bộ (diệt hoàn toàn Race Condition khi đổi audio.src chồng nhau)
+let internalTransitionDepth = 0;
 
 /** @type {(() => void) | null} */
 let cancelCurrentPlaybackFn = null;
@@ -489,6 +484,34 @@ let registeredHandlers = {
   onPrev: null,
   onStop: null,
   onExternalPause: null
+};
+
+/**
+ * Mở 1 phiên chuyển trạng thái nội bộ có chốt giải phóng idempotent & safety guard chống kẹt
+ * @param {number} [safetyReleaseMs=0]
+ * @returns {() => void}
+ */
+const beginInternalTransition = (safetyReleaseMs = 0) => {
+  internalTransitionDepth += 1;
+  let released = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let guardTimer = null;
+
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (guardTimer) {
+      clearTimeout(guardTimer);
+      guardTimer = null;
+    }
+    internalTransitionDepth = Math.max(0, internalTransitionDepth - 1);
+  };
+
+  if (safetyReleaseMs > 0) {
+    guardTimer = setTimeout(release, safetyReleaseMs);
+  }
+
+  return release;
 };
 
 /**
@@ -612,7 +635,10 @@ const syncMediaPositionState = (audio) => {
     ms.setPositionState({
       duration,
       playbackRate: Math.min(2.0, Math.max(0.5, rate)),
-      position: Math.min(duration, Math.max(0, Number.isFinite(currentTime) ? currentTime : 0))
+      position: Math.min(
+        duration,
+        Math.max(0, Number.isFinite(currentTime) ? currentTime : 0)
+      )
     });
   } catch {
     // Bỏ qua an toàn nếu trình duyệt không chấp nhận giá trị nhất thời
@@ -652,7 +678,7 @@ const getOrCreatePlayer = () => {
 
   // Bắt sự kiện PAUSE từ hệ điều hành (cuộc gọi đến, tháo tai nghe Bluetooth, app nhạc khác)
   audio.addEventListener('pause', () => {
-    if (isInternalTransition || audio.ended) return;
+    if (internalTransitionDepth > 0 || audio.ended) return;
     if (!isBackgroundPlaying) return;
 
     // Xác nhận đúng là OS dừng ngoài ý muốn -> đồng bộ lại UI về Tạm dừng
@@ -719,6 +745,8 @@ const playSingleUrl = (url, opts) => {
     let loadTimer = null;
     /** @type {ReturnType<typeof setTimeout> | null} */
     let playTimer = null;
+    /** @type {(() => void) | null} */
+    let releaseTransition = null;
 
     /** @param {'ended' | 'error' | 'aborted'} status */
     const finish = (status) => {
@@ -732,6 +760,10 @@ const playSingleUrl = (url, opts) => {
       audio.removeEventListener('playing', onPlaying);
       if (cancelCurrentPlaybackFn === abortNow) {
         cancelCurrentPlaybackFn = null;
+      }
+      if (releaseTransition) {
+        releaseTransition();
+        releaseTransition = null;
       }
       resolve(status);
     };
@@ -785,8 +817,8 @@ const playSingleUrl = (url, opts) => {
       finish('ended');
     }, opts.maxPlayMs);
 
-    // Chuyển src liền mạch trong trạng thái isInternalTransition (không kích hoạt onExternalPause)
-    isInternalTransition = true;
+    // Chuyển src liền mạch trong giao dịch nội bộ (an toàn khi chồng chéo với unlockFromUserGesture)
+    releaseTransition = beginInternalTransition(opts.loadTimeoutMs + 500);
     try {
       audio.loop = false;
       audio.src = url;
@@ -795,20 +827,30 @@ const playSingleUrl = (url, opts) => {
       if (playPromise && typeof playPromise.then === 'function') {
         playPromise
           .then(() => {
-            isInternalTransition = false;
+            if (releaseTransition) {
+              releaseTransition();
+              releaseTransition = null;
+            }
             if (opts.token !== sessionToken) {
               finish('aborted');
             }
           })
           .catch(() => {
-            isInternalTransition = false;
+            if (releaseTransition) {
+              releaseTransition();
+              releaseTransition = null;
+            }
             finish('error');
           });
-      } else {
-        isInternalTransition = false;
+      } else if (releaseTransition) {
+        releaseTransition();
+        releaseTransition = null;
       }
     } catch {
-      isInternalTransition = false;
+      if (releaseTransition) {
+        releaseTransition();
+        releaseTransition = null;
+      }
       finish('error');
     }
   });
@@ -940,7 +982,7 @@ export const BackgroundAudioEngine = {
 
   /**
    * Đăng ký các hàm điều khiển cho Màn hình khóa, Tai nghe Bluetooth & Phím Media bàn phím
-   * @param {MediaHandlers} handlers
+   * @param {MediaHandlers} [handlers={}]
    */
   setMediaHandlers(handlers = {}) {
     registeredHandlers = {
@@ -951,8 +993,16 @@ export const BackgroundAudioEngine = {
   },
 
   /**
+   * Alias tương thích 2 lớp cho setMediaHandlers
+   * @param {MediaHandlers} [handlers={}]
+   */
+  setControlHandlers(handlers = {}) {
+    this.setMediaHandlers(handlers);
+  },
+
+  /**
    * Cập nhật tiêu đề thẻ, phiên âm, bộ thẻ & ảnh bìa hiển thị trên Màn hình khóa / Notification
-   * @param {MediaMetadataInput} meta
+   * @param {MediaMetadataInput} [meta={}]
    */
   updateMediaMetadata(meta = {}) {
     if (
@@ -1030,8 +1080,8 @@ export const BackgroundAudioEngine = {
     if (!audio) return false;
 
     isBackgroundPlaying = true;
-    isInternalTransition = true;
     registerMediaSessionHandlers();
+    const releaseTransition = beginInternalTransition(2000);
 
     try {
       const primeUrl = getSilenceWavUrl(150);
@@ -1041,16 +1091,16 @@ export const BackgroundAudioEngine = {
       const p = audio.play();
       if (p && typeof p.then === 'function') {
         p.then(() => {
-          isInternalTransition = false;
+          releaseTransition();
         }).catch(() => {
-          isInternalTransition = false;
+          releaseTransition();
         });
       } else {
-        isInternalTransition = false;
+        releaseTransition();
       }
       return true;
     } catch {
-      isInternalTransition = false;
+      releaseTransition();
       return false;
     }
   },
@@ -1070,7 +1120,10 @@ export const BackgroundAudioEngine = {
     // Fallback setTimeout an toàn trong môi trường test (jsdom / Vitest)
     if (!this.isSupported()) {
       return await new Promise((resolve) => {
-        const id = setTimeout(() => resolve(expectedToken === sessionToken), safeTotal);
+        const id = setTimeout(
+          () => resolve(expectedToken === sessionToken),
+          safeTotal
+        );
         cancelCurrentPlaybackFn = () => {
           clearTimeout(id);
           resolve(false);
@@ -1164,7 +1217,9 @@ export const BackgroundAudioEngine = {
 
         const maxPlayMs = Math.max(
           12000,
-          Math.round((chunk.length * (targetLang === 'zh' ? 450 : 220)) / safeRate) + 4000
+          Math.round(
+            (chunk.length * (targetLang === 'zh' ? 450 : 220)) / safeRate
+          ) + 4000
         );
 
         const result = await playSingleUrl(url, {
@@ -1222,13 +1277,13 @@ export const BackgroundAudioEngine = {
     }
 
     if (sharedAudio) {
-      isInternalTransition = true;
+      const releaseTransition = beginInternalTransition();
       try {
         sharedAudio.pause();
       } catch {
         // Bỏ qua an toàn
       } finally {
-        isInternalTransition = false;
+        releaseTransition();
       }
     }
 

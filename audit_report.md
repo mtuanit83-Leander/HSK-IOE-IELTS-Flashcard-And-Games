@@ -1,8 +1,8 @@
 # BÁO CÁO RADAR RÀ SOÁT TOÀN ỨNG DỤNG FLASHCARD-3D
 
-* **Thời điểm quét:** 01/12/2026 - 23:11:34
-* **Phạm vi quét:** `80` tệp mã nguồn trong `src/`
-* **Thời gian thực thi:** `350 ms`
+* **Thời điểm quét:** 03/12/2026 - 22:28:44
+* **Phạm vi quét:** `81` tệp mã nguồn trong `src/`
+* **Thời gian thực thi:** `323 ms`
 
 ---
 
@@ -51,7 +51,7 @@ Các khóa dưới đây chưa có trong danh mục chuẩn `CANONICAL_FC_KEYS` 
 | `fc_mastered` | 1 | `src/config/constants.js:12` |
 | `fc_mastered_vi` | 1 | `src/hooks/useCoreState.js:669` |
 | `fc_match_config` | 3 | `src/features/games/MatchGame.jsx:115`, `src/features/games/MatchUI.jsx:206`, `src/features/games/MatchUI.jsx:236` |
-| `fc_match_history` | 1 | `src/components/modals/SettingsModal.jsx:843` |
+| `fc_match_history` | 1 | `src/components/modals/SettingsModal.jsx:890` |
 | `fc_notebook` | 1 | `src/config/constants.js:11` |
 | `fc_notebook_vi` | 1 | `src/hooks/useCoreState.js:668` |
 | `fc_oddoneout_config` | 2 | `src/features/games/OddOneOutUI.jsx:220`, `src/features/games/OddOneOutUI.jsx:257` |
