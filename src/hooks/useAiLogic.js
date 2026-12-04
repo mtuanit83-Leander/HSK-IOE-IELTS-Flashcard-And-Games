@@ -1,8 +1,8 @@
 // ============================================================================
-// FILE 76/85: src/hooks/useAiLogic.js
+// FILE 77/86: src/hooks/useAiLogic.js
 // NGUỒN GỐC: Tầng 6 - Block 6.2 (AI Logic - Version 1.23)
-// PHIÊN BẢN: Ver 1.7
-// NGÀY GIỜ NÂNG CẤP: 03/12/2026 - 21:30 (GMT+7)
+// PHIÊN BẢN: Ver 1.8
+// NGÀY GIỜ NÂNG CẤP: 04/12/2026 - 23:30 (GMT+7)
 // NHIỆM VỤ: Cung cấp hook useAiLogic xử lý tự động phát (Auto-Play đa nền tảng
 //           xuyên tắt màn hình & chuyển tab), hàng đợi tự động điền Sổ tay và
 //           Động cơ Làm giàu Thẻ Đơn luồng 2 Công tắc (V6.0):
@@ -12,21 +12,19 @@
 //             Vòng lặp Vô hạn (`Continuous Pass Loop`) tự thử lại thẻ nghẽn ở
 //             vòng mới, Standby 0% CPU khi đủ 100%, giãn nhịp thông minh
 //             `5s -> 15s -> 30s -> 60s` khi gặp vòng trắng tay.
-//           Nâng cấp Ver 1.7 (Universal Background Auto-Play — Chuẩn zingmp3.vn):
-//           1. Tích hợp `BackgroundAudioEngine` cho `runAutoPlay` (mặc định luôn
-//              bật `settings.backgroundAudioMode !== false`): dùng duy nhất 1 thẻ
-//              <audio> + đồng hồ WAV 10Hz (`waitMs`) chạy xuyên tắt màn hình trên
-//              mọi OS & trình duyệt (iOS, Android, Windows, macOS, Linux).
-//           2. Cập nhật `MediaSession` Metadata tức thì mỗi thẻ (từ vựng, phiên âm,
-//              số thứ tự thẻ & ảnh bìa) cho Màn hình khóa, AirPods & phím Media.
-//           3. Thuần ngoại ngữ ('en' | 'zh', KHÔNG đọc tiếng Việt, R06A = 0):
-//              Bổ sung tùy chọn `settings.autoReadBackExample` (mặc định tắt) đọc
-//              câu ví dụ ngoại ngữ sạch sau khi lật mặt sau qua
-//              `BackgroundAudioEngine.extractForeignExampleText`.
-//           4. Dùng `advanceCardForBackground(1)` chuyển thẻ 0ms không cắt phiên
-//              âm thanh nền; tự đảo trình tự thông minh theo `settings.startSide`
-//              ('term' vs 'def') & xử lý an toàn thẻ SRS chưa đến hạn.
-//           5. Bảo toàn 100% Ver 1.6 (V6.0 + Vá treo cứng HSK 2 Lớp 1 & Lớp 2):
+//           Nâng cấp Ver 1.8 (Đại phẫu Ver 2.0 — Vòng lặp Tự hành & Sticky Voice):
+//           1. Diệt "Hố đen React `useEffect`" trên Safari iOS khi khóa màn hình:
+//              chuyển `runAutoPlay` (nhánh phát nền) sang vòng lặp `while` tự hành
+//              chuyển thẻ 0ms ngay trong phiên `BackgroundAudioEngine Ver 2.0`
+//              (`currentLoopIndexRef` đồng bộ không hủy phiên khi React commit).
+//           2. Hỗ trợ trọn vẹn Phương án 1 (`bgVoice_en` / `bgVoice_zh` khóa cứng
+//              1 giọng duy nhất + nhánh `'system'` theo giọng Hệ thống tách riêng
+//              `selectedVoice_en` / `selectedVoice_zh`).
+//           3. Tích hợp Pre-fetch Blob RAM 0ms (`prefetchText`) cho câu ví dụ
+//              mặt sau & thẻ kế tiếp khi cấu hình `bgTtsWorkerUrl` có CORS.
+//           4. Thuần ngoại ngữ ('en' | 'zh', KHÔNG đọc tiếng Việt, R06A = 0),
+//              theo dõi `localFlipped` cục bộ chống trễ React lúc khóa màn hình.
+//           5. Bảo toàn 100% Ver 1.6/1.7 (V6.0 + Vá treo cứng HSK 2 Lớp 1 & Lớp 2):
 //              Radar 0/0/0/0, 0 lỗi `tsc --noEmit`, StrictMode-safe và tương thích
 //              100% Vitest (`aiEnrichWorker.test.js`) & Playwright (`ai_enrich.spec.js`).
 // ============================================================================
@@ -42,7 +40,10 @@ import {
 } from '@/utils/helpers';
 import { FcDB } from '@/services/db';
 import { fillCardWithAi } from '@/services/geminiApi';
-import { BackgroundAudioEngine } from '@/services/backgroundAudioEngine';
+import {
+  BackgroundAudioEngine,
+  DEFAULT_BG_VOICE_BY_LANG
+} from '@/services/backgroundAudioEngine';
 
 // ============================================================================
 // HẰNG SỐ VẬN HÀNH ĐỘNG CƠ LÀM GIÀU ĐƠN LUỒNG (V6.0)
@@ -155,7 +156,41 @@ const normalizeSubKey = (val) => {
 };
 
 /**
- * Chọn giọng đọc cục bộ dự phòng (cho Tầng 2 Offline khi màn hình đang bật)
+ * Đọc mã giọng phát nền cố định (bgVoice_en / bgVoice_zh) từ cấu hình
+ * @param {Record<string, any> | null | undefined} settingsObj
+ * @param {'en' | 'zh'} lang
+ * @returns {string}
+ */
+const resolveBgVoiceIdFromSettings = (settingsObj, lang) => {
+  const safeLang = lang === 'zh' ? 'zh' : 'en';
+  const key = safeLang === 'zh' ? 'bgVoice_zh' : 'bgVoice_en';
+  const raw = settingsObj?.[key];
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.trim();
+  }
+  return DEFAULT_BG_VOICE_BY_LANG[safeLang];
+};
+
+/**
+ * Đọc tên giọng Hệ thống tách riêng theo ngôn ngữ (selectedVoice_en / selectedVoice_zh)
+ * có tương thích ngược với khóa `selectedVoice` cũ.
+ * @param {Record<string, any> | null | undefined} settingsObj
+ * @param {'en' | 'zh'} lang
+ * @returns {string}
+ */
+const resolveSystemVoiceNameFromSettings = (settingsObj, lang) => {
+  const safeLang = lang === 'zh' ? 'zh' : 'en';
+  const perLangKey = safeLang === 'zh' ? 'selectedVoice_zh' : 'selectedVoice_en';
+  const perLangVal = settingsObj?.[perLangKey];
+  if (typeof perLangVal === 'string' && perLangVal.trim()) {
+    return perLangVal.trim();
+  }
+  const legacyVal = settingsObj?.selectedVoice;
+  return typeof legacyVal === 'string' ? legacyVal.trim() : '';
+};
+
+/**
+ * Chọn giọng đọc cục bộ dự phòng (cho nhánh 'system' hoặc Tầng 2 Offline khi màn hình đang bật)
  * @param {any[]} voices
  * @param {'en' | 'zh'} lang
  * @param {string} [selectedVoiceName='']
@@ -170,7 +205,10 @@ const resolveFallbackVoice = (voices, lang, selectedVoiceName = '') => {
         v &&
         v.name === selectedVoiceName &&
         typeof v.lang === 'string' &&
-        v.lang.toLowerCase().startsWith(prefix)
+        (lang === 'zh'
+          ? v.lang.toLowerCase().startsWith('zh') ||
+            v.lang.toLowerCase().startsWith('cmn')
+          : v.lang.toLowerCase().startsWith(prefix))
     );
     if (exact) return exact;
   }
@@ -186,7 +224,10 @@ const resolveFallbackVoice = (voices, lang, selectedVoiceName = '') => {
       (v) =>
         v &&
         typeof v.lang === 'string' &&
-        v.lang.toLowerCase().startsWith(prefix)
+        (lang === 'zh'
+          ? v.lang.toLowerCase().startsWith('zh') ||
+            v.lang.toLowerCase().startsWith('cmn')
+          : v.lang.toLowerCase().startsWith(prefix))
     ) ||
     null
   );
@@ -883,7 +924,7 @@ const buildDeckContextKey = (
 };
 
 /**
- * Hook quản lý Auto-Play (xuyên tắt màn hình đa nền tảng) và các tác vụ AI Gemini
+ * Hook quản lý Auto-Play (xuyên tắt màn hình đa nền tảng Ver 2.0) và các tác vụ AI Gemini
  * (Làm giàu thẻ đơn luồng 2 công tắc, Giải thích ngữ pháp, Hàng đợi Sổ tay)
  * @param {Record<string, any>} core
  * @param {import('react').MutableRefObject<any>} latestStateRef
@@ -948,9 +989,11 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
   const pendingPersistMapRef = useRef(new Map());
   const [persistSeq, setPersistSeq] = useState(0);
 
-  // Cờ Auto-Play
+  // Cờ Auto-Play & Đồng bộ vòng lặp tự hành Ver 2.0 (không chờ React useEffect khi khóa màn hình)
   const isLoopRunning = useRef(false);
   const autoPlaySessionRef = useRef(0);
+  const bgLoopActiveRef = useRef(false);
+  const currentLoopIndexRef = useRef(-1);
 
   // ============================================================================
   // STATE & REFS ĐỘNG CƠ LÀM GIÀU ĐƠN LUỒNG 2 CÔNG TẮC (V6.0)
@@ -1069,7 +1112,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     []
   );
 
-  // Hủy toàn bộ timer & giải phóng tức thì mọi Promise đang chờ của Auto-Play
+  // Hủy toàn bộ timer & giải phóng tức thì mọi Promise đang chờ của Auto-Play nhánh cổ điển
   const cancelPendingAutoPlayWait = useCallback(() => {
     if (autoPlayTimeoutRef?.current) {
       clearTimeout(autoPlayTimeoutRef.current);
@@ -1125,7 +1168,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
   const beginInteractiveAi = useCallback(() => {
     interactiveAiCountRef.current += 1;
     needsResumeCooldownRef.current = true;
-    // Hủy ngay timer chờ Dwell / Cooldown / Backoff của Worker ngầm để nhường khóa tức thì
     cancelSleepTimersByChannel('dwell');
     cancelSleepTimersByChannel('enrich');
     setInteractiveBusySeq((n) => n + 1);
@@ -1158,13 +1200,15 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     []
   );
 
-  // Dọn dẹp toàn bộ timers, AbortController, Audio nền & Promise đang chờ khi unmount (hỗ trợ remount StrictMode)
+  // Dọn dẹp toàn bộ timers, AbortController, Audio nền & Promise đang chờ khi unmount (StrictMode-safe)
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
       workerSessionRef.current += 1;
       autoPlaySessionRef.current += 1;
+      bgLoopActiveRef.current = false;
+      currentLoopIndexRef.current = -1;
       cancelPendingAutoPlayWait();
       BackgroundAudioEngine.stop();
       if (bgAbortControllerRef.current) {
@@ -1252,7 +1296,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         STORAGE_KEYS?.INCORRECT_LIST || 'fc_incorrect_list'
       }_${resolvedLang}`;
 
-      // Hint cho danh sách `cards[]` đang hiển thị (giữ nguyên preferredIndex)
       /** @type {CardMatchHint} */
       const activeListHint = {
         preferredIndex:
@@ -1265,7 +1308,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         preferMissing: Boolean(matchHint?.preferMissing)
       };
 
-      // Hint cho các kho khác thứ tự index (notebook, mastered, incorrect, fc_data_*, masterData)
       /** @type {CardMatchHint} */
       const crossPoolHint = {
         preferredIndex: null,
@@ -1340,7 +1382,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         }
         setPersistSeq((n) => n + 1);
       } else {
-        // Người dùng đã chuyển ngôn ngữ khi API đang bay: cập nhật bất biến trực tiếp trên FcDB
         const dbKeysToPatch = [notebookDbKey, masteredDbKey, incorrectDbKey];
         Promise.all(
           dbKeysToPatch.map(async (dbKey) => {
@@ -1362,7 +1403,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         ).catch(() => {});
       }
 
-      // Khi đang Shuffle, Review Mode hoặc chuyển tab: vá cục bộ đúng 1 thẻ trong fc_data_${resolvedLang}
       if (
         !canOverwriteMainCardsLs &&
         Utils?.safeJsonParse &&
@@ -1461,7 +1501,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
   );
 
   // ==================================================================================
-  // 1. CÁC HÀM TRÌ HOÃN CHO AUTO-PLAY (CHỐNG RÒ RỈ PROMISE TREO & SẠCH 0 TS2810)
+  // 1. CÁC HÀM TRÌ HOÃN CHO AUTO-PLAY NHÁNH CỔ ĐIỂN (CHỐNG RÒ RỈ PROMISE TREO)
   // ==================================================================================
   const wait = useCallback(
     /**
@@ -1507,7 +1547,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
   );
 
   // ==================================================================================
-  // 2. LOGIC AUTO-PLAY ĐA NỀN TẢNG (UNIVERSAL BACKGROUND ENGINE + FALLBACK CỔ ĐIỂN)
+  // 2. LOGIC AUTO-PLAY ĐA NỀN TẢNG VER 2.0 (VÒNG LẶP `while` TỰ HÀNH + STICKY VOICE)
   // ==================================================================================
   const runAutoPlay = useCallback(async () => {
     if (isLoopRunning.current) return;
@@ -1521,6 +1561,8 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
       liveAtStart?.settings?.backgroundAudioMode !== false &&
         BackgroundAudioEngine.isSupported()
     );
+    bgLoopActiveRef.current = useBackgroundEngine;
+
     const bgToken = useBackgroundEngine
       ? BackgroundAudioEngine.bumpSession()
       : 0;
@@ -1536,7 +1578,7 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
 
     /**
      * Đồng hồ chờ thông minh:
-     * - Khi bật Nghe nền: dùng WAV 10Hz trên <audio> duy nhất (không bị iOS/Android bóp nhịp)
+     * - Khi bật Nghe nền: dùng 1 file WAV 60s duy nhất (180Hz, loop=true) chạy bằng timeupdate phần cứng
      * - Khi tắt Nghe nền: dùng wait() cổ điển
      * @param {number} ms
      * @returns {Promise<boolean>}
@@ -1554,7 +1596,8 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     };
 
     /**
-     * Đọc văn bản ngoại ngữ ('en' | 'zh') xuyên tắt màn hình hoặc qua TTS cổ điển
+     * Đọc văn bản ngoại ngữ ('en' | 'zh') xuyên tắt màn hình bằng Sticky Single-Voice
+     * hoặc qua TTS cổ điển (tuyệt đối KHÔNG đọc tiếng Việt ở mặt sau).
      * @param {string} text
      * @param {'en' | 'zh'} activeLang
      * @param {Record<string, any>} settingsObj
@@ -1575,26 +1618,36 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         const availableVoices = Array.isArray(coreRef.current?.voices)
           ? coreRef.current.voices
           : [];
+        const activeBgVoiceId = resolveBgVoiceIdFromSettings(
+          settingsObj,
+          activeLang
+        );
+        const selectedSysVoiceName = resolveSystemVoiceNameFromSettings(
+          settingsObj,
+          activeLang
+        );
         const fallbackVoice = resolveFallbackVoice(
           availableVoices,
           activeLang,
-          settingsObj?.selectedVoice || ''
+          selectedSysVoiceName
         );
         const startTs = Date.now();
         const ok = await BackgroundAudioEngine.speakText(cleanText, {
           lang: activeLang,
           rate: safeRate,
+          voiceId: activeBgVoiceId,
           workerUrl: settingsObj?.bgTtsWorkerUrl || '',
           isMuted: Boolean(latestStateRef.current?.isMuted),
           sessionToken: bgToken,
-          fallbackVoice
+          fallbackVoice,
+          keepSessionAlive: true
         });
         if (!ok || !isSessionValid()) return false;
 
-        // Giữ nhịp tối thiểu 1200ms cho các từ rất ngắn để người học kịp nghe rõ
+        // Giữ nhịp tối thiểu 1100ms cho các từ rất ngắn để người học kịp nghe rõ
         const elapsed = Date.now() - startTs;
-        if (elapsed < 1200) {
-          return await smartWait(1200 - elapsed);
+        if (elapsed < 1100) {
+          return await smartWait(1100 - elapsed);
         }
         return isSessionValid();
       }
@@ -1640,146 +1693,211 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
       return isSessionValid();
     };
 
-    // Chuyển thẻ tiếp theo (0ms không cắt phiên Audio nền khi bật Nghe nền)
-    const advanceNextCard = () => {
-      if (
-        useBackgroundEngine &&
-        typeof callbacksRef.current?.advanceCardForBackground === 'function'
-      ) {
-        callbacksRef.current.advanceCardForBackground(1);
-      } else if (typeof callbacksRef.current?.handleNext === 'function') {
-        callbacksRef.current.handleNext();
-      }
-    };
-
     try {
-      const live = latestStateRef.current;
-      const idx = live.currentCardIndex;
-      const settings = live.settings || {};
-      const activeDeck = getActiveCardsArray(live);
-      const card = live.cards?.[idx] || activeDeck?.[idx];
+      let loopIndex =
+        typeof liveAtStart?.currentCardIndex === 'number' &&
+        liveAtStart.currentCardIndex >= 0
+          ? liveAtStart.currentCardIndex
+          : 0;
+      let localFlipped = Boolean(liveAtStart?.isFlipped);
 
-      if (!card) {
-        isLoopRunning.current = false;
-        return;
-      }
+      const syncFlipState = (nextFlipped) => {
+        localFlipped = Boolean(nextFlipped);
+        if (latestStateRef?.current) {
+          latestStateRef.current.isFlipped = localFlipped;
+        }
+        setIsFlipped(localFlipped);
+      };
 
-      const activeLang = BackgroundAudioEngine.resolveForeignAudioLang(
-        live.lang ?? coreRef.current?.lang,
-        card.term || ''
-      );
+      // Vòng lặp tự hành cho nhánh phát nền (KHÔNG chờ React useEffect khi Safari khóa màn hình!)
+      // Nhánh cổ điển chạy đúng 1 vòng rồi thoát để nhường useEffect như cũ.
+      while (isSessionValid()) {
+        const live = latestStateRef.current;
+        const settings = live.settings || {};
+        const activeDeck = getActiveCardsArray(live);
+        const totalCards = activeDeck.length;
 
-      // Cập nhật thông tin Màn hình khóa / Notification / Tai nghe Bluetooth
-      if (useBackgroundEngine) {
-        const totalCards = activeDeck.length || live.cards?.length || 1;
-        const artistParts = [];
-        if (card.pronunciation) artistParts.push(String(card.pronunciation));
-        if (card.definition) artistParts.push(String(card.definition));
-        const sourceLabel = live.studySourceName
-          ? String(live.studySourceName)
-          : activeLang === 'zh'
-          ? 'Tiếng Trung'
-          : 'Tiếng Anh';
+        if (totalCards === 0) {
+          break;
+        }
 
-        BackgroundAudioEngine.updateMediaMetadata({
-          title: String(card.term || 'Flashcard 3D'),
-          artist: artistParts.join(' • ') || sourceLabel,
-          album: `Thẻ ${idx + 1}/${totalCards} • ${sourceLabel}`,
-          artworkUrl: checkIsValidImage(card.image) ? String(card.image) : '',
-          lang: activeLang
-        });
-      }
+        if (loopIndex < 0 || loopIndex >= totalCards) {
+          loopIndex = 0;
+        }
+        currentLoopIndexRef.current = loopIndex;
 
-      // --- KIỂM TRA SRS ---
-      if (
-        settings?.srsEnabled !== false &&
-        card.srs_due &&
-        card.srs_due > Date.now()
-      ) {
-        const nowTs = Date.now();
-        const hasAnyDueCard = activeDeck.some(
-          (c) => !c?.srs_due || c.srs_due <= nowTs
+        const card = activeDeck[loopIndex];
+        if (!card) break;
+
+        const activeLang = BackgroundAudioEngine.resolveForeignAudioLang(
+          live.lang ?? coreRef.current?.lang,
+          card.term || ''
         );
-        // Nếu vẫn còn thẻ đến hạn -> bỏ qua nhanh (200ms); nếu cả bộ chưa đến hạn -> chờ 2s tránh xoay vòng 0ms
-        const skipDelayMs =
-          useBackgroundEngine && hasAnyDueCard ? 200 : 2000;
-        const waited = await smartWait(skipDelayMs);
-        if (waited && isSessionValid()) {
-          isLoopRunning.current = false;
-          advanceNextCard();
-        }
-        return;
-      }
+        const activeBgVoiceId = resolveBgVoiceIdFromSettings(
+          settings,
+          activeLang
+        );
+        const cleanWorkerUrl =
+          typeof settings?.bgTtsWorkerUrl === 'string'
+            ? settings.bgTtsWorkerUrl.trim()
+            : '';
 
-      const textToSpeak = String(card.term || '').trim();
-      const repeatCount = Math.max(1, Number(settings?.repeatCount) || 1);
-      const isDefFirst = settings?.startSide === 'def';
-      const shouldReadBackExample = Boolean(settings?.autoReadBackExample);
-      const foreignExampleText = shouldReadBackExample
-        ? BackgroundAudioEngine.extractForeignExampleText(
-            card.example,
-            activeLang,
-            textToSpeak
-          )
-        : '';
+        // Cập nhật thông tin Màn hình khóa / Notification / Tai nghe Bluetooth
+        if (useBackgroundEngine) {
+          const artistParts = [];
+          if (card.pronunciation) artistParts.push(String(card.pronunciation));
+          if (card.definition) artistParts.push(String(card.definition));
+          const sourceLabel = live.studySourceName
+            ? String(live.studySourceName)
+            : activeLang === 'zh'
+            ? 'Tiếng Trung'
+            : 'Tiếng Anh';
 
-      // --- VÒNG LẶP LẠI ---
-      for (let i = 0; i < repeatCount; i++) {
-        if (!isSessionValid()) break;
-
-        // 1. Reset về mặt trước
-        setIsContentHidden(false);
-        if (latestStateRef.current.isFlipped) {
-          setIsFlipped(false);
-          if (!(await smartWait(600))) break;
+          BackgroundAudioEngine.updateMediaMetadata({
+            title: String(card.term || 'Flashcard 3D'),
+            artist: artistParts.join(' • ') || sourceLabel,
+            album: `Thẻ ${loopIndex + 1}/${totalCards} • ${sourceLabel}`,
+            artworkUrl: checkIsValidImage(card.image) ? String(card.image) : '',
+            lang: activeLang
+          });
         }
 
-        if (!isSessionValid()) break;
+        // Helper tính bước chuyển sang thẻ tiếp theo (tự hành trong vòng lặp while)
+        const advanceToNextCard = () => {
+          const nextIdx = totalCards > 0 ? (loopIndex + 1) % totalCards : 0;
 
-        if (isDefFirst) {
-          // Chế độ "Nghĩa trước -> Từ sau" (KHÔNG đọc tiếng Việt):
-          // Cho người học thời gian nhớ từ ở mặt Nghĩa -> Lật sang mặt Từ ngoại ngữ -> Đọc từ (+ ví dụ nếu bật)
-          if (!(await smartWait(settings?.delayAfterRead || 1000))) break;
-
-          if (!latestStateRef.current.isFlipLocked) {
-            setIsFlipped(true);
-            if (!(await smartWait(600))) break;
-          }
-
-          if (!(await smartSpeakForeign(textToSpeak, activeLang, settings))) {
-            break;
-          }
-
-          if (foreignExampleText) {
-            if (!(await smartWait(350))) break;
+          if (useBackgroundEngine) {
+            currentLoopIndexRef.current = nextIdx;
+            if (latestStateRef?.current) {
+              latestStateRef.current.currentCardIndex = nextIdx;
+            }
             if (
-              !(await smartSpeakForeign(
-                foreignExampleText,
-                activeLang,
-                settings
-              ))
+              typeof callbacksRef.current?.advanceCardForBackground ===
+              'function'
             ) {
-              break;
+              const returnedIdx =
+                callbacksRef.current.advanceCardForBackground(1);
+              if (
+                typeof returnedIdx === 'number' &&
+                Number.isInteger(returnedIdx) &&
+                returnedIdx >= 0
+              ) {
+                currentLoopIndexRef.current = returnedIdx;
+                if (latestStateRef?.current) {
+                  latestStateRef.current.currentCardIndex = returnedIdx;
+                }
+                loopIndex = returnedIdx;
+                return;
+              }
+            } else if (
+              typeof coreRef.current?.setCurrentCardIndex === 'function'
+            ) {
+              coreRef.current.setCurrentCardIndex(nextIdx);
+            }
+            loopIndex = nextIdx;
+          } else {
+            isLoopRunning.current = false;
+            if (typeof callbacksRef.current?.handleNext === 'function') {
+              callbacksRef.current.handleNext();
             }
           }
+        };
 
-          if (!(await smartWait(settings?.delayFlip || 2000))) break;
-        } else {
-          // Chế độ mặc định "Từ trước -> Nghĩa sau":
-          // 2. Đọc mặt trước (Từ/Câu ngoại ngữ)
-          if (!(await smartSpeakForeign(textToSpeak, activeLang, settings))) {
-            break;
+        // --- KIỂM TRA SRS ---
+        if (
+          settings?.srsEnabled !== false &&
+          card.srs_due &&
+          card.srs_due > Date.now()
+        ) {
+          const nowTs = Date.now();
+          const hasAnyDueCard = activeDeck.some(
+            (c) => !c?.srs_due || c.srs_due <= nowTs
+          );
+          const skipDelayMs =
+            useBackgroundEngine && hasAnyDueCard ? 200 : 2000;
+          const waited = await smartWait(skipDelayMs);
+          if (!waited || !isSessionValid()) break;
+
+          advanceToNextCard();
+          if (!useBackgroundEngine) return;
+          continue;
+        }
+
+        const textToSpeak = String(card.term || '').trim();
+        const repeatCount = Math.max(1, Number(settings?.repeatCount) || 1);
+        const isDefFirst = settings?.startSide === 'def';
+        const shouldReadBackExample = Boolean(settings?.autoReadBackExample);
+        const foreignExampleText = shouldReadBackExample
+          ? BackgroundAudioEngine.extractForeignExampleText(
+              card.example,
+              activeLang,
+              textToSpeak
+            )
+          : '';
+
+        // Pre-fetch Blob RAM 0ms cho câu ví dụ mặt sau & thẻ kế tiếp (khi có Worker CORS)
+        if (
+          useBackgroundEngine &&
+          cleanWorkerUrl &&
+          activeBgVoiceId !== 'system'
+        ) {
+          if (foreignExampleText) {
+            BackgroundAudioEngine.prefetchText(foreignExampleText, {
+              lang: activeLang,
+              voiceId: activeBgVoiceId,
+              workerUrl: cleanWorkerUrl
+            }).catch(() => {});
+          }
+          if (totalCards > 1) {
+            const upcomingCard = activeDeck[(loopIndex + 1) % totalCards];
+            if (upcomingCard?.term) {
+              const nextLang = BackgroundAudioEngine.resolveForeignAudioLang(
+                live.lang ?? coreRef.current?.lang,
+                upcomingCard.term
+              );
+              const nextBgVoiceId = resolveBgVoiceIdFromSettings(
+                settings,
+                nextLang
+              );
+              if (nextBgVoiceId !== 'system') {
+                BackgroundAudioEngine.prefetchText(String(upcomingCard.term), {
+                  lang: nextLang,
+                  voiceId: nextBgVoiceId,
+                  workerUrl: cleanWorkerUrl
+                }).catch(() => {});
+              }
+            }
+          }
+        }
+
+        // --- VÒNG LẶP LẠI CỦA 1 THẺ ---
+        for (let i = 0; i < repeatCount; i++) {
+          if (!isSessionValid()) break;
+
+          // 1. Reset về mặt trước
+          setIsContentHidden(false);
+          if (localFlipped || latestStateRef.current.isFlipped) {
+            syncFlipState(false);
+            if (!(await smartWait(600))) break;
           }
 
-          if (!(await smartWait(settings?.delayAfterRead || 1000))) break;
+          if (!isSessionValid()) break;
 
-          // 3. Lật ra mặt sau
-          if (!latestStateRef.current.isFlipLocked) {
-            setIsFlipped(true);
-            if (!(await smartWait(600))) break;
+          if (isDefFirst) {
+            // Chế độ "Nghĩa trước -> Từ sau" (KHÔNG đọc tiếng Việt)
+            if (!(await smartWait(settings?.delayAfterRead || 1000))) break;
 
-            // Tùy chọn mới: Đọc câu ví dụ ngoại ngữ ở mặt sau (nếu người dùng bật & có câu ví dụ hợp lệ)
+            if (!latestStateRef.current.isFlipLocked) {
+              syncFlipState(true);
+              if (!(await smartWait(600))) break;
+            }
+
+            if (!(await smartSpeakForeign(textToSpeak, activeLang, settings))) {
+              break;
+            }
+
             if (foreignExampleText) {
+              if (!(await smartWait(350))) break;
               if (
                 !(await smartSpeakForeign(
                   foreignExampleText,
@@ -1793,79 +1911,116 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
 
             if (!(await smartWait(settings?.delayFlip || 2000))) break;
           } else {
-            // Đang khóa lật: vẫn có thể đọc ví dụ nếu bật chế độ nghe sâu
-            if (foreignExampleText) {
-              if (
-                !(await smartSpeakForeign(
-                  foreignExampleText,
-                  activeLang,
-                  settings
-                ))
-              ) {
-                break;
-              }
+            // Chế độ mặc định "Từ trước -> Nghĩa sau"
+            if (!(await smartSpeakForeign(textToSpeak, activeLang, settings))) {
+              break;
             }
-            if (!(await smartWait(settings?.delayFlip || 2000))) break;
+
+            if (!(await smartWait(settings?.delayAfterRead || 1000))) break;
+
+            if (!latestStateRef.current.isFlipLocked) {
+              syncFlipState(true);
+              if (!(await smartWait(600))) break;
+
+              if (foreignExampleText) {
+                if (
+                  !(await smartSpeakForeign(
+                    foreignExampleText,
+                    activeLang,
+                    settings
+                  ))
+                ) {
+                  break;
+                }
+              }
+
+              if (!(await smartWait(settings?.delayFlip || 2000))) break;
+            } else {
+              if (foreignExampleText) {
+                if (
+                  !(await smartSpeakForeign(
+                    foreignExampleText,
+                    activeLang,
+                    settings
+                  ))
+                ) {
+                  break;
+                }
+              }
+              if (!(await smartWait(settings?.delayFlip || 2000))) break;
+            }
+          }
+
+          // 4. Nghỉ giữa các lần lặp
+          if (i < repeatCount - 1) {
+            if (!isSessionValid()) break;
+            if (!latestStateRef.current.isFlipLocked) {
+              syncFlipState(false);
+              if (!(await smartWait(600))) break;
+            }
+            if (!(await smartWait(800))) break;
           }
         }
 
-        // 4. Nghỉ giữa các lần lặp
-        if (i < repeatCount - 1) {
-          if (!isSessionValid()) break;
-          if (!latestStateRef.current.isFlipLocked) {
-            setIsFlipped(false);
-            if (!(await smartWait(600))) break;
-          }
-          if (!(await smartWait(800))) break;
-        }
-      }
+        // --- CHUYỂN THẺ ---
+        if (!isSessionValid()) break;
 
-      // --- CHUYỂN THẺ ---
-      if (isSessionValid()) {
-        if (latestStateRef.current.isFlipped) {
-          setIsFlipped(false);
-          if (!(await smartWait(600))) return;
+        if (localFlipped || latestStateRef.current.isFlipped) {
+          syncFlipState(false);
+          if (!(await smartWait(600))) break;
         }
-        if (!(await smartWait(settings?.delayNext || 1500))) return;
-        if (!isSessionValid()) return;
+        if (!(await smartWait(settings?.delayNext || 1500))) break;
+        if (!isSessionValid()) break;
 
-        isLoopRunning.current = false;
-        advanceNextCard();
+        advanceToNextCard();
+        if (!useBackgroundEngine) {
+          return;
+        }
       }
     } catch (e) {
       console.error('AutoPlay Error:', e);
-      isLoopRunning.current = false;
     } finally {
       if (autoPlaySessionRef.current === sessionId) {
-        if (!isMountedRef.current || !latestStateRef?.current?.isAutoPlaying) {
-          isLoopRunning.current = false;
-        }
+        isLoopRunning.current = false;
+        bgLoopActiveRef.current = false;
       }
     }
   }, [latestStateRef, setIsFlipped, setIsContentHidden, wait]);
 
-  // [EFFECT MASTER] - Khóa chặt dependency [isAutoPlaying, currentCardIndex] theo đúng Block 6.2 gốc
+  // [EFFECT MASTER] - Đồng bộ chuẩn với vòng lặp tự hành Ver 2.0 (không cắt phiên khi tự chuyển thẻ)
   useEffect(() => {
-    cancelPendingAutoPlayWait();
-
     if (isAutoPlaying) {
-      // Tăng phiên để hủy mọi bước chờ của thẻ cũ NHƯNG không gọi stop() để giữ phiên Audio nền trên iOS/Android
-      autoPlaySessionRef.current += 1;
-      isLoopRunning.current = false;
-      runAutoPlay();
-    } else {
-      autoPlaySessionRef.current += 1;
-      isLoopRunning.current = false;
-      setIsContentHidden(false);
-      BackgroundAudioEngine.stop();
-      if (typeof callbacksRef.current?.stopSpeaking === 'function') {
-        callbacksRef.current.stopSpeaking();
+      // Nếu vòng lặp nền tự hành ĐANG CHẠY và React vừa commit đúng chỉ số thẻ nội bộ -> GIỮ NGUYÊN PHIÊN!
+      if (
+        isLoopRunning.current &&
+        bgLoopActiveRef.current &&
+        currentCardIndex === currentLoopIndexRef.current
+      ) {
+        return undefined;
       }
+
+      // Người dùng vừa bấm Play hoặc chủ động bấm Next/Prev/Jump/Màn hình khóa -> chuyển ngay sang thẻ mới
+      cancelPendingAutoPlayWait();
+      autoPlaySessionRef.current += 1;
+      isLoopRunning.current = false;
+      bgLoopActiveRef.current = false;
+      currentLoopIndexRef.current = currentCardIndex;
+      runAutoPlay();
+      return undefined;
     }
 
-    return () => {
-      cancelPendingAutoPlayWait();
-    };
+    cancelPendingAutoPlayWait();
+    autoPlaySessionRef.current += 1;
+    isLoopRunning.current = false;
+    bgLoopActiveRef.current = false;
+    currentLoopIndexRef.current = -1;
+    setIsContentHidden(false);
+    BackgroundAudioEngine.stop();
+    if (typeof callbacksRef.current?.stopSpeaking === 'function') {
+      callbacksRef.current.stopSpeaking();
+    }
+
+    return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAutoPlaying, currentCardIndex]);
 
@@ -2696,7 +2851,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
             waitSec: 0,
             pauseReason: getPauseReasonNow()
           });
-          // Thoát vòng lặp gọn gàng (0% CPU) — useEffect sẽ gọi Auto-Resume khi cổng mở lại
           break;
         }
 
@@ -2741,10 +2895,8 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
 
           const target = snap.firstUnskippedMissingCard;
 
-          // Hết thẻ chưa bỏ qua trong Vòng N -> đánh giá Standby vs Vòng N+1
           if (!target) {
             if (snap.enrichableCount === 0) {
-              // Đủ 100% bộ thẻ -> GIỮ CÔNG TẮC 2 BẬT & vào Standby 0% CPU
               passSkippedRef.current.clear();
               stagnantPassCountRef.current = 0;
               passSuccessCountRef.current = 0;
@@ -2762,7 +2914,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
               break;
             }
 
-            // Vẫn còn thẻ bị nghẽn/lỗi từ Vòng N -> mở khóa sang Vòng N+1!
             const hadProgressInPass = passSuccessCountRef.current > 0;
             passSkippedRef.current.clear();
             passNumberRef.current += 1;
@@ -2783,7 +2934,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
               });
               await cancellableQueueDelay(ENRICH_COOLDOWN_MS, 'enrich');
             } else {
-              // Vòng trắng tay (0 thẻ thành công) -> giãn nhịp 5s -> 15s -> 30s -> 60s chống đốt RPD
               const backoffIdx = Math.min(
                 stagnantPassCountRef.current,
                 STAGNANT_BACKOFF_SCHEDULE_MS.length - 1
@@ -2801,7 +2951,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
             continue;
           }
 
-          // Thực thi đúng 1 thẻ duy nhất (trần 20s, priority: 'background', skipPostDelay: true)
           updateWorkerStatus({
             status: 'enriching',
             mode: 'all',
@@ -2848,7 +2997,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
                 stagnantPassCountRef.current = 0;
                 zeroDeltaAttemptsRef.current.delete(target.cardKey);
               } else {
-                // [F13] AI trả về 200 OK nhưng không cải thiện được thêm trường nào
                 const attempts =
                   (zeroDeltaAttemptsRef.current.get(target.cardKey) || 0) + 1;
                 zeroDeltaAttemptsRef.current.set(target.cardKey, attempts);
@@ -2861,8 +3009,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
                 }
               }
             } else {
-              // [VER 1.6 - LỚP 2: ZERO-FREEZE GUARDRAIL]
-              // Đảm bảo tuyệt đối không lặp Microtask 0ms khi thẻ bị bỏ qua không gọi API
               passSkippedRef.current.add(target.cardKey);
               if (!processingCardsRef?.current?.has(target.cardKey)) {
                 const attempts =
@@ -2879,7 +3025,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
               yieldedInIteration = true;
             }
           } catch (err) {
-            // Hủy chủ động (tắt công tắc / đổi ngữ cảnh / unmount) -> thoát ngay 0ms
             if (
               isAbortError(err) ||
               workerSessionRef.current !== sessionId ||
@@ -2892,7 +3037,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
             if (errMsg.includes('GLOBAL_PAUSE')) {
               hitGlobalPause = true;
             } else {
-              // Quá hạn 20s (REQUEST_TIMEOUT) hoặc lỗi mạng/429/503 -> bỏ qua trong vòng N, tự thử lại vòng N+1!
               passSkippedRef.current.add(target.cardKey);
               shouldCooldownAfter = true;
               console.warn(
@@ -2916,7 +3060,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
           }
 
           if (isSoftPausedNow()) {
-            // Cổng Soft-Pause vừa đóng trong lúc thẻ đang bay -> vòng lặp kế tiếp tự chuyển sang 'paused'
             continue;
           }
 
@@ -2967,7 +3110,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
           break;
         }
 
-        // Chờ đủ thời gian Dwell 900ms nếu người dùng vừa chuyển thẻ (0ms nếu vừa bật Công tắc 1)
         const remainingDwellMs = smartDwellUntilRef.current - Date.now();
         if (remainingDwellMs > 0) {
           updateWorkerStatus({
@@ -2996,7 +3138,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
             ? liveState.currentCardIndex
             : 0;
 
-        // Cửa sổ động [hiện tại, +1, +2]
         /** @type {{ card: any, cardIndex: number, cardKey: string, missing: string[] } | null} */
         let smartTarget = null;
         const lookahead = Math.min(2, activeCards.length - 1);
@@ -3104,7 +3245,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
               }
             }
           } else {
-            // [VER 1.6 - LỚP 2: ZERO-FREEZE GUARDRAIL CHO CÔNG TẮC 1]
             smartSkippedRef.current.add(smartTarget.cardKey);
             if (!processingCardsRef?.current?.has(smartTarget.cardKey)) {
               const attempts =
@@ -3270,7 +3410,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
     prevSoftPausedRef.current = nowPaused;
 
     if (nowPaused && !wasPaused) {
-      // Hủy ngay các timer chờ của Worker ngầm để nhường băng thông 0ms
       cancelSleepTimersByChannel('dwell');
       cancelSleepTimersByChannel('enrich');
       const liveCore = coreRef.current || {};
@@ -3294,7 +3433,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         });
       }
     } else if (!nowPaused && wasPaused) {
-      // Vừa đóng Modal chắn hoặc xong tác vụ tương tác -> áp dụng nghỉ 1.5s trước khi Auto-Resume
       needsResumeCooldownRef.current = true;
     }
   }, [
@@ -3317,7 +3455,6 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
         hasEffectiveApiKey
     );
 
-    // 1. Cả 2 công tắc đều TẮT (hoặc thoát Learn / mất Key) -> Dừng ngay 0ms
     if (!isAllActive && !isSmartActive) {
       prevSmartModeRef.current = false;
       prevSmartIndexRef.current = currentCardIndex;
@@ -3325,33 +3462,28 @@ export const useAiLogic = (core, latestStateRef, callbacks = {}) => {
       return undefined;
     }
 
-    // 2. Xử lý Dwell 900ms vs 0ms cho Công tắc 1 (PA 1)
     if (isSmartActive) {
       const justTurnedOnSmart = !prevSmartModeRef.current;
       const indexChanged = prevSmartIndexRef.current !== currentCardIndex;
 
       if (justTurnedOnSmart) {
-        smartDwellUntilRef.current = 0; // Tinh chỉnh 1: vừa bấm bật -> chạy ngay 0ms!
+        smartDwellUntilRef.current = 0;
         smartSkippedRef.current.clear();
       } else if (indexChanged) {
-        smartDwellUntilRef.current = Date.now() + SMART_DWELL_MS; // Đổi thẻ -> đợi dừng chân 900ms!
+        smartDwellUntilRef.current = Date.now() + SMART_DWELL_MS;
         cancelSleepTimersByChannel('dwell');
       }
       prevSmartModeRef.current = true;
       prevSmartIndexRef.current = currentCardIndex;
     } else {
-      // Công tắc 2 đang BẬT: Độc lập hoàn toàn với currentCardIndex & Shuffle!
       prevSmartModeRef.current = false;
       prevSmartIndexRef.current = currentCardIndex;
     }
 
-    // 3. Nếu đang bị Soft-Pause -> không đánh thức cho đến khi cổng mở lại
     if (isModalBlockingWorker || interactiveAiCountRef.current > 0) {
       return undefined;
     }
 
-    // 4. Trì hoãn 0ms (1 macrotask) để tương thích tuyệt đối React 18 StrictMode double-mount
-    //    mà vẫn đảm bảo chạy tức thì (0ms) ngay khi người dùng bấm công tắc!
     const bootTimer = setTimeout(() => {
       if (!isMountedRef.current) return;
       if (isSoftPausedNow()) return;

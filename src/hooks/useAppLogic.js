@@ -1,22 +1,28 @@
 // ============================================================================
-// FILE 82/85: src/hooks/useAppLogic.js
+// FILE 83/86: src/hooks/useAppLogic.js
 // NGUỒN GỐC: Tầng 6 - Block 6.4 (Main Controller - Version 1.09)
-// PHIÊN BẢN: Ver 1.4
-// NGÀY GIỜ NÂNG CẤP: 03/12/2026 - 22:28 (GMT+7)
+// PHIÊN BẢN: Ver 1.5
+// NGÀY GIỜ NÂNG CẤP: 04/12/2026 - 23:42 (GMT+7)
 // NHIỆM VỤ: "Switchboard" điều phối toàn cục. Hợp nhất AI Logic (6.2),
 //           Data I/O (6.3), Study Progress (6.5), AI Curator (6.6),
 //           Mock Test Logic (6.7) và Exam Pool Logic (6.8).
-//           Nâng cấp Ver 1.4 (Đồng bộ chuẩn API BackgroundAudioEngine Ver 1.1):
-//           1. Sửa dứt điểm 2 lời gọi `BackgroundAudioEngine.setControlHandlers`
-//              -> `BackgroundAudioEngine.setMediaHandlers` khớp 100% hợp đồng
-//              xuất khẩu của `src/services/backgroundAudioEngine.js` (Ver 1.1).
-//           2. Nâng cấp `handleTestBackgroundAudio` thành hàm `async` trả về
-//              `Promise<void>` chờ đúng tiến trình đọc (`speakText` / fallback
-//              `speak`), giúp nút "Nghe thử giọng phát nền" trong `SettingsModal`
-//              khóa chống bấm đúp chính xác và đạt 0 lỗi `tsc --noEmit`.
-//           3. Bảo toàn 100% Ver 1.3 (Universal Background Auto-Play đa nền
-//              tảng, `advanceCardForBackground`, `WakeLock` tự khôi phục,
-//              `V6.0` Công tắc 2, Khiên WAV 15s, Túi Nháp 10/10 & 0/0/0/0 Radar).
+//           Nâng cấp Ver 1.5 (Đại phẫu Ver 2.0 — Single Immortal Loop Audio &
+//           Phương án 1 Hợp nhất Giọng đọc + Bộ Chẩn đoán Diagnostic Probe):
+//           1. Đồng bộ 100% với vòng lặp `while` tự hành của `useAiLogic Ver 1.8`:
+//              `advanceCardForBackground(delta, { bumpSession = false })` trả về
+//              chỉ số thẻ kế tiếp (`nextIdx`), cập nhật đồng bộ `latestStateRef`
+//              ngay 0ms (kể cả khi reshuffle) và CHỈ gọi `bumpSession()` khi
+//              người dùng chủ động chuyển thẻ thủ công / Màn hình khóa (tránh
+//              ngắt sớm `bgToken` khi tự động chuyển thẻ trong nền Safari iOS).
+//           2. Tách riêng Giọng Hệ thống theo ngôn ngữ (`selectedVoice_en` /
+//              `selectedVoice_zh`, tương thích ngược `selectedVoice` cũ) cho cả
+//              `speak()` thủ công lẫn fallback cục bộ.
+//           3. Nâng cấp `handleTestBackgroundAudio` hỗ trợ tham số `customBgVoiceId`
+//              và gọi `BackgroundAudioEngine.probeBackgroundAudio(...)` trả về
+//              kết quả chẩn đoán thật (`{ ok, mode, providerLabel, durationMs,
+//              errorReason, canRunLocked }`) cho `SettingsModal Ver 1.2`.
+//           4. Bảo toàn 100% Ver 1.4 (`V6.0` Công tắc 2, Khiên WAV 15s,
+//              WakeLock tự khôi phục, Túi Nháp 10/10, 0/0/0/0 Radar & 0 tsc).
 // ============================================================================
 
 import { useRef, useEffect, useCallback, useMemo } from 'react';
@@ -24,7 +30,10 @@ import { UI_TEXT } from '@/config/i18n';
 import { STORAGE_KEYS } from '@/config/constants';
 import { Utils } from '@/utils/helpers';
 import { FcDB } from '@/services/db';
-import { BackgroundAudioEngine } from '@/services/backgroundAudioEngine';
+import {
+  BackgroundAudioEngine,
+  DEFAULT_BG_VOICE_BY_LANG
+} from '@/services/backgroundAudioEngine';
 import { useAiLogic } from './useAiLogic';
 import { useDataIO } from './useDataIO';
 import { useStudyProgress } from './useStudyProgress';
@@ -81,6 +90,55 @@ const pickFirstNonEmptyString = (candidates) => {
 };
 
 /**
+ * Đọc mã giọng phát nền cố định (`bgVoice_en` / `bgVoice_zh`) từ cấu hình
+ * @param {Record<string, any> | null | undefined} settingsObj
+ * @param {'en' | 'zh'} lang
+ * @returns {string}
+ */
+const resolveBgVoiceIdFromSettings = (settingsObj, lang) => {
+  const safeLang = lang === 'zh' ? 'zh' : 'en';
+  const key = safeLang === 'zh' ? 'bgVoice_zh' : 'bgVoice_en';
+  const raw = settingsObj?.[key];
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.trim();
+  }
+  return DEFAULT_BG_VOICE_BY_LANG[safeLang];
+};
+
+/**
+ * Đọc tên giọng Hệ thống tách riêng theo ngôn ngữ (`selectedVoice_en` / `selectedVoice_zh`)
+ * có tương thích ngược với khóa `selectedVoice` cũ.
+ * @param {Record<string, any> | null | undefined} settingsObj
+ * @param {'en' | 'zh'} lang
+ * @returns {string}
+ */
+const resolveSystemVoiceNameFromSettings = (settingsObj, lang) => {
+  const safeLang = lang === 'zh' ? 'zh' : 'en';
+  const perLangKey = safeLang === 'zh' ? 'selectedVoice_zh' : 'selectedVoice_en';
+  const perLangVal = settingsObj?.[perLangKey];
+  if (typeof perLangVal === 'string' && perLangVal.trim()) {
+    return perLangVal.trim();
+  }
+  const legacyVal = settingsObj?.selectedVoice;
+  return typeof legacyVal === 'string' ? legacyVal.trim() : '';
+};
+
+/**
+ * Kiểm tra 1 giọng Web Speech có khớp ngôn ngữ mục tiêu ('en' | 'zh') hay không
+ * @param {any} voice
+ * @param {'en' | 'zh'} lang
+ * @returns {boolean}
+ */
+const isVoiceMatchingLang = (voice, lang) => {
+  if (!voice || typeof voice.lang !== 'string') return false;
+  const tag = voice.lang.replace('_', '-').toLowerCase();
+  if (lang === 'zh') {
+    return tag.startsWith('zh') || tag.startsWith('cmn');
+  }
+  return tag.startsWith('en');
+};
+
+/**
  * Chọn giọng đọc cục bộ dự phòng theo ngôn ngữ ngoại ngữ ('en' | 'zh')
  * @param {any[]} voices
  * @param {'en' | 'zh'} lang
@@ -89,14 +147,9 @@ const pickFirstNonEmptyString = (candidates) => {
  */
 const resolveLocalFallbackVoice = (voices, lang, selectedVoiceName = '') => {
   if (!Array.isArray(voices) || voices.length === 0) return null;
-  const prefix = lang === 'zh' ? 'zh' : 'en';
   if (selectedVoiceName) {
     const exact = voices.find(
-      (v) =>
-        v &&
-        v.name === selectedVoiceName &&
-        typeof v.lang === 'string' &&
-        v.lang.toLowerCase().startsWith(prefix)
+      (v) => v && v.name === selectedVoiceName && isVoiceMatchingLang(v, lang)
     );
     if (exact) return exact;
   }
@@ -108,12 +161,7 @@ const resolveLocalFallbackVoice = (voices, lang, selectedVoiceName = '') => {
         typeof v.lang === 'string' &&
         v.lang.replace('_', '-').toLowerCase() === exactLocale
     ) ||
-    voices.find(
-      (v) =>
-        v &&
-        typeof v.lang === 'string' &&
-        v.lang.toLowerCase().startsWith(prefix)
-    ) ||
+    voices.find((v) => isVoiceMatchingLang(v, lang)) ||
     null
   );
 };
@@ -693,7 +741,8 @@ export const useAppLogic = (core) => {
     [settings]
   );
 
-  // Đại phẫu speak(): chốt chặn safeRate/safePitch, smart overload callback & khóa phiên đơn điệu
+  // Đại phẫu speak(): hỗ trợ giọng tách riêng EN/ZH (`selectedVoice_en` / `selectedVoice_zh`),
+  // chốt chặn safeRate/safePitch, smart overload callback & khóa phiên đơn điệu
   const speak = useCallback(
     /**
      * @param {any} text
@@ -813,7 +862,8 @@ export const useAppLogic = (core) => {
         const u = new SpeechSynthesisUtterance(cleanText);
         /** @type {any} */ (window).fc_currentUtterance = u;
 
-        const detectedLang = HANZI_REGEX.test(cleanText) ? 'zh-CN' : 'en-US';
+        const detectedShortLang = HANZI_REGEX.test(cleanText) ? 'zh' : 'en';
+        const detectedLang = detectedShortLang === 'zh' ? 'zh-CN' : 'en-US';
         u.lang = detectedLang;
 
         const availableVoices =
@@ -831,28 +881,15 @@ export const useAppLogic = (core) => {
             : null;
 
         if (!v && availableVoices.length > 0) {
-          const langPrefix = detectedLang.split('-')[0];
-          if (currentSettings.selectedVoice) {
-            const pref = availableVoices.find(
-              (vo) => vo && vo.name === currentSettings.selectedVoice
-            );
-            if (
-              pref &&
-              typeof pref.lang === 'string' &&
-              pref.lang.startsWith(langPrefix)
-            ) {
-              v = pref;
-            }
-          }
-          if (!v) {
-            v =
-              availableVoices.find((x) => x && x.lang === detectedLang) ||
-              availableVoices.find(
-                (x) =>
-                  x && typeof x.lang === 'string' && x.lang.startsWith(langPrefix)
-              ) ||
-              null;
-          }
+          const preferredVoiceName = resolveSystemVoiceNameFromSettings(
+            currentSettings,
+            detectedShortLang
+          );
+          v = resolveLocalFallbackVoice(
+            availableVoices,
+            detectedShortLang,
+            preferredVoiceName
+          );
         }
 
         if (v) u.voice = v;
@@ -913,15 +950,21 @@ export const useAppLogic = (core) => {
     }
   }, [audioTimeoutRef, autoPlayTimeoutRef]);
 
-  // Nghe thử giọng đọc nền đa nền tảng (phục vụ nút Test trong SettingsModal — trả Promise<void> chuẩn)
+  // Nghe thử & Chẩn đoán trực tiếp giọng phát nền đa nền tảng (phục vụ SettingsModal Ver 1.2)
   const handleTestBackgroundAudio = useCallback(
     /**
      * @param {string} [sampleText='']
      * @param {number | null} [customRate=null]
      * @param {string} [customWorkerUrl='']
-     * @returns {Promise<void>}
+     * @param {string} [customBgVoiceId='']
+     * @returns {Promise<{ ok: boolean, mode: 'worker' | 'mp3' | 'system' | 'failed' | 'muted', providerLabel: string, durationMs: number, errorReason: string, canRunLocked: boolean }>}
      */
-    async (sampleText = '', customRate = null, customWorkerUrl = '') => {
+    async (
+      sampleText = '',
+      customRate = null,
+      customWorkerUrl = '',
+      customBgVoiceId = ''
+    ) => {
       const s = latestStateRef.current;
       const activeLang = BackgroundAudioEngine.resolveForeignAudioLang(
         s.lang,
@@ -945,32 +988,71 @@ export const useAppLogic = (core) => {
       const workerUrl =
         typeof customWorkerUrl === 'string' && customWorkerUrl.trim()
           ? customWorkerUrl.trim()
-          : settingsObj.bgTtsWorkerUrl || '';
+          : typeof settingsObj.bgTtsWorkerUrl === 'string'
+          ? settingsObj.bgTtsWorkerUrl.trim()
+          : '';
+      const activeBgVoiceId =
+        typeof customBgVoiceId === 'string' && customBgVoiceId.trim()
+          ? customBgVoiceId.trim()
+          : resolveBgVoiceIdFromSettings(settingsObj, activeLang);
 
-      if (!BackgroundAudioEngine.isSupported()) {
-        await new Promise((resolve) => {
-          speak(cleanText, safeRate, null, () => resolve(undefined));
-        });
-        return;
-      }
-
-      stopShieldImmediately();
-      BackgroundAudioEngine.unlockFromUserGesture();
-      const token = BackgroundAudioEngine.bumpSession();
+      const selectedSysVoiceName = resolveSystemVoiceNameFromSettings(
+        settingsObj,
+        activeLang
+      );
       const fallbackVoice = resolveLocalFallbackVoice(
         voices,
         activeLang,
-        settingsObj.selectedVoice || ''
+        selectedSysVoiceName
       );
 
-      await BackgroundAudioEngine.speakText(cleanText, {
+      if (!BackgroundAudioEngine.isSupported()) {
+        const startedAt = Date.now();
+        await new Promise((resolve) => {
+          speak(cleanText, safeRate, fallbackVoice, () => resolve(undefined));
+        });
+        return {
+          ok: true,
+          mode: 'system',
+          providerLabel: fallbackVoice?.name || 'Giọng Hệ thống',
+          durationMs: Date.now() - startedAt,
+          errorReason: 'Trình duyệt không hỗ trợ Audio Blob nền',
+          canRunLocked: false
+        };
+      }
+
+      stopShieldImmediately();
+
+      if (typeof BackgroundAudioEngine.probeBackgroundAudio === 'function') {
+        return await BackgroundAudioEngine.probeBackgroundAudio(cleanText, {
+          lang: activeLang,
+          rate: safeRate,
+          voiceId: activeBgVoiceId,
+          workerUrl,
+          fallbackVoice
+        });
+      }
+
+      const startedAt = Date.now();
+      BackgroundAudioEngine.unlockFromUserGesture();
+      const token = BackgroundAudioEngine.bumpSession();
+      const ok = await BackgroundAudioEngine.speakText(cleanText, {
         lang: activeLang,
         rate: safeRate,
+        voiceId: activeBgVoiceId,
         workerUrl,
         isMuted: false,
         sessionToken: token,
         fallbackVoice
       });
+      return {
+        ok: Boolean(ok),
+        mode: ok ? (activeBgVoiceId === 'system' ? 'system' : 'mp3') : 'failed',
+        providerLabel: activeBgVoiceId,
+        durationMs: Date.now() - startedAt,
+        errorReason: ok ? '' : 'Không phát được âm thanh thử',
+        canRunLocked: Boolean(ok && activeBgVoiceId !== 'system')
+      };
     },
     [speak, voices]
   );
@@ -1031,16 +1113,29 @@ export const useAppLogic = (core) => {
   }, [clearPendingNavTimeouts, stopSpeaking]);
 
   // ==========================================================================
-  // 3. NAVIGATION (ĐIỀU HƯỚNG THẺ & PLAYBACK CONTROLS ĐA NỀN TẢNG)
+  // 3. NAVIGATION (ĐIỀU HƯỚNG THẺ & PLAYBACK CONTROLS ĐA NỀN TẢNG VER 2.0)
   // ==========================================================================
-  // Chuyển thẻ 0ms KHÔNG gọi stop()/stopSpeaking() để giữ phiên <audio> nền sống liên tục
+  // Chuyển thẻ 0ms KHÔNG gọi stop()/stopSpeaking() để giữ phiên <audio> nền sống liên tục.
+  // - Khi vòng lặp `while` tự hành của `useAiLogic Ver 1.8` gọi `advanceCardForBackground(1)`:
+  //   `bumpSession` = false -> giữ nguyên `bgToken`, trả về `nextIdx` tức thì!
+  // - Khi người dùng bấm Next/Prev thủ công hoặc nút |<< >>| trên Màn hình khóa:
+  //   `bumpSession` = true -> ngắt ngay thẻ đang phát để nhảy sang thẻ mới!
   const advanceCardForBackground = useCallback(
-    /** @param {number} [delta=1] */
-    (delta = 1) => {
+    /**
+     * @param {number} [delta=1]
+     * @param {{ bumpSession?: boolean }} [options={}]
+     * @returns {number | null}
+     */
+    (delta = 1, options = {}) => {
       clearPendingNavTimeouts();
-      BackgroundAudioEngine.bumpSession();
+      if (options?.bumpSession) {
+        BackgroundAudioEngine.bumpSession();
+      }
       setIsFlipped(false);
       setIsContentHidden(false);
+      if (latestStateRef.current) {
+        latestStateRef.current.isFlipped = false;
+      }
 
       const {
         cards: currentCards,
@@ -1048,30 +1143,46 @@ export const useAppLogic = (core) => {
         currentCardIndex: idx
       } = latestStateRef.current;
 
-      if (!Array.isArray(currentCards) || currentCards.length === 0) return;
+      if (!Array.isArray(currentCards) || currentCards.length === 0) {
+        return null;
+      }
 
       const len = currentCards.length;
+      const safeIdx =
+        typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < len
+          ? idx
+          : 0;
+
+      /** @type {number} */
+      let nextIdx = 0;
+
       if (delta < 0) {
-        setCurrentCardIndex(
-          (/** @type {number} */ prev) => (((prev - 1) % len) + len) % len
-        );
-        return;
+        nextIdx = (((safeIdx - 1) % len) + len) % len;
+        latestStateRef.current.currentCardIndex = nextIdx;
+        setCurrentCardIndex(nextIdx);
+        return nextIdx;
       }
 
       if (currentShuffle) {
-        if (idx >= len - 1) {
+        if (safeIdx >= len - 1) {
           const reshuffled = Utils.shuffleArray([...currentCards]);
+          latestStateRef.current.cards = reshuffled;
+          latestStateRef.current.currentCardIndex = 0;
           setCards(reshuffled);
           setCurrentCardIndex(0);
           showToast('Đã đi hết 1 vòng! Đang xáo trộn lại bộ bài.', 'info');
-        } else {
-          setCurrentCardIndex((/** @type {number} */ prev) =>
-            Math.min(prev + 1, len - 1)
-          );
+          return 0;
         }
-      } else {
-        setCurrentCardIndex((/** @type {number} */ prev) => (prev + 1) % len);
+        nextIdx = Math.min(safeIdx + 1, len - 1);
+        latestStateRef.current.currentCardIndex = nextIdx;
+        setCurrentCardIndex(nextIdx);
+        return nextIdx;
       }
+
+      nextIdx = (safeIdx + 1) % len;
+      latestStateRef.current.currentCardIndex = nextIdx;
+      setCurrentCardIndex(nextIdx);
+      return nextIdx;
     },
     [
       clearPendingNavTimeouts,
@@ -1090,7 +1201,7 @@ export const useAppLogic = (core) => {
       s.settings?.backgroundAudioMode !== false &&
       BackgroundAudioEngine.isSupported()
     ) {
-      advanceCardForBackground(1);
+      advanceCardForBackground(1, { bumpSession: true });
       return;
     }
 
@@ -1144,7 +1255,7 @@ export const useAppLogic = (core) => {
       s.settings?.backgroundAudioMode !== false &&
       BackgroundAudioEngine.isSupported()
     ) {
-      advanceCardForBackground(-1);
+      advanceCardForBackground(-1, { bumpSession: true });
       return;
     }
 
@@ -1193,6 +1304,8 @@ export const useAppLogic = (core) => {
         } else {
           stopSpeaking();
         }
+        latestStateRef.current.currentCardIndex = targetIndex;
+        latestStateRef.current.isFlipped = false;
         setCurrentCardIndex(targetIndex);
         setIsFlipped(false);
         setIsContentHidden(false);
@@ -1221,7 +1334,7 @@ export const useAppLogic = (core) => {
           BackgroundAudioEngine.isSupported()
       );
       if (useBgAudio) {
-        // Tắt fc_tingAudio cũ & mở khóa thẻ <audio> duy nhất ngay trong cú chạm Play (iOS/Android/Desktop)
+        // Tắt fc_tingAudio cũ & mở khóa thẻ <audio> bất tử ngay trong cú chạm Play (iOS/Android/Desktop)
         stopShieldImmediately();
         BackgroundAudioEngine.unlockFromUserGesture();
       } else if (!s.isMuted) {
@@ -1282,7 +1395,7 @@ export const useAppLogic = (core) => {
         const s = latestStateRef.current;
         if (s.viewMode !== 'learn') return;
         if (s.isAutoPlaying) {
-          advanceCardForBackground(1);
+          advanceCardForBackground(1, { bumpSession: true });
         } else {
           handleNext();
         }
@@ -1291,13 +1404,13 @@ export const useAppLogic = (core) => {
         const s = latestStateRef.current;
         if (s.viewMode !== 'learn') return;
         if (s.isAutoPlaying) {
-          advanceCardForBackground(-1);
+          advanceCardForBackground(-1, { bumpSession: true });
         } else {
           handlePrev();
         }
       },
       onExternalPause: () => {
-        // Hệ điều hành ngắt âm thanh (cuộc gọi đến, tháo tai nghe, mở app nhạc khác) -> đồng bộ UI về Tạm dừng
+        // Hệ điều hành xác thực đã ngắt âm thanh (cuộc gọi đến, tháo tai nghe, app nhạc khác) -> đồng bộ UI
         if (latestStateRef.current.isAutoPlaying) {
           clearPendingNavTimeouts();
           setIsAutoPlaying(false);
