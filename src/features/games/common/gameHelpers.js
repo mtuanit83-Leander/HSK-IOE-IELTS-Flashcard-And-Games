@@ -1,21 +1,25 @@
 // ============================================================================
-// FILE 48/85: src/features/games/common/gameHelpers.js
+// FILE 49/86: src/features/games/common/gameHelpers.js
 // NGUỒN GỐC: tang_5.js (Rút trích & Chuẩn hóa từ 10 Mini-Games)
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 01/12/2026 - 22:30 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 08/12/2026 - 05:57 (GMT+7)
 // NHIỆM VỤ: Bộ tiện ích dùng chung cho 10 Mini-Games & Khảo thí:
-//           Nâng cấp Ver 1.1 (Nền móng Kỷ luật Thoát ngang toàn hệ thống):
-//           1. handleExitDiscipline trả về boolean (true khi kích hoạt phạt
-//              thoát ngang, false khi bỏ qua) — tương thích ngược 100% 10/10
-//              Mini-Games và đảm bảo không lọt phạt ngay cả khi storage lỗi.
-//           2. Bổ sung normalizeGameTermKey (Unicode NFC) &
-//              avoidImmediateTermInDeck (xoay vòng đầu deckRef chống bốc lại
-//              ngay câu vừa thoát ngang khi bấm Resume).
-//           3. Gia cố resolveActiveApiKey 4 tầng (STORAGE_KEYS.API_KEY ->
-//              fc_apikey legacy -> fc_paid_apikey -> fc_apikey_pool, tự bóc
-//              dấu ngoặc kép JSON nếu có) & khử trùng NFC trong
-//              mergePendingDeckFromCoordinator.
-//           4. Chuẩn hóa JSDoc đầy đủ (0 lỗi tsc --noEmit & 0/0/0/0 Radar).
+//           Nâng cấp Ver 1.2 (Phương án A — Balanced Shuffle + Soft Anti-Repeat):
+//           1. Đại phẫu `applyAntiStreakShuffle` thành động cơ 2 pha bất biến:
+//              - Pha 1: Xáo trộn Fisher-Yates triệt tiêu 100% thiên lệch nguồn
+//                (AI positional bias & học vẹt vị trí RetryBag).
+//              - Pha 2: Roulette Wheel Sampling cân bằng trên cửa sổ trượt
+//                W = 8 câu gần nhất (mẫu số (1 + count)^2, phạt mềm lặp liền
+//                kề alpha = 0.28, cấm tuyệt đối 3 câu liên tiếp X-X-X).
+//           2. Bổ sung tường lửa `hasPositionLockedOption` tự động bảo toàn
+//              thứ tự gốc với phương án phụ thuộc vị trí ("All of the above",
+//              "Both A and B", "Tất cả đều đúng", "以上都是"...).
+//           3. Hỗ trợ tùy chọn `options = { recordOnly, onlyIfEmpty,
+//              windowSize, adjacentPenalty, preserveOrder }` để bảo vệ tuyệt
+//              đối `clickedWrongIndices` khi Resume câu đang làm dở.
+//           4. Tự động đồng bộ lại `data.correctIndex` (nếu tồn tại) trong
+//              `applyAntiStreak` — tương thích ngược 100% cho 10/10 Mini-Games
+//              & Phòng thi (0 lỗi tsc --noEmit & 0/0/0/0 Radar).
 // ============================================================================
 
 import { STORAGE_KEYS } from '@/config/constants';
@@ -172,85 +176,272 @@ export const normalizeLevelAndTopic = (currentLevel, currentTopic, lang = 'en') 
 };
 
 // ============================================================================
-// 2. THUẬT TOÁN "TRỘN CÓ TRÍ NHỚ" (ANTI-STREAK OPTION & WORD SHUFFLER)
+// 2. THUẬT TOÁN "TRỘN CÂN BẰNG CỬA SỔ TRƯỢT & PHẠT MỀM" (PHƯƠNG ÁN A - VER 1.2)
 // ============================================================================
 
+const DEFAULT_BALANCE_WINDOW = 8;
+const DEFAULT_ADJACENT_PENALTY = 0.28;
+
+// Nhận diện phương án phụ thuộc vị trí (All of the above, Both A and B, Tất cả đều đúng, 以上都是...)
+const POSITION_LOCKED_OPTION_REGEX =
+  /(?:\b(?:all|none|both)\s+of\s+(?:the\s+above|these|those)\b|\b(?:both|either|neither)\s+[a-d]\s+(?:and|or|nor)\s+[a-d]\b|\b[a-d]\s*,\s*[a-d]\s*,?\s*and\s+[a-d]\b|\b(?:all|none)\s+(?:are|of\s+them\s+are)\s+(?:correct|true|wrong|false)\b|\btất\s+cả\s+(?:các\s+)?(?:đáp\s+án|phương\s+án|ý|câu)?\s*(?:trên|này)?\s*(?:đều\s+)?(?:đúng|sai)\b|\btất\s+cả\s+(?:các\s+)?(?:đáp\s+án|phương\s+án|ý)\s+trên\b|\bcả\s+(?:[a-d]\s*(?:,|và)\s*[a-d]|hai|2|ba|3)\s*(?:đáp\s+án|phương\s+án|ý|câu)?\s*(?:trên|đều\s+đúng)?\b|\bkhông\s+(?:có\s+)?(?:đáp\s+án|phương\s+án|câu)\s+nào\s+(?:trên\s+)?đúng\b|以上(?:都是|皆是|都对|都不对|均正确|皆非|选项都正确|全对|全错)|全部(?:正确|都对|错误)|[a-d]\s*和\s*[a-d]\s*(?:都对|都正确|皆对))/i;
+
 /**
- * Chống hiện tượng đáp án đúng rơi vào cùng 1 vị trí quá 2 lần liên tiếp.
- * Hỗ trợ cả mảng `options` ([{ text, isCorrect }]) và mảng `words` (['a', 'b', 'c', 'd'] kèm `oddWord`).
- *
- * @param {Array<any>} items Mảng options hoặc mảng words
- * @param {{ current?: number[] } | null | undefined} streakTrackerRef React useRef chứa mảng lịch sử vị trí đúng
- * @param {string | null} [oddWord=null] Từ khác loại (chỉ truyền khi dùng cho game OddOneOut)
- * @returns {Array<any>} Mảng mới đã được kiểm duyệt vị trí
+ * @typedef {Object} AntiStreakOptions
+ * @property {boolean} [recordOnly=false] Chỉ ghi nhận vị trí đáp án đúng hiện tại vào lịch sử, KHÔNG đảo thứ tự (dùng khi Resume câu đang làm dở)
+ * @property {boolean} [onlyIfEmpty=false] Khi recordOnly = true, chỉ ghi nhận nếu lịch sử đang rỗng (tránh ghi đúp khi đã khôi phục answerPosHistory)
+ * @property {number} [windowSize=8] Kích thước cửa sổ trượt cân bằng tần suất A/B/C/D
+ * @property {number} [adjacentPenalty=0.28] Hệ số phạt mềm khi lặp cùng vị trí với câu ngay liền trước
+ * @property {boolean} [preserveOrder=false] Ép giữ nguyên thứ tự mảng đầu vào
  */
-export const applyAntiStreakShuffle = (items, streakTrackerRef, oddWord = null) => {
-  if (!Array.isArray(items) || items.length <= 1) return items;
 
-  const cloned = [...items];
-  let correctIdx = -1;
-
-  if (oddWord !== null && oddWord !== undefined) {
-    const cleanOdd = normalizeGameTermKey(oddWord);
-    correctIdx = cloned.findIndex((w) => normalizeGameTermKey(w) === cleanOdd);
-  } else {
-    correctIdx = cloned.findIndex(
-      (o) => o && (o.isCorrect === true || String(o.isCorrect).toLowerCase() === 'true')
-    );
+/**
+ * Trích xuất văn bản đại diện của một phần tử option hoặc word
+ *
+ * @param {any} item
+ * @returns {string}
+ */
+const extractOptionText = (item) => {
+  if (item === null || item === undefined) return '';
+  if (typeof item === 'string' || typeof item === 'number') return String(item).trim();
+  if (typeof item === 'object') {
+    return String(item.text ?? item.label ?? item.word ?? '').trim();
   }
-
-  if (correctIdx === -1) return cloned;
-
-  const history = Array.isArray(streakTrackerRef?.current) ? streakTrackerRef.current : [];
-  let shuffleCount = 0;
-
-  while (
-    history.length >= 2 &&
-    history[0] === correctIdx &&
-    history[1] === correctIdx &&
-    shuffleCount < 5
-  ) {
-    let swapIdx = Math.floor(Math.random() * cloned.length);
-    while (swapIdx === correctIdx) {
-      swapIdx = Math.floor(Math.random() * cloned.length);
-    }
-    const temp = cloned[correctIdx];
-    cloned[correctIdx] = cloned[swapIdx];
-    cloned[swapIdx] = temp;
-    correctIdx = swapIdx;
-    shuffleCount++;
-  }
-
-  if (streakTrackerRef && typeof streakTrackerRef === 'object') {
-    streakTrackerRef.current = [correctIdx, ...history].slice(0, 2);
-  }
-
-  return cloned;
+  return '';
 };
 
 /**
- * Áp dụng Anti-Streak trực tiếp lên đối tượng câu hỏi `data` (tương thích 100% với tang_5.js).
- * Tự động nhận diện cấu trúc `data.options` hoặc `data.words` + `data.oddWord`.
+ * Kiểm tra mảng phương án có chứa đáp án khóa vị trí cuối (All of the above / Both A and B...) không.
+ *
+ * @param {Array<any>} items
+ * @returns {boolean}
+ */
+export const hasPositionLockedOption = (items) => {
+  if (!Array.isArray(items) || items.length === 0) return false;
+  for (let i = 0; i < items.length; i++) {
+    const text = extractOptionText(items[i]);
+    if (text && POSITION_LOCKED_OPTION_REGEX.test(text)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * Fisher-Yates bất biến cục bộ (dùng Utils.shuffleArray nếu sẵn sàng, tự dự phòng nếu bị mock thiếu)
+ *
+ * @param {Array<any>} arr
+ * @returns {Array<any>}
+ */
+const safeFisherYatesShuffle = (arr) => {
+  if (!Array.isArray(arr) || arr.length <= 1) return Array.isArray(arr) ? [...arr] : [];
+  if (Utils && typeof Utils.shuffleArray === 'function') {
+    return Utils.shuffleArray(arr);
+  }
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
+};
+
+/**
+ * Tìm vị trí đáp án đúng trong mảng options ([{ text, isCorrect }]) hoặc words (kèm oddWord)
+ *
+ * @param {Array<any>} list
+ * @param {string | null} [oddWord=null]
+ * @returns {number}
+ */
+const findCorrectOptionIndex = (list, oddWord = null) => {
+  if (!Array.isArray(list) || list.length === 0) return -1;
+  if (oddWord !== null && oddWord !== undefined) {
+    const cleanOdd = normalizeGameTermKey(oddWord);
+    return list.findIndex((w) => normalizeGameTermKey(extractOptionText(w)) === cleanOdd);
+  }
+  return list.findIndex(
+    (o) => o && (o.isCorrect === true || String(o.isCorrect).toLowerCase() === 'true')
+  );
+};
+
+/**
+ * Thuật toán Trộn Cân bằng Cửa sổ Trượt + Phạt mềm Lặp liền kề (Phương án A - Ver 1.2):
+ * - Pha 1: Xáo trộn đều Fisher-Yates xóa sạch 100% thiên lệch nguồn (AI / RetryBag).
+ * - Pha 2: Roulette Wheel Sampling chọn vị trí đích cho đáp án đúng dựa trên lịch sử W = 8 câu:
+ *   + Cấm tuyệt đối 3 câu liên tiếp cùng 1 vị trí (X -> X -> X có trọng số = 0).
+ *   + Phạt mềm lặp liền kề X -> X bằng hệ số alpha = 0.28 (~8.5% - 9.5% ở trạng thái dừng).
+ *   + Cân bằng tần suất A/B/C/D theo trọng số nghịch đảo bình phương 1 / (1 + count_i)^2.
+ * - Tự bảo toàn thứ tự khi gặp phương án khóa vị trí cuối hoặc chế độ `recordOnly` (Resume).
+ *
+ * @param {Array<any>} items Mảng options hoặc mảng words
+ * @param {{ current?: number[] } | null | undefined} streakTrackerRef React useRef chứa lịch sử vị trí đúng (mới nhất ở index 0)
+ * @param {string | null} [oddWord=null] Từ khác loại (chỉ truyền khi dùng cho game OddOneOut)
+ * @param {AntiStreakOptions} [options={}] Tùy chọn nâng cao (mặc định an toàn cho mọi caller cũ)
+ * @returns {Array<any>} Mảng mới đã được trộn cân bằng
+ */
+export const applyAntiStreakShuffle = (
+  items,
+  streakTrackerRef,
+  oddWord = null,
+  options = {}
+) => {
+  if (!Array.isArray(items) || items.length <= 1) return items;
+
+  const opts = options && typeof options === 'object' ? options : {};
+  const recordOnly = Boolean(opts.recordOnly);
+  const onlyIfEmpty = Boolean(opts.onlyIfEmpty);
+  const preserveOrder = Boolean(opts.preserveOrder);
+  const rawWindow = Number(opts.windowSize);
+  const safeWindow =
+    Number.isFinite(rawWindow) && rawWindow >= 2
+      ? Math.min(20, Math.floor(rawWindow))
+      : DEFAULT_BALANCE_WINDOW;
+  const rawPenalty = Number(opts.adjacentPenalty);
+  const safeAdjPenalty =
+    Number.isFinite(rawPenalty) && rawPenalty >= 0 && rawPenalty <= 1
+      ? rawPenalty
+      : DEFAULT_ADJACENT_PENALTY;
+
+  const working = [...items];
+  const initialCorrectIdx = findCorrectOptionIndex(working, oddWord);
+  if (initialCorrectIdx === -1) return working;
+
+  const rawHistory = Array.isArray(streakTrackerRef?.current) ? streakTrackerRef.current : [];
+  const history = rawHistory
+    .map((v) => Number(v))
+    .filter((v) => Number.isInteger(v) && v >= 0)
+    .slice(0, safeWindow);
+
+  // Tường lửa bảo toàn thứ tự (Resume câu đang làm dở / preserveOrder / "All of the above")
+  if (recordOnly || preserveOrder || hasPositionLockedOption(working)) {
+    if (streakTrackerRef && typeof streakTrackerRef === 'object') {
+      if (!(onlyIfEmpty && history.length > 0)) {
+        streakTrackerRef.current = [initialCorrectIdx, ...history].slice(0, safeWindow);
+      }
+    }
+    return working;
+  }
+
+  // PHA 1: Xáo trộn đều Fisher-Yates triệt tiêu 100% thiên lệch nguồn & học vẹt vị trí 3 đáp án nhiễu
+  const shuffled = safeFisherYatesShuffle(working);
+  let correctIdx = findCorrectOptionIndex(shuffled, oddWord);
+  if (correctIdx === -1) return shuffled;
+
+  // PHA 2: Tính trọng số cân bằng trên cửa sổ W = 8 câu & bốc vị trí đích bằng Roulette Wheel
+  const n = shuffled.length;
+  const counts = new Array(n).fill(0);
+  for (let k = 0; k < history.length; k++) {
+    const pos = history[k];
+    if (pos >= 0 && pos < n) {
+      counts[pos] += 1;
+    }
+  }
+
+  const lastPos = history.length >= 1 ? history[0] : -1;
+  const prevPos = history.length >= 2 ? history[1] : -1;
+  // Cấm tuyệt đối 3 câu liên tiếp cùng 1 vị trí (X -> X -> X)
+  const forbiddenPos = lastPos >= 0 && lastPos === prevPos ? lastPos : -1;
+
+  const weights = new Array(n).fill(0);
+  let totalWeight = 0;
+
+  for (let i = 0; i < n; i++) {
+    if (i === forbiddenPos) {
+      weights[i] = 0;
+      continue;
+    }
+    const adjFactor = i === lastPos ? safeAdjPenalty : 1;
+    const denom = (1 + counts[i]) * (1 + counts[i]);
+    const w = adjFactor / denom;
+    weights[i] = w;
+    totalWeight += w;
+  }
+
+  let targetIdx = correctIdx;
+  if (totalWeight > 0) {
+    let roll = Math.random() * totalWeight;
+    targetIdx = -1;
+    for (let i = 0; i < n; i++) {
+      if (weights[i] <= 0) continue;
+      roll -= weights[i];
+      if (roll <= 0) {
+        targetIdx = i;
+        break;
+      }
+    }
+    // Chốt chặn sai số làm tròn dấu phẩy động: chọn phần tử hợp lệ có trọng số > 0
+    if (targetIdx < 0 || weights[targetIdx] <= 0) {
+      for (let i = n - 1; i >= 0; i--) {
+        if (weights[i] > 0) {
+          targetIdx = i;
+          break;
+        }
+      }
+    }
+    if (targetIdx < 0) targetIdx = correctIdx;
+  }
+
+  if (targetIdx !== correctIdx) {
+    const temp = shuffled[correctIdx];
+    shuffled[correctIdx] = shuffled[targetIdx];
+    shuffled[targetIdx] = temp;
+    correctIdx = targetIdx;
+  }
+
+  if (streakTrackerRef && typeof streakTrackerRef === 'object') {
+    streakTrackerRef.current = [correctIdx, ...history].slice(0, safeWindow);
+  }
+
+  return shuffled;
+};
+
+/**
+ * Áp dụng Balanced Shuffle + Soft Anti-Repeat trực tiếp lên đối tượng câu hỏi `data`.
+ * Tự động nhận diện `data.options` hoặc `data.words` + `data.oddWord` và đồng bộ `data.correctIndex` (nếu có).
  *
  * @param {any} data
  * @param {{ current?: number[] } | null | undefined} streakTrackerRef
+ * @param {AntiStreakOptions} [options={}]
  * @returns {any}
  */
-export const applyAntiStreak = (data, streakTrackerRef) => {
+export const applyAntiStreak = (data, streakTrackerRef, options = {}) => {
   if (!data || typeof data !== 'object') return data;
 
   if (Array.isArray(data.options) && data.options.length > 1) {
-    return {
+    const nextOptions = applyAntiStreakShuffle(data.options, streakTrackerRef, null, options);
+    const nextData = {
       ...data,
-      options: applyAntiStreakShuffle(data.options, streakTrackerRef)
+      options: nextOptions
     };
+    if (typeof data.correctIndex === 'number') {
+      const nextCorrectIdx = findCorrectOptionIndex(nextOptions, null);
+      if (nextCorrectIdx >= 0) {
+        nextData.correctIndex = nextCorrectIdx;
+      }
+    }
+    return nextData;
   }
 
   if (Array.isArray(data.words) && data.oddWord && data.words.length > 1) {
-    return {
+    const nextWords = applyAntiStreakShuffle(
+      data.words,
+      streakTrackerRef,
+      data.oddWord,
+      options
+    );
+    const nextData = {
       ...data,
-      words: applyAntiStreakShuffle(data.words, streakTrackerRef, data.oddWord)
+      words: nextWords
     };
+    if (typeof data.correctIndex === 'number') {
+      const nextOddIdx = findCorrectOptionIndex(nextWords, data.oddWord);
+      if (nextOddIdx >= 0) {
+        nextData.correctIndex = nextOddIdx;
+      }
+    }
+    return nextData;
   }
 
   return data;
@@ -284,7 +475,7 @@ export const createMistakePayload = (question, gameType = 'quiz', extraTags = []
     const underlinedTarget = targetWord
       ? targetWord
           .split('')
-          .map((ch) => ch + '\u0332')
+          .map((/** @type {string} */ ch) => ch + '\u0332')
           .join('')
       : '';
     const sentenceWithUnderline = displaySentence.includes('[__________]')
@@ -312,7 +503,7 @@ export const createMistakePayload = (question, gameType = 'quiz', extraTags = []
     const underlinedCorrection = correction
       ? correction
           .split('')
-          .map((ch) => ch + '\u0332')
+          .map((/** @type {string} */ ch) => ch + '\u0332')
           .join('')
       : '';
     const sentenceWithUnderline =
@@ -356,13 +547,16 @@ export const createMistakePayload = (question, gameType = 'quiz', extraTags = []
   // 4. Game Vua Ngữ Âm (Pronunciation)
   if (typeKey.includes('pronunciation')) {
     const options = Array.isArray(question.options) ? question.options : [];
-    const correctOpt = options.find((o) => o && o.isCorrect);
+    const correctOpt = options.find((/** @type {any} */ o) => o && o.isCorrect);
     const cleanTerm = correctOpt ? correctOpt.text : question.term || '';
 
     return {
       id: baseId,
       type: 'mistake',
-      term: options.length > 0 ? options.map((o) => o.text).join(' • ') : cleanTerm,
+      term:
+        options.length > 0
+          ? options.map((/** @type {any} */ o) => o.text).join(' • ')
+          : cleanTerm,
       definition: `Phát âm khác: ${cleanTerm}`,
       analysis: question.definition || question.explanation || 'Câu hỏi phân biệt ngữ âm',
       tags,
@@ -373,7 +567,7 @@ export const createMistakePayload = (question, gameType = 'quiz', extraTags = []
   // 5. Game Đôi Tai Vàng (Listening)
   if (typeKey.includes('listening')) {
     const options = Array.isArray(question.options) ? question.options : [];
-    const correctOpt = options.find((o) => o && o.isCorrect);
+    const correctOpt = options.find((/** @type {any} */ o) => o && o.isCorrect);
     const ansText = correctOpt ? correctOpt.text : 'Chưa rõ';
 
     return {
@@ -582,6 +776,7 @@ export const avoidImmediateTermInDeck = (deck, termToAvoid = '') => {
   const avoidKey = normalizeGameTermKey(termToAvoid);
   if (!avoidKey) return [...deck];
 
+  /** @param {any} item */
   const isSameTerm = (item) => {
     if (!item || typeof item !== 'object') return false;
     const tKey = normalizeGameTermKey(item.term);
@@ -785,6 +980,7 @@ export const GameHelpers = {
   resolveActiveApiKey,
   getSafeLevelString,
   normalizeLevelAndTopic,
+  hasPositionLockedOption,
   applyAntiStreakShuffle,
   applyAntiStreak,
   createMistakePayload,

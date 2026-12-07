@@ -1,26 +1,28 @@
 // ============================================================================
-// FILE 26/85: src/engines/exam/index.js
+// FILE 27/86: src/engines/exam/index.js
 // NGUỒN GỐC: Tầng 2 - Block 2.7d (The Core Hydrator V3.0)
-// PHIÊN BẢN: Ver 1.3
-// NGÀY GIỜ NÂNG CẤP: 30/11/2026 - 23:36 (GMT+7)
+// PHIÊN BẢN: Ver 1.4
+// NGÀY GIỜ NÂNG CẤP: 08/12/2026 - 06:01 (GMT+7)
 // NHIỆM VỤ: Tổng công trình sư khảo thí hợp nhất ExamMemory, ExamFallback,
 //           ExamNormalizer; điều phối nạp câu hỏi nguyên tử (hydrateQuestion)
 //           và cứu hộ JIT 0ms (getEmergencyFallback) chuẩn hóa cho cả Mock Test
 //           lẫn 10 Mini-Games.
-//           Nâng cấp Ver 1.3 (Diệt tận gốc lỗi 4 đáp án Tiếng Anh ở Normal):
-//           1. Thu hẹp nhánh miễn trừ isClozeGrammarMcq trong ensureMcqOrientation
-//              CHỈ áp dụng khi câu hỏi thực sự có chỗ trống (hasBlankInPrompt),
-//              không miễn trừ chung chung theo isGrammarContext.
-//           2. Tích hợp thuật toán Kiểm định 3 Tín hiệu (hasEnglishMorphologyFingerprint)
-//              phát hiện chính xác 4 đáp án Tiếng Anh ở chiều Normal (!expectForeign)
-//              mà KHÔNG bắt nhầm (0% False Positive) từ Tiếng Việt không dấu
-//              (VD: "Con voi", "Hoa sen", "Xanh lam", "Con ong").
-//           3. Khi phát hiện lệch ngôn ngữ ở Normal: tự động tái tạo 4 đáp án
-//              Tiếng Việt sạch nếu `definition` hợp lệ; trường hợp chính `definition`
-//              cũng bị AI trả bằng Tiếng Anh -> gắn cờ `_orientationCorrupted` để
-//              validateRawQuestionData từ chối đạn hỏng và buộc đúc lại sạch.
-//           4. Bảo toàn 100% Ver 1.2: 0 Radar (R05/R06A/R06B), 0 lỗi tsc --noEmit,
-//              S14/S15 & đồng bộ xóa tại chỗ _volatileMemory.
+//           Nâng cấp Ver 1.4 (Phương án A — Triệt tiêu 100% Thiên lệch Nguồn):
+//           1. Đại phẫu `selectUpToFourPreservingCorrect`: LUÔN xáo trộn đều
+//              Fisher-Yates kể cả khi mảng có `<= 4` phương án (xóa sạch
+//              positional bias của Gemini & Offline Pool), đồng thời gắn
+//              tường lửa `hasPositionLockedOption` bảo toàn thứ tự khi gặp
+//              phương án phụ thuộc vị trí ("All of the above", "Both A and B",
+//              "Tất cả đều đúng", "以上都是"...).
+//           2. Bổ sung bộ trộn sạch `shuffleChoicesByQuestionType` phủ kín
+//              `IOE_PRONUNCIATION`, `IOE_LISTENING`, `IOE_ODD_ONE_OUT`, MCQ
+//              Offline Pool Hit, Reading MCQ con và cứu hộ tĩnh `pullStaticFallback`
+//              — đồng thời miễn trừ tuyệt đối `TFNG` (`True / False / Not Given`).
+//           3. Xáo trộn sạch chốt chặn cuối cùng `fallbackBase.options` trong
+//              `getEmergencyFallback` để không bao giờ kẹt đáp án đúng ở A.
+//           4. Bảo toàn 100% Ver 1.3: Kiểm định 3 Tín hiệu Normal/Reverse,
+//              0 Radar (R05/R06A/R06B), 0 lỗi tsc --noEmit & đồng bộ xóa tại chỗ
+//              `_volatileMemory`.
 // ============================================================================
 
 import { FcDB } from '../../services/db.js';
@@ -59,6 +61,10 @@ const INVALID_IMAGE_KEYWORDS = new Set([
   'empty',
   '-'
 ]);
+
+// Tường lửa nhận diện phương án phụ thuộc vị trí (All of the above, Both A and B, Tất cả đều đúng, 以上都是...)
+const POSITION_LOCKED_OPTION_REGEX =
+  /(?:\b(?:all|none|both)\s+of\s+(?:the\s+above|these|those)\b|\b(?:both|either|neither)\s+[a-d]\s+(?:and|or|nor)\s+[a-d]\b|\b[a-d]\s*,\s*[a-d]\s*,?\s*and\s+[a-d]\b|\b(?:all|none)\s+(?:are|of\s+them\s+are)\s+(?:correct|true|wrong|false)\b|\btất\s+cả\s+(?:các\s+)?(?:đáp\s+án|phương\s+án|ý|câu)?\s*(?:trên|này)?\s*(?:đều\s+)?(?:đúng|sai)\b|\btất\s+cả\s+(?:các\s+)?(?:đáp\s+án|phương\s+án|ý)\s+trên\b|\bcả\s+(?:[a-d]\s*(?:,|và)\s*[a-d]|hai|2|ba|3)\s*(?:đáp\s+án|phương\s+án|ý|câu)?\s*(?:trên|đều\s+đúng)?\b|\bkhông\s+(?:có\s+)?(?:đáp\s+án|phương\s+án|câu)\s+nào\s+(?:trên\s+)?đúng\b|以上(?:都是|皆是|都对|都不对|均正确|皆非|选项都正确|全对|全错)|全部(?:正确|都对|错误)|[a-d]\s*和\s*[a-d]\s*(?:都对|都正确|皆对))/i;
 
 // Bộ dấu vân tay hình thái đặc trưng Tiếng Anh (chống bắt nhầm Tiếng Việt không dấu)
 const EN_NON_VI_LETTER_REGEX = /[fjwz]/i;
@@ -247,6 +253,102 @@ const stripOptionLabelPrefix = (val) =>
  * @returns {string}
  */
 const escapeRegExp = (str) => String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Kiểm tra mảng phương án có chứa đáp án phụ thuộc vị trí ("All of the above", "Both A and B"...) không.
+ * @param {any[]} items
+ * @returns {boolean}
+ */
+const hasPositionLockedOption = (items) => {
+  if (!Array.isArray(items) || items.length === 0) return false;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const text =
+      item && typeof item === 'object'
+        ? String(item.text ?? item.label ?? item.word ?? '').trim()
+        : String(item ?? '').trim();
+    if (text && POSITION_LOCKED_OPTION_REGEX.test(text)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * Nhận diện tập phương án True / False / Not Given để miễn trừ tuyệt đối khỏi việc xáo trộn vị trí.
+ * @param {any[]} options
+ * @returns {boolean}
+ */
+const isTfngOptionSet = (options) => {
+  if (!Array.isArray(options) || options.length < 2 || options.length > 3) return false;
+  const labels = options.map((o) =>
+    normalizeCompare(o && typeof o === 'object' ? o.text ?? o.label : o)
+  );
+  const allowed = new Set(['true', 'false', 'not given', 't', 'f', 'ng', 'notgiven']);
+  return labels.length >= 2 && labels.every((lbl) => allowed.has(lbl));
+};
+
+/**
+ * Xáo trộn sạch mảng phương án (`options` / `words`) theo loại câu hỏi để triệt tiêu 100% thiên lệch nguồn
+ * từ AI, Offline Pool hoặc dữ liệu cứu hộ tĩnh. Miễn trừ tuyệt đối `TFNG` & đáp án khóa vị trí cuối.
+ * @param {any} data
+ * @param {any} rawType
+ * @param {{ isTfng?: boolean }} [opts={}]
+ * @returns {any}
+ */
+const shuffleChoicesByQuestionType = (data, rawType, { isTfng = false } = {}) => {
+  if (!data || typeof data !== 'object') return data;
+
+  const tType = String(rawType || '')
+    .toLowerCase()
+    .trim();
+  if (isTfng || tType.includes('tfng')) return data;
+
+  // Nhánh OddOneOut: xáo trộn mảng `words`
+  if (
+    (tType.includes('odd_one_out') || tType.includes('oddoneout')) &&
+    Array.isArray(data.words) &&
+    data.words.length > 1 &&
+    !hasPositionLockedOption(data.words)
+  ) {
+    data.words = shuffleArray(data.words);
+    if (typeof data.correctIndex === 'number' && data.oddWord) {
+      const oddKey = normalizeCompare(data.oddWord);
+      const nextOddIdx = data.words.findIndex((/** @type {any} */ w) => normalizeCompare(w) === oddKey);
+      if (nextOddIdx >= 0) data.correctIndex = nextOddIdx;
+    }
+    return data;
+  }
+
+  // Nhánh các câu có mảng `options` (Pronunciation, Listening, MCQ, ImageQuiz...)
+  const isOptionsQuestion =
+    tType.includes('pronunciation') ||
+    tType.includes('listening') ||
+    tType.includes('multiple_choice') ||
+    tType.includes('quiz') ||
+    tType.includes('image_quiz') ||
+    tType.includes('imagequiz') ||
+    tType === 'ioe_match';
+
+  if (
+    isOptionsQuestion &&
+    Array.isArray(data.options) &&
+    data.options.length > 1 &&
+    !isTfngOptionSet(data.options) &&
+    !hasPositionLockedOption(data.options)
+  ) {
+    data.options = shuffleArray(data.options);
+    if (typeof data.correctIndex === 'number') {
+      const nextCorrectIdx = data.options.findIndex(
+        (/** @type {any} */ o) =>
+          o && (o.isCorrect === true || String(o.isCorrect).toLowerCase() === 'true')
+      );
+      if (nextCorrectIdx >= 0) data.correctIndex = nextCorrectIdx;
+    }
+  }
+
+  return data;
+};
 
 /**
  * @param {any} text
@@ -665,7 +767,8 @@ const resolvePassageMcqCorrectIndex = (rawOptions, rawCorrectAnswer) => {
   return 0;
 };
 
-// Chọn tối đa 4 phương án nhưng tuyệt đối không bao giờ cắt mất đáp án đúng (slice-safe)
+// Chọn tối đa 4 phương án (không bao giờ cắt mất đáp án đúng) & LUÔN xáo trộn Fisher-Yates
+// để triệt tiêu 100% thiên lệch vị trí nguồn (miễn trừ TFNG & phương án khóa vị trí cuối)
 /**
  * @param {any[]} normalizedOptions
  * @param {number} correctIdx
@@ -674,23 +777,49 @@ const resolvePassageMcqCorrectIndex = (rawOptions, rawCorrectAnswer) => {
 const selectUpToFourPreservingCorrect = (normalizedOptions, correctIdx) => {
   if (!Array.isArray(normalizedOptions) || normalizedOptions.length === 0) return [];
   if (correctIdx < 0 || correctIdx >= normalizedOptions.length) {
-    return normalizedOptions.slice(0, 4);
+    const sliced = normalizedOptions.slice(0, 4);
+    if (isTfngOptionSet(sliced) || hasPositionLockedOption(sliced)) {
+      return sliced;
+    }
+    return shuffleArray(sliced);
   }
   if (normalizedOptions.length <= 4) {
-    return normalizedOptions.map((o, idx) => ({
+    const mapped = normalizedOptions.map((o, idx) => ({
       ...o,
       isCorrect: idx === correctIdx
     }));
+    if (isTfngOptionSet(mapped) || hasPositionLockedOption(mapped)) {
+      return mapped;
+    }
+    return shuffleArray(mapped);
   }
-  const pickedCorrect = { ...normalizedOptions[correctIdx], isCorrect: true };
-  const pickedWrongs = normalizedOptions
-    .filter((_, idx) => idx !== correctIdx)
-    .slice(0, 3)
-    .map((o) => ({ ...o, isCorrect: false }));
-  return shuffleArray([...pickedWrongs, pickedCorrect]);
+
+  // Chọn 4 phương án gồm đáp án đúng + tối đa 3 đáp án nhiễu (giữ chỉ số gốc để phòng trường hợp khóa vị trí)
+  const pickedEntries = normalizedOptions
+    .map((o, idx) => ({
+      origIdx: idx,
+      opt: { ...o, isCorrect: idx === correctIdx }
+    }))
+    .filter((entry) => entry.origIdx === correctIdx);
+
+  for (let i = 0; i < normalizedOptions.length && pickedEntries.length < 4; i++) {
+    if (i === correctIdx) continue;
+    pickedEntries.push({
+      origIdx: i,
+      opt: { ...normalizedOptions[i], isCorrect: false }
+    });
+  }
+
+  pickedEntries.sort((a, b) => a.origIdx - b.origIdx);
+  const selected = pickedEntries.map((entry) => entry.opt);
+
+  if (isTfngOptionSet(selected) || hasPositionLockedOption(selected)) {
+    return selected;
+  }
+  return shuffleArray(selected);
 };
 
-// Trạm Kiểm định & Tự phục hồi Chiều Đáp án 3 Tín hiệu (Ver 1.3 - Chống 4 đáp án Tiếng Anh ở Normal & 0% False Positive Tiếng Việt không dấu)
+// Trạm Kiểm định & Tự phục hồi Chiều Đáp án 3 Tín hiệu (Ver 1.4 - Chống 4 đáp án Tiếng Anh ở Normal & 0% False Positive Tiếng Việt không dấu)
 /**
  * @param {any} data
  * @param {{ targetLang: 'en' | 'zh', isReverse: boolean, isImageQuiz: boolean, isSentenceMode: boolean, isGrammarContext?: boolean, localDeck?: any[] }} opts
@@ -773,10 +902,7 @@ const ensureMcqOrientation = (
       const ansKey = normalizeCompare(data.correctAnswer);
       correctIdx = normalizedOptions.findIndex((o) => normalizeCompare(o.text) === ansKey);
     }
-    data.options =
-      correctIdx !== -1
-        ? selectUpToFourPreservingCorrect(normalizedOptions, correctIdx)
-        : normalizedOptions.slice(0, 4);
+    data.options = selectUpToFourPreservingCorrect(normalizedOptions, correctIdx);
     return data;
   }
 
@@ -961,10 +1087,13 @@ const ensureMcqOrientation = (
       return data;
     }
 
-    finalOptions = shuffleArray([
+    const rebuiltOptions = [
       ...keptWrongs.slice(0, 3),
       { text: expectedCorrectText, isCorrect: true }
-    ]);
+    ];
+    finalOptions = hasPositionLockedOption(rebuiltOptions)
+      ? rebuiltOptions
+      : shuffleArray(rebuiltOptions);
   } else {
     let correctIdx = normalizedOptions.findIndex((o) => normalizeCompare(o.text) === expectedKey);
     if (correctIdx === -1) {
@@ -1628,7 +1757,9 @@ export const ExamEngine = {
             text: String(o || '').trim(),
             isCorrect: idx === correctIdx
           }));
-          tempGeneratedData.options = shuffleArray(mappedOptions);
+          tempGeneratedData.options = hasPositionLockedOption(mappedOptions)
+            ? mappedOptions
+            : shuffleArray(mappedOptions);
           safeMeta.type = 'ioe_multiple_choice';
         }
 
@@ -1705,6 +1836,11 @@ export const ExamEngine = {
                 (!isMinigame &&
                   (tType === 'ioe_multiple_choice' || tType === 'ielts_reading_mcq')),
               localDeck: localDeckForOffline
+            });
+          } else {
+            // Xáo trộn sạch Pronunciation / Listening / OddOneOut lấy từ Kho đề Offline
+            shuffleChoicesByQuestionType(qContent, type, {
+              isTfng: tType.includes('tfng') || safeMeta._subType === 'tfng'
             });
           }
 
@@ -2048,6 +2184,13 @@ export const ExamEngine = {
             );
           }
 
+          // Triệt tiêu 100% thiên lệch vị trí nguồn của AI cho Pronunciation, Listening, OddOneOut...
+          if (!isMcqQuizFlow) {
+            shuffleChoicesByQuestionType(tempGeneratedData, type, {
+              isTfng: tType.includes('tfng') || safeMeta._subType === 'tfng'
+            });
+          }
+
           // Đạn đã vượt qua toàn bộ kiểm định -> Ghi nhận vào bộ nhớ chống lặp
           self._syncMemory(tempGeneratedData, type);
 
@@ -2154,7 +2297,7 @@ export const ExamEngine = {
 
       console.log('[EmergencyFallback] Kích hoạt Cứu hộ Tức thời (JIT) Toàn cục cho: ' + tType);
 
-      // Helper kéo cáp tĩnh theo phân nhánh Mock Test / Mini-Game
+      // Helper kéo cáp tĩnh theo phân nhánh Mock Test / Mini-Game (tự xáo trộn trừ TFNG)
       const pullStaticFallback = () => {
         const resolveFbMinigameType = () => {
           if (tType.includes('match')) return 'match';
@@ -2168,6 +2311,9 @@ export const ExamEngine = {
           if (tType.includes('reading') || Boolean(passageGroup)) return 'reading';
           return 'quiz';
         };
+
+        /** @type {any} */
+        let staticRes = null;
 
         if (!isMinigame && self._generateFallbackData) {
           let mockFbType = safeMeta.type || type;
@@ -2194,12 +2340,12 @@ export const ExamEngine = {
                 isAiGenerated: false
               };
             }
-            return mockRes;
+            staticRes = mockRes;
           }
         }
 
-        if (safeFallback?.getGameReadyFallback) {
-          return safeFallback.getGameReadyFallback(
+        if (!staticRes && safeFallback?.getGameReadyFallback) {
+          staticRes = safeFallback.getGameReadyFallback(
             resolveFbMinigameType(),
             targetLang,
             level,
@@ -2207,15 +2353,21 @@ export const ExamEngine = {
           );
         }
 
-        if (self._generateFallbackData) {
-          return self._generateFallbackData(
+        if (!staticRes && self._generateFallbackData) {
+          staticRes = self._generateFallbackData(
             safeMeta.type || type,
             level,
             effectiveTrack,
             rescueIndex
           );
         }
-        return null;
+
+        if (staticRes && typeof staticRes === 'object') {
+          shuffleChoicesByQuestionType(staticRes, safeMeta.type || type, {
+            isTfng: tType.includes('tfng')
+          });
+        }
+        return staticRes;
       };
 
       // ----------------------------------------------------------------------
@@ -2485,6 +2637,7 @@ export const ExamEngine = {
             ) {
               rescuedData = {
                 ...oddObj,
+                words: shuffleArray(oddObj.words),
                 explanation: oddObj.explanation || 'Dữ liệu ngoại tuyến (Máy chủ AI quá tải).'
               };
             } else {
@@ -2557,7 +2710,7 @@ export const ExamEngine = {
         }
       }
 
-      // Chốt chặn cuối cùng chống sập UI (có đủ image cho image_quiz và khung Mini-game MCQ)
+      // Chốt chặn cuối cùng chống sập UI (xáo trộn sạch fallbackBase.options, đủ image cho image_quiz)
       if (!rescuedData) {
         const isFinalMCQ =
           tType.includes('multiple_choice') ||
@@ -2571,7 +2724,7 @@ export const ExamEngine = {
           term: isZh ? '苹果' : 'Apple',
           definition: 'Quả táo',
           image_keyword: 'fresh red apple on white plate',
-          options: /** @type {any[]} */ ([
+          options: shuffleArray([
             {
               text: isReverse ? (isZh ? '苹果' : 'Apple') : 'Quả táo',
               image_keyword: 'fresh red apple',
