@@ -1,28 +1,25 @@
 // ============================================================================
 // FILE 83/86: src/hooks/useAppLogic.js
 // NGUỒN GỐC: Tầng 6 - Block 6.4 (Main Controller - Version 1.09)
-// PHIÊN BẢN: Ver 1.5
-// NGÀY GIỜ NÂNG CẤP: 04/12/2026 - 23:42 (GMT+7)
-// NHIỆM VỤ: "Switchboard" điều phối toàn cục. Hợp nhất AI Logic (6.2),
-//           Data I/O (6.3), Study Progress (6.5), AI Curator (6.6),
-//           Mock Test Logic (6.7) và Exam Pool Logic (6.8).
-//           Nâng cấp Ver 1.5 (Đại phẫu Ver 2.0 — Single Immortal Loop Audio &
-//           Phương án 1 Hợp nhất Giọng đọc + Bộ Chẩn đoán Diagnostic Probe):
-//           1. Đồng bộ 100% với vòng lặp `while` tự hành của `useAiLogic Ver 1.8`:
-//              `advanceCardForBackground(delta, { bumpSession = false })` trả về
-//              chỉ số thẻ kế tiếp (`nextIdx`), cập nhật đồng bộ `latestStateRef`
-//              ngay 0ms (kể cả khi reshuffle) và CHỈ gọi `bumpSession()` khi
-//              người dùng chủ động chuyển thẻ thủ công / Màn hình khóa (tránh
-//              ngắt sớm `bgToken` khi tự động chuyển thẻ trong nền Safari iOS).
-//           2. Tách riêng Giọng Hệ thống theo ngôn ngữ (`selectedVoice_en` /
-//              `selectedVoice_zh`, tương thích ngược `selectedVoice` cũ) cho cả
-//              `speak()` thủ công lẫn fallback cục bộ.
-//           3. Nâng cấp `handleTestBackgroundAudio` hỗ trợ tham số `customBgVoiceId`
-//              và gọi `BackgroundAudioEngine.probeBackgroundAudio(...)` trả về
-//              kết quả chẩn đoán thật (`{ ok, mode, providerLabel, durationMs,
-//              errorReason, canRunLocked }`) cho `SettingsModal Ver 1.2`.
-//           4. Bảo toàn 100% Ver 1.4 (`V6.0` Công tắc 2, Khiên WAV 15s,
-//              WakeLock tự khôi phục, Túi Nháp 10/10, 0/0/0/0 Radar & 0 tsc).
+// PHIÊN BẢN: Ver 1.6
+// NGÀY GIỜ NÂNG CẤP: 09/12/2026 - 22:50 (GMT+7)
+// NHIỆM VỤ: "Switchboard" điều phối toàn cục. Hợp nhất AI Logic (6.2 - Facade
+//           Sóng 1 Ver 2.0), Data I/O (6.3), Study Progress (6.5), AI Curator
+//           (6.6), Mock Test Logic (6.7) và Exam Pool Logic (6.8).
+//           Nâng cấp Ver 1.6 (Bọc thép Sóng 1 — Diệt triệt để lỗi nhảy số lẻ
+//           `1 -> 3 -> 5...` trong Auto-Play nền):
+//           1. Nâng cấp `advanceCardForBackground(delta, { bumpSession, fromIndex })`
+//              nhận thêm chốt neo tường minh `fromIndex` từ `useAutoPlayEngine.js`:
+//              khi `fromIndex` hợp lệ (`0 <= fromIndex < len`), luôn tính bước
+//              nhảy trực tiếp từ đúng thẻ vừa phát xong (`fromIndex + delta`)
+//              thay vì phụ thuộc gián tiếp vào `latestStateRef.current.currentCardIndex`
+//              — đảm bảo toán học 100% tiến từng thẻ `1 -> 2 -> 3 -> 4 -> 5`,
+//              không bao giờ cộng đúp `+2`.
+//           2. Giữ nguyên tương thích 100% khi không truyền `fromIndex` (bấm
+//              Next/Prev thủ công hoặc nút |<< >>| trên Màn hình khóa).
+//           3. Bảo toàn 100% Ver 1.5 (`selectedVoice_en`/`zh`, `Diagnostic Probe`
+//              có `| 'muted'`, `V6.0` Công tắc 2, Khiên WAV 15s, WakeLock tự
+//              khôi phục, Túi Nháp 10/10, 0/0/0/0 Radar & 0 tsc).
 // ============================================================================
 
 import { useRef, useEffect, useCallback, useMemo } from 'react';
@@ -1116,14 +1113,16 @@ export const useAppLogic = (core) => {
   // 3. NAVIGATION (ĐIỀU HƯỚNG THẺ & PLAYBACK CONTROLS ĐA NỀN TẢNG VER 2.0)
   // ==========================================================================
   // Chuyển thẻ 0ms KHÔNG gọi stop()/stopSpeaking() để giữ phiên <audio> nền sống liên tục.
-  // - Khi vòng lặp `while` tự hành của `useAiLogic Ver 1.8` gọi `advanceCardForBackground(1)`:
-  //   `bumpSession` = false -> giữ nguyên `bgToken`, trả về `nextIdx` tức thì!
+  // - Khi vòng lặp `while` tự hành của `useAutoPlayEngine.js` gọi:
+  //   `advanceCardForBackground(1, { bumpSession: false, fromIndex: loopIndex })`:
+  //   neo cứng bước nhảy từ đúng `fromIndex` vừa phát xong -> tuyệt đối không nhảy cóc `+2`,
+  //   giữ nguyên `bgToken` và trả về `nextIdx` tức thì!
   // - Khi người dùng bấm Next/Prev thủ công hoặc nút |<< >>| trên Màn hình khóa:
   //   `bumpSession` = true -> ngắt ngay thẻ đang phát để nhảy sang thẻ mới!
   const advanceCardForBackground = useCallback(
     /**
      * @param {number} [delta=1]
-     * @param {{ bumpSession?: boolean }} [options={}]
+     * @param {{ bumpSession?: boolean, fromIndex?: number }} [options={}]
      * @returns {number | null}
      */
     (delta = 1, options = {}) => {
@@ -1148,16 +1147,37 @@ export const useAppLogic = (core) => {
       }
 
       const len = currentCards.length;
-      const safeIdx =
-        typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < len
-          ? idx
-          : 0;
+      const safeDelta =
+        typeof delta === 'number' && Number.isInteger(delta) ? delta : 1;
+
+      // Bọc thép chốt neo `fromIndex`: nếu caller truyền chỉ số thẻ vừa phát xong hợp lệ
+      // thì luôn tính bước tiến từ chính mốc đó (diệt hoàn toàn lỗi cộng đúp `+2`).
+      const hasExplicitAnchor =
+        typeof options?.fromIndex === 'number' &&
+        Number.isInteger(options.fromIndex) &&
+        options.fromIndex >= 0 &&
+        options.fromIndex < len;
+
+      const safeIdx = hasExplicitAnchor
+        ? /** @type {number} */ (options.fromIndex)
+        : typeof idx === 'number' &&
+          Number.isInteger(idx) &&
+          idx >= 0 &&
+          idx < len
+        ? idx
+        : 0;
+
+      if (safeDelta === 0) {
+        latestStateRef.current.currentCardIndex = safeIdx;
+        setCurrentCardIndex(safeIdx);
+        return safeIdx;
+      }
 
       /** @type {number} */
       let nextIdx = 0;
 
-      if (delta < 0) {
-        nextIdx = (((safeIdx - 1) % len) + len) % len;
+      if (safeDelta < 0) {
+        nextIdx = (((safeIdx + safeDelta) % len) + len) % len;
         latestStateRef.current.currentCardIndex = nextIdx;
         setCurrentCardIndex(nextIdx);
         return nextIdx;
@@ -1173,13 +1193,13 @@ export const useAppLogic = (core) => {
           showToast('Đã đi hết 1 vòng! Đang xáo trộn lại bộ bài.', 'info');
           return 0;
         }
-        nextIdx = Math.min(safeIdx + 1, len - 1);
+        nextIdx = Math.min(safeIdx + safeDelta, len - 1);
         latestStateRef.current.currentCardIndex = nextIdx;
         setCurrentCardIndex(nextIdx);
         return nextIdx;
       }
 
-      nextIdx = (safeIdx + 1) % len;
+      nextIdx = (safeIdx + safeDelta) % len;
       latestStateRef.current.currentCardIndex = nextIdx;
       setCurrentCardIndex(nextIdx);
       return nextIdx;
