@@ -1,8 +1,8 @@
 # BÁO CÁO RADAR RÀ SOÁT TOÀN ỨNG DỤNG FLASHCARD-3D
 
-* **Thời điểm quét:** 03/12/2026 - 22:28:44
-* **Phạm vi quét:** `81` tệp mã nguồn trong `src/`
-* **Thời gian thực thi:** `323 ms`
+* **Thời điểm quét:** 10/12/2026 - 05:45:03
+* **Phạm vi quét:** `88` tệp mã nguồn trong `src/`
+* **Thời gian thực thi:** `370 ms`
 
 ---
 
@@ -35,7 +35,7 @@ Các khóa dưới đây chưa có trong danh mục chuẩn `CANONICAL_FC_KEYS` 
 | `fc_current_level_vi` | 1 | `src/hooks/useCoreState.js:653` |
 | `fc_current_topic_vi` | 1 | `src/hooks/useCoreState.js:654` |
 | `fc_data_vi` | 1 | `src/hooks/useCoreState.js:652` |
-| `fc_debug_legacy_ai` | 3 | `src/engines/exam/index.js:1738`, `src/features/games/GameMenu.jsx:66`, `src/features/games/GameMenu.jsx:240` |
+| `fc_debug_legacy_ai` | 3 | `src/engines/exam/index.js:1874`, `src/features/games/GameMenu.jsx:66`, `src/features/games/GameMenu.jsx:240` |
 | `fc_fillblank_config` | 1 | `src/features/games/FillBlankUI.jsx:23` |
 | `fc_gemini_api_key` | 15 | `src/components/common/Controls.jsx:234`, `src/components/modals/ApiKeyModal.jsx:119`, `src/components/modals/NotebookModal.jsx:306` |
 | `fc_global_api_pause` | 2 | `src/services/geminiApi.js:419`, `src/services/geminiApi.js:430` |
@@ -51,7 +51,7 @@ Các khóa dưới đây chưa có trong danh mục chuẩn `CANONICAL_FC_KEYS` 
 | `fc_mastered` | 1 | `src/config/constants.js:12` |
 | `fc_mastered_vi` | 1 | `src/hooks/useCoreState.js:669` |
 | `fc_match_config` | 3 | `src/features/games/MatchGame.jsx:115`, `src/features/games/MatchUI.jsx:206`, `src/features/games/MatchUI.jsx:236` |
-| `fc_match_history` | 1 | `src/components/modals/SettingsModal.jsx:890` |
+| `fc_match_history` | 1 | `src/components/modals/SettingsModal.jsx:1159` |
 | `fc_notebook` | 1 | `src/config/constants.js:11` |
 | `fc_notebook_vi` | 1 | `src/hooks/useCoreState.js:668` |
 | `fc_oddoneout_config` | 2 | `src/features/games/OddOneOutUI.jsx:220`, `src/features/games/OddOneOutUI.jsx:257` |
