@@ -1,8 +1,8 @@
 # BÁO CÁO RADAR RÀ SOÁT TOÀN ỨNG DỤNG FLASHCARD-3D
 
-* **Thời điểm quét:** 10/12/2026 - 22:27:00
-* **Phạm vi quét:** `95` tệp mã nguồn trong `src/`
-* **Thời gian thực thi:** `415 ms`
+* **Thời điểm quét:** 11/12/2026 - 06:21:41
+* **Phạm vi quét:** `102` tệp mã nguồn trong `src/`
+* **Thời gian thực thi:** `376 ms`
 
 ---
 
@@ -28,7 +28,7 @@ Các khóa dưới đây chưa có trong danh mục chuẩn `CANONICAL_FC_KEYS` 
 | `fc_active_exam` | 3 | `src/config/constants.js:20`, `src/features/games/GameMenu.jsx:35`, `src/features/games/GameMenu.jsx:37` |
 | `fc_ai_memory_vi` | 1 | `src/hooks/useCoreState.js:657` |
 | `fc_aichat_size` | 2 | `src/components/modals/AiChatModal.jsx:387`, `src/components/modals/AiChatModal.jsx:541` |
-| `fc_api_cooldowns` | 4 | `src/components/modals/ApiKeyModal.jsx:102`, `src/services/geminiApi.js:370`, `src/services/geminiApi.js:387` |
+| `fc_api_cooldowns` | 4 | `src/components/modals/ApiKeyModal.jsx:102`, `src/services/gemini/apiLockQueue.js:267`, `src/services/gemini/apiLockQueue.js:285` |
 | `fc_apikey_sheet_url` | 4 | `src/components/modals/LinkManagerModal.jsx:381`, `src/config/constants.js:16`, `src/hooks/useCoreState.js:448` |
 | `fc_cards` | 1 | `src/config/constants.js:10` |
 | `fc_current_lang` | 1 | `src/config/constants.js:18` |
@@ -38,13 +38,13 @@ Các khóa dưới đây chưa có trong danh mục chuẩn `CANONICAL_FC_KEYS` 
 | `fc_debug_legacy_ai` | 3 | `src/engines/exam/index.js:1874`, `src/features/games/GameMenu.jsx:66`, `src/features/games/GameMenu.jsx:240` |
 | `fc_fillblank_config` | 1 | `src/features/games/FillBlankUI.jsx:23` |
 | `fc_gemini_api_key` | 15 | `src/components/common/Controls.jsx:234`, `src/components/modals/ApiKeyModal.jsx:119`, `src/components/modals/NotebookModal.jsx:306` |
-| `fc_global_api_pause` | 2 | `src/services/geminiApi.js:419`, `src/services/geminiApi.js:430` |
+| `fc_global_api_pause` | 2 | `src/services/gemini/apiLockQueue.js:319`, `src/services/gemini/apiLockQueue.js:331` |
 | `fc_global_retry_bag_vi` | 1 | `src/hooks/useCoreState.js:675` |
 | `fc_imagequiz_config` | 2 | `src/features/games/ImageQuizUI.jsx:247`, `src/features/games/ImageQuizUI.jsx:285` |
 | `fc_incorrect_list_vi` | 1 | `src/hooks/useCoreState.js:673` |
-| `fc_is_auto_cascade` | 3 | `src/components/modals/ApiKeyModal.jsx:323`, `src/components/modals/ApiKeyModal.jsx:497`, `src/services/geminiApi.js:752` |
-| `fc_is_premium_key` | 3 | `src/components/modals/ApiKeyModal.jsx:322`, `src/components/modals/ApiKeyModal.jsx:485`, `src/services/geminiApi.js:753` |
-| `fc_key_pointer` | 2 | `src/services/geminiApi.js:746`, `src/services/geminiApi.js:1002` |
+| `fc_is_auto_cascade` | 3 | `src/components/modals/ApiKeyModal.jsx:323`, `src/components/modals/ApiKeyModal.jsx:497`, `src/services/geminiApi.js:142` |
+| `fc_is_premium_key` | 3 | `src/components/modals/ApiKeyModal.jsx:322`, `src/components/modals/ApiKeyModal.jsx:485`, `src/services/geminiApi.js:143` |
+| `fc_key_pointer` | 2 | `src/services/geminiApi.js:136`, `src/services/geminiApi.js:407` |
 | `fc_listening_config` | 2 | `src/features/games/ListeningUI.jsx:267`, `src/features/games/ListeningUI.jsx:326` |
 | `fc_master_data_vi_sentence` | 1 | `src/hooks/useCoreState.js:656` |
 | `fc_master_data_vi_vocab` | 1 | `src/hooks/useCoreState.js:655` |
@@ -56,7 +56,7 @@ Các khóa dưới đây chưa có trong danh mục chuẩn `CANONICAL_FC_KEYS` 
 | `fc_notebook_vi` | 1 | `src/hooks/useCoreState.js:668` |
 | `fc_oddoneout_config` | 2 | `src/features/games/OddOneOutUI.jsx:220`, `src/features/games/OddOneOutUI.jsx:257` |
 | `fc_pronunciation_config` | 2 | `src/features/games/PronunciationUI.jsx:270`, `src/features/games/PronunciationUI.jsx:320` |
-| `fc_quota_tracker` | 3 | `src/config/constants.js:22`, `src/services/geminiApi.js:561`, `src/services/geminiApi.js:578` |
+| `fc_quota_tracker` | 3 | `src/config/constants.js:22`, `src/services/gemini/rpdTracker.js:52`, `src/services/gemini/rpdTracker.js:76` |
 | `fc_reading_config` | 2 | `src/features/games/ReadingUI.jsx:152`, `src/features/games/ReadingUI.jsx:178` |
 | `fc_scramble_config` | 3 | `src/features/games/ScrambleGame.jsx:130`, `src/features/games/ScrambleUI.jsx:194`, `src/features/games/ScrambleUI.jsx:290` |
 | `fc_spotmistake_config` | 3 | `src/features/games/SpotMistakeGame.jsx:223`, `src/features/games/SpotMistakeUI.jsx:227`, `src/features/games/SpotMistakeUI.jsx:253` |
