@@ -1,0 +1,4982 @@
+// ============================================================================
+// WAVE 4 BUNDLE (FULL: 4b1) — Generated 05:40:00 12/12/2026
+// FILES REQUESTED: 5
+// ============================================================================
+
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// BEGIN FILE [1/5]: src/engines/exam/index.js (2823 lines)
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// ============================================================================
+// FILE 27/86: src/engines/exam/index.js
+// NGUỒN GỐC: Tầng 2 - Block 2.7d (The Core Hydrator V3.0)
+// PHIÊN BẢN: Ver 1.4
+// NGÀY GIỜ NÂNG CẤP: 08/12/2026 - 06:01 (GMT+7)
+// NHIỆM VỤ: Tổng công trình sư khảo thí hợp nhất ExamMemory, ExamFallback,
+//           ExamNormalizer; điều phối nạp câu hỏi nguyên tử (hydrateQuestion)
+//           và cứu hộ JIT 0ms (getEmergencyFallback) chuẩn hóa cho cả Mock Test
+//           lẫn 10 Mini-Games.
+//           Nâng cấp Ver 1.4 (Phương án A — Triệt tiêu 100% Thiên lệch Nguồn):
+//           1. Đại phẫu `selectUpToFourPreservingCorrect`: LUÔN xáo trộn đều
+//              Fisher-Yates kể cả khi mảng có `<= 4` phương án (xóa sạch
+//              positional bias của Gemini & Offline Pool), đồng thời gắn
+//              tường lửa `hasPositionLockedOption` bảo toàn thứ tự khi gặp
+//              phương án phụ thuộc vị trí ("All of the above", "Both A and B",
+//              "Tất cả đều đúng", "以上都是"...).
+//           2. Bổ sung bộ trộn sạch `shuffleChoicesByQuestionType` phủ kín
+//              `IOE_PRONUNCIATION`, `IOE_LISTENING`, `IOE_ODD_ONE_OUT`, MCQ
+//              Offline Pool Hit, Reading MCQ con và cứu hộ tĩnh `pullStaticFallback`
+//              — đồng thời miễn trừ tuyệt đối `TFNG` (`True / False / Not Given`).
+//           3. Xáo trộn sạch chốt chặn cuối cùng `fallbackBase.options` trong
+//              `getEmergencyFallback` để không bao giờ kẹt đáp án đúng ở A.
+//           4. Bảo toàn 100% Ver 1.3: Kiểm định 3 Tín hiệu Normal/Reverse,
+//              0 Radar (R05/R06A/R06B), 0 lỗi tsc --noEmit & đồng bộ xóa tại chỗ
+//              `_volatileMemory`.
+// ============================================================================
+
+import { FcDB } from '../../services/db.js';
+import { AiMemoryManager } from '../../utils/memoryManager.js';
+import {
+  safeJsonParse,
+  safeLocalStorageSet,
+  shuffleArray,
+  buildSmartImageUrl,
+  detectSentence
+} from '../../utils/helpers.js';
+import { OfflineDistractorEngine } from '../../utils/offlineDistractor.js';
+import { IoeDataEngine } from '../pedagogyEngine.js';
+import { MICRO_PROMPTS } from '../microPrompts.js';
+import { AiFactoryEngine } from '../aiFactory.js';
+import { GameAlgoEngine } from '../gameOfflineEngine.js';
+import { FallbackDataEngine } from '../fallbackData.js';
+import { ExamMemory } from './examMemory.js';
+import { ExamFallback } from './examFallback.js';
+import { ExamNormalizer } from './examNormalizer.js';
+
+// ============================================================================
+// BỘ TIỆN ÍCH NỘI BỘ (CHUẨN HÓA NGÔN NGỮ, ARRAY ARMOR, ĐỤC LỖ & KIỂM ĐỊNH)
+// ============================================================================
+const VI_DIACRITIC_REGEX =
+  /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+const CJK_REGEX = /[\u4e00-\u9fff]/;
+const CLOZE_BLANK_REGEX = /(?:_{2,}|\[[\s_]+\]|\(\s*\)|（\s*）)/;
+const INVALID_IMAGE_KEYWORDS = new Set([
+  'none',
+  'null',
+  'undefined',
+  'n/a',
+  'na',
+  'false',
+  'empty',
+  '-'
+]);
+
+// Tường lửa nhận diện phương án phụ thuộc vị trí (All of the above, Both A and B, Tất cả đều đúng, 以上都是...)
+const POSITION_LOCKED_OPTION_REGEX =
+  /(?:\b(?:all|none|both)\s+of\s+(?:the\s+above|these|those)\b|\b(?:both|either|neither)\s+[a-d]\s+(?:and|or|nor)\s+[a-d]\b|\b[a-d]\s*,\s*[a-d]\s*,?\s*and\s+[a-d]\b|\b(?:all|none)\s+(?:are|of\s+them\s+are)\s+(?:correct|true|wrong|false)\b|\btất\s+cả\s+(?:các\s+)?(?:đáp\s+án|phương\s+án|ý|câu)?\s*(?:trên|này)?\s*(?:đều\s+)?(?:đúng|sai)\b|\btất\s+cả\s+(?:các\s+)?(?:đáp\s+án|phương\s+án|ý)\s+trên\b|\bcả\s+(?:[a-d]\s*(?:,|và)\s*[a-d]|hai|2|ba|3)\s*(?:đáp\s+án|phương\s+án|ý|câu)?\s*(?:trên|đều\s+đúng)?\b|\bkhông\s+(?:có\s+)?(?:đáp\s+án|phương\s+án|câu)\s+nào\s+(?:trên\s+)?đúng\b|以上(?:都是|皆是|都对|都不对|均正确|皆非|选项都正确|全对|全错)|全部(?:正确|都对|错误)|[a-d]\s*和\s*[a-d]\s*(?:都对|都正确|皆对))/i;
+
+// Bộ dấu vân tay hình thái đặc trưng Tiếng Anh (chống bắt nhầm Tiếng Việt không dấu)
+const EN_NON_VI_LETTER_REGEX = /[fjwz]/i;
+const EN_DOUBLE_CONSONANT_REGEX = /([bcdfghjklmnpqrstvwxyz])\1/i;
+const EN_ONSET_CLUSTER_REGEX =
+  /^(?:str|spr|scr|spl|thr|shr|bl|br|cl|cr|dr|fl|fr|gl|gr|pl|pr|sc|sk|sl|sm|sn|sp|st|sw|tw|wr|kn|sh|wh|dw|sq|ps)/i;
+const EN_SUFFIX_REGEX =
+  /(?:tion|sion|ment|ness|able|ible|ful|less|ous|ive|ity|ing|ied|ily|ism|ist|ize|ise|ship|hood|ward|ence|ance|ary|ory|ery|ical|ual|ally)$/i;
+const EN_MULTI_SYLLABLE_REGEX = /[aeiouy]+[bcdfghjklmnpqrstvwxz]+[aeiouy]/i;
+const EN_NON_VI_CODA_REGEX = /(?:[bdfklqrsvwxz]|[^n]g|[^cn]h)$/i;
+const EN_FUNCTION_WORDS = new Set([
+  'the',
+  'this',
+  'that',
+  'these',
+  'those',
+  'are',
+  'was',
+  'were',
+  'been',
+  'being',
+  'have',
+  'has',
+  'had',
+  'does',
+  'did',
+  'will',
+  'would',
+  'shall',
+  'should',
+  'could',
+  'might',
+  'must',
+  'for',
+  'with',
+  'from',
+  'about',
+  'into',
+  'over',
+  'after',
+  'under',
+  'between',
+  'through',
+  'without',
+  'because',
+  'although',
+  'however',
+  'someone',
+  'something',
+  'anything',
+  'everything',
+  'nothing',
+  'very',
+  'really',
+  'often',
+  'always',
+  'never',
+  'usually',
+  'sometimes',
+  'here',
+  'there',
+  'where',
+  'when',
+  'what',
+  'which',
+  'who',
+  'whom',
+  'whose',
+  'why',
+  'how',
+  'and',
+  'but',
+  'not',
+  'she',
+  'they',
+  'his',
+  'her',
+  'its',
+  'their',
+  'our',
+  'your',
+  'him',
+  'them',
+  'out',
+  'off',
+  'down',
+  'onto',
+  'upon',
+  'before',
+  'during',
+  'while',
+  'since',
+  'until',
+  'every',
+  'each',
+  'many',
+  'much',
+  'more',
+  'most',
+  'some',
+  'any',
+  'few',
+  'other',
+  'another',
+  'such',
+  'only',
+  'just',
+  'also',
+  'too',
+  'still',
+  'already',
+  'yet'
+]);
+const VI_LOAN_EXEMPTIONS = new Set([
+  'cafe',
+  'piano',
+  'video',
+  'radio',
+  'karaoke',
+  'taxi',
+  'internet',
+  'camera',
+  'sofa',
+  'pizza',
+  'bus',
+  'bar',
+  'club',
+  'film',
+  'game',
+  'golf',
+  'hotel',
+  'menu',
+  'metro',
+  'moto',
+  'oto',
+  'pate',
+  'salad',
+  'show',
+  'spa',
+  'stress',
+  'tennis',
+  'tv',
+  'usb',
+  'visa',
+  'wifi',
+  'yoga'
+]);
+
+/**
+ * Trích xuất thông điệp lỗi an toàn từ unknown (tránh ts(18046)).
+ * @param {unknown} err
+ * @returns {string}
+ */
+const getErrorMessage = (err) => {
+  if (!err) return 'Unknown error';
+  if (typeof err === 'string') return err;
+  if (err instanceof Error) return err.message || String(err);
+  if (typeof err === 'object' && 'message' in err && typeof err.message === 'string') {
+    return err.message;
+  }
+  return String(err);
+};
+
+/**
+ * @param {any} val
+ * @returns {string}
+ */
+const normalizeCompare = (val) =>
+  String(val || '')
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/**
+ * @param {any} val
+ * @returns {string}
+ */
+const stripOptionLabelPrefix = (val) =>
+  normalizeCompare(val)
+    .replace(/^(?:option\s+)?[a-d][.):\-]\s*/i, '')
+    .trim();
+
+/**
+ * @param {any} str
+ * @returns {string}
+ */
+const escapeRegExp = (str) => String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Kiểm tra mảng phương án có chứa đáp án phụ thuộc vị trí ("All of the above", "Both A and B"...) không.
+ * @param {any[]} items
+ * @returns {boolean}
+ */
+const hasPositionLockedOption = (items) => {
+  if (!Array.isArray(items) || items.length === 0) return false;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const text =
+      item && typeof item === 'object'
+        ? String(item.text ?? item.label ?? item.word ?? '').trim()
+        : String(item ?? '').trim();
+    if (text && POSITION_LOCKED_OPTION_REGEX.test(text)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * Nhận diện tập phương án True / False / Not Given để miễn trừ tuyệt đối khỏi việc xáo trộn vị trí.
+ * @param {any[]} options
+ * @returns {boolean}
+ */
+const isTfngOptionSet = (options) => {
+  if (!Array.isArray(options) || options.length < 2 || options.length > 3) return false;
+  const labels = options.map((o) =>
+    normalizeCompare(o && typeof o === 'object' ? o.text ?? o.label : o)
+  );
+  const allowed = new Set(['true', 'false', 'not given', 't', 'f', 'ng', 'notgiven']);
+  return labels.length >= 2 && labels.every((lbl) => allowed.has(lbl));
+};
+
+/**
+ * Xáo trộn sạch mảng phương án (`options` / `words`) theo loại câu hỏi để triệt tiêu 100% thiên lệch nguồn
+ * từ AI, Offline Pool hoặc dữ liệu cứu hộ tĩnh. Miễn trừ tuyệt đối `TFNG` & đáp án khóa vị trí cuối.
+ * @param {any} data
+ * @param {any} rawType
+ * @param {{ isTfng?: boolean }} [opts={}]
+ * @returns {any}
+ */
+const shuffleChoicesByQuestionType = (data, rawType, { isTfng = false } = {}) => {
+  if (!data || typeof data !== 'object') return data;
+
+  const tType = String(rawType || '')
+    .toLowerCase()
+    .trim();
+  if (isTfng || tType.includes('tfng')) return data;
+
+  // Nhánh OddOneOut: xáo trộn mảng `words`
+  if (
+    (tType.includes('odd_one_out') || tType.includes('oddoneout')) &&
+    Array.isArray(data.words) &&
+    data.words.length > 1 &&
+    !hasPositionLockedOption(data.words)
+  ) {
+    data.words = shuffleArray(data.words);
+    if (typeof data.correctIndex === 'number' && data.oddWord) {
+      const oddKey = normalizeCompare(data.oddWord);
+      const nextOddIdx = data.words.findIndex((/** @type {any} */ w) => normalizeCompare(w) === oddKey);
+      if (nextOddIdx >= 0) data.correctIndex = nextOddIdx;
+    }
+    return data;
+  }
+
+  // Nhánh các câu có mảng `options` (Pronunciation, Listening, MCQ, ImageQuiz...)
+  const isOptionsQuestion =
+    tType.includes('pronunciation') ||
+    tType.includes('listening') ||
+    tType.includes('multiple_choice') ||
+    tType.includes('quiz') ||
+    tType.includes('image_quiz') ||
+    tType.includes('imagequiz') ||
+    tType === 'ioe_match';
+
+  if (
+    isOptionsQuestion &&
+    Array.isArray(data.options) &&
+    data.options.length > 1 &&
+    !isTfngOptionSet(data.options) &&
+    !hasPositionLockedOption(data.options)
+  ) {
+    data.options = shuffleArray(data.options);
+    if (typeof data.correctIndex === 'number') {
+      const nextCorrectIdx = data.options.findIndex(
+        (/** @type {any} */ o) =>
+          o && (o.isCorrect === true || String(o.isCorrect).toLowerCase() === 'true')
+      );
+      if (nextCorrectIdx >= 0) data.correctIndex = nextCorrectIdx;
+    }
+  }
+
+  return data;
+};
+
+/**
+ * @param {any} text
+ * @returns {boolean}
+ */
+const isVietnameseText = (text) => {
+  const str = String(text || '').trim();
+  if (!str) return false;
+  return VI_DIACRITIC_REGEX.test(str) && !CJK_REGEX.test(str);
+};
+
+/**
+ * Nhận diện dấu vân tay hình thái Tiếng Anh trên chuỗi không dấu Tiếng Việt.
+ * Bảo toàn 100% từ/cụm Tiếng Việt không dấu (VD: "Con voi", "Hoa sen", "Xanh lam", "Con ong").
+ * @param {any} text
+ * @returns {boolean}
+ */
+const hasEnglishMorphologyFingerprint = (text) => {
+  const str = String(text || '').trim();
+  if (!str) return false;
+  if (VI_DIACRITIC_REGEX.test(str) || CJK_REGEX.test(str)) return false;
+
+  const tokens = str.match(/[A-Za-z]+/g);
+  if (!tokens || tokens.length === 0) return false;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const rawTok = tokens[i];
+    const lower = rawTok.toLowerCase();
+    if (VI_LOAN_EXEMPTIONS.has(lower)) continue;
+
+    if (EN_FUNCTION_WORDS.has(lower)) return true;
+    if (EN_NON_VI_LETTER_REGEX.test(lower)) return true;
+    if (EN_DOUBLE_CONSONANT_REGEX.test(lower)) return true;
+    if (lower.length >= 3 && EN_ONSET_CLUSTER_REGEX.test(lower)) return true;
+    if (lower.length >= 4 && EN_SUFFIX_REGEX.test(lower)) return true;
+    if (lower.length >= 2 && EN_NON_VI_CODA_REGEX.test(lower)) return true;
+    if (lower.length >= 4 && EN_MULTI_SYLLABLE_REGEX.test(lower)) return true;
+  }
+
+  return false;
+};
+
+// Nội suy ngôn ngữ chuẩn 2 nhánh hệ thống ('en' | 'zh'), thanh trừng 'vi'
+/**
+ * @param {Record<string, any>} [metadata={}]
+ * @returns {'en' | 'zh'}
+ */
+const resolveTargetLang = (metadata = {}) => {
+  const rawMetaLang = String(metadata?.lang || metadata?.language || '')
+    .replace(/"/g, '')
+    .toLowerCase()
+    .trim();
+  if (rawMetaLang === 'zh' || rawMetaLang === 'cn') return 'zh';
+  if (rawMetaLang === 'en') return 'en';
+
+  const track = String(metadata?.track || '')
+    .toLowerCase()
+    .trim();
+  if (track === 'hsk') return 'zh';
+
+  const levelStr = Array.isArray(metadata?.level)
+    ? metadata.level.join(',').toLowerCase()
+    : String(metadata?.level || '').toLowerCase();
+  if (levelStr.includes('zh') || levelStr.includes('hsk')) return 'zh';
+  if (track === 'ioe' || track === 'ielts' || levelStr.includes('en_level')) return 'en';
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const stored = String(localStorage.getItem('fc_lang') || '')
+        .replace(/"/g, '')
+        .toLowerCase()
+        .trim();
+      if (stored === 'zh') return 'zh';
+    }
+  } catch {
+    // Bỏ qua lỗi đọc localStorage ở chế độ ẩn danh
+  }
+  return 'en';
+};
+
+// Vắc-xin Đa nhiệm (Multi-select Array Armor) cho Level
+/**
+ * @param {any} level
+ * @param {'en' | 'zh'} targetLang
+ * @returns {string[]}
+ */
+const normalizeLevelList = (level, targetLang) => {
+  const defaultLvl = targetLang === 'zh' ? 'zh_level_4' : 'en_level_4';
+  if (Array.isArray(level)) {
+    const cleaned = [...new Set(level.map((l) => String(l || '').trim()).filter(Boolean))];
+    return cleaned.length > 0 ? cleaned : [defaultLvl];
+  }
+  const single = String(level || '').trim();
+  return single ? [single] : [defaultLvl];
+};
+
+// Vắc-xin Đa nhiệm (Multi-select Array Armor) cho Topic
+/**
+ * @param {any} topic
+ * @returns {string[]}
+ */
+const normalizeTopicList = (topic) => {
+  /** @param {string} t */
+  const isWildcard = (t) => {
+    const low = t.toLowerCase();
+    return !low || low === 'any' || low === 'all' || low === 'tất cả';
+  };
+
+  if (Array.isArray(topic)) {
+    const cleaned = [
+      ...new Set(topic.map((t) => String(t || '').trim()).filter((t) => !isWildcard(t)))
+    ];
+    return cleaned;
+  }
+  const single = String(topic || '').trim();
+  return isWildcard(single) ? [] : [single];
+};
+
+/**
+ * @param {any} topic
+ * @returns {string}
+ */
+const resolveTopicForAi = (topic) => {
+  const list = normalizeTopicList(topic);
+  if (list.length === 0) {
+    return String(topic || '')
+      .trim()
+      .toUpperCase() === 'ANY'
+      ? 'ANY'
+      : '';
+  }
+  return list.join(', ');
+};
+
+// Hợp nhất lịch sử chống lặp từ AiMemoryManager + passedHistory (từ useExamLogic / QuizGame)
+/**
+ * @param {any[]} [passedHistory=[]]
+ * @returns {string[]}
+ */
+const getMergedHistory = (passedHistory = []) => {
+  const safeMemMgr = /** @type {any} */ (AiMemoryManager);
+  const fromManager =
+    safeMemMgr && typeof safeMemMgr.get === 'function' ? safeMemMgr.get() : [];
+  /** @type {string[]} */
+  const merged = [];
+  const seen = new Set();
+
+  /** @param {any} arr */
+  const pushUnique = (arr) => {
+    if (!Array.isArray(arr)) return;
+    for (let i = 0; i < arr.length; i++) {
+      const item = arr[i];
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(trimmed);
+      }
+    }
+  };
+
+  pushUnique(passedHistory);
+  pushUnique(fromManager);
+  return merged.slice(-200);
+};
+
+// Ghi nhận Token an toàn tuyệt đối qua safeLocalStorageSet (Diệt 1/1 MEDIUM Radar R05 & chống NaN)
+/**
+ * @param {any} tokenUsage
+ */
+const safeAddTotalTokens = (tokenUsage) => {
+  if (!tokenUsage || typeof localStorage === 'undefined') return;
+  const used = Number(tokenUsage.totalTokenCount || 0);
+  if (!Number.isFinite(used) || used <= 0) return;
+  try {
+    const prevRaw = parseInt(localStorage.getItem('fc_total_tokens') || '0', 10);
+    const prevSafe = Number.isFinite(prevRaw) && prevRaw >= 0 ? prevRaw : 0;
+    safeLocalStorageSet('fc_total_tokens', String(prevSafe + Math.floor(used)));
+  } catch (e) {
+    console.warn('[ExamEngine] Không thể cập nhật fc_total_tokens:', getErrorMessage(e));
+  }
+};
+
+// Dựng URL ảnh sạch cho từng đáp án Image Quiz (ưu tiên buildSmartImageUrl, chặn từ khóa rác & CJK/Việt)
+/**
+ * @param {any} opt
+ * @param {any} data
+ * @param {'en' | 'zh'} targetLang
+ * @returns {string}
+ */
+const buildOptionImageUrl = (opt, data, targetLang) => {
+  if (opt && typeof opt.image === 'string' && /^https?:\/\//i.test(opt.image.trim())) {
+    return opt.image.trim();
+  }
+
+  /** @param {any} raw */
+  const pickCleanKeyword = (raw) => {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed || INVALID_IMAGE_KEYWORDS.has(trimmed.toLowerCase())) return '';
+    if (VI_DIACRITIC_REGEX.test(trimmed)) return '';
+    if (CJK_REGEX.test(trimmed)) return '';
+    return trimmed;
+  };
+
+  let query = '';
+  if (opt?.isCorrect) {
+    query = pickCleanKeyword(data?.image_keyword);
+  }
+  if (!query) {
+    query = pickCleanKeyword(opt?.image_keyword);
+  }
+  if (!query && targetLang !== 'zh') {
+    query = pickCleanKeyword(opt?.text);
+  }
+
+  if (query && typeof buildSmartImageUrl === 'function') {
+    const smartUrl = buildSmartImageUrl(query, '', 'vocab');
+    if (smartUrl) return smartUrl;
+  }
+
+  // [S15] Tuyệt đối không bắn chuỗi CJK / Tiếng Việt chưa lọc lên Bing ở fallbackQuery
+  const fallbackQuery = query || 'clean illustration object';
+  return `https://tse4.mm.bing.net/th?q=${encodeURIComponent(
+    `${fallbackQuery} isolated clipart`
+  )}&w=300&h=300&c=7&rs=1&p=0`;
+};
+
+// Đục lỗ chuẩn hóa hỗ trợ cả Tiếng Anh lẫn Tiếng Trung (CJK) và không tạo đúp lỗ trống
+/**
+ * @param {any} rawSentence
+ * @param {any} rawTargetWord
+ * @returns {string}
+ */
+const applyClozeBlank = (rawSentence, rawTargetWord) => {
+  let sentence = String(rawSentence || '').trim();
+  const targetWord = String(rawTargetWord || '').trim();
+  if (!sentence) return targetWord ? '[__________]' : '';
+
+  // Chuẩn hóa mọi biến thể gạch dưới AI hay tự chèn ([____], _____, ___) về đúng 1 token chuẩn
+  sentence = sentence.replace(/\[\s*_{2,}\s*\]/g, '[__________]');
+  if (!sentence.includes('[__________]') && /_{3,}/.test(sentence)) {
+    sentence = sentence.replace(/_{3,}/, '[__________]');
+  }
+
+  if (sentence.includes('[__________]') || !targetWord) {
+    return sentence;
+  }
+
+  const escaped = escapeRegExp(targetWord);
+  const startsAsciiWord = /^[A-Za-z0-9]/.test(targetWord);
+  const endsAsciiWord = /[A-Za-z0-9]$/.test(targetWord);
+
+  let replaced = sentence;
+  try {
+    const pattern = `${startsAsciiWord ? '\\b' : ''}${escaped}${endsAsciiWord ? '\\b' : ''}`;
+    const boundaryRegex = new RegExp(pattern, 'i');
+    if (boundaryRegex.test(sentence)) {
+      replaced = sentence.replace(boundaryRegex, '[__________]');
+    }
+  } catch {
+    // Rơi xuống khớp chuỗi thường
+  }
+
+  if (!replaced.includes('[__________]')) {
+    try {
+      const looseRegex = new RegExp(escaped, 'i');
+      if (looseRegex.test(sentence)) {
+        replaced = sentence.replace(looseRegex, '[__________]');
+      }
+    } catch {
+      if (sentence.includes(targetWord)) {
+        replaced = sentence.replace(targetWord, '[__________]');
+      }
+    }
+  }
+
+  if (!replaced.includes('[__________]')) {
+    replaced = `${sentence} [__________]`;
+  }
+
+  return replaced;
+};
+
+// Bù & làm sạch mảng distractors cho FillBlank (khử trùng NFC, loại bỏ targetWord)
+/**
+ * @param {any} rawDistractors
+ * @param {string} targetWord
+ * @param {'en' | 'zh'} targetLang
+ * @param {any[]} [localDeck=[]]
+ * @returns {string[]}
+ */
+const ensureFillBlankDistractors = (rawDistractors, targetWord, targetLang, localDeck = []) => {
+  const targetKey = normalizeCompare(targetWord);
+  const seen = new Set(targetKey ? [targetKey] : []);
+  /** @type {string[]} */
+  const cleanList = [];
+  const safeAlgo = /** @type {any} */ (GameAlgoEngine);
+  const safeOfflineDist = /** @type {any} */ (OfflineDistractorEngine);
+
+  /** @param {any} cand */
+  const pushCandidate = (cand) => {
+    const text =
+      typeof cand === 'object' && cand !== null
+        ? String(cand.text || '').trim()
+        : String(cand || '').trim();
+    if (!text) return;
+    const key = normalizeCompare(text);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    cleanList.push(text);
+  };
+
+  if (Array.isArray(rawDistractors)) {
+    rawDistractors.forEach(pushCandidate);
+  }
+
+  if (cleanList.length < 3 && targetWord) {
+    /** @type {any[]} */
+    let extra = [];
+    if (safeAlgo?.OptionsEngine?.offline_generateOptions) {
+      try {
+        extra = safeAlgo.OptionsEngine.offline_generateOptions(
+          targetWord,
+          localDeck,
+          targetLang,
+          'word',
+          5,
+          true
+        );
+      } catch {
+        // Bỏ qua lỗi sinh nhiễu offline
+      }
+    }
+    if (Array.isArray(extra)) extra.forEach(pushCandidate);
+  }
+
+  if (cleanList.length < 3 && safeOfflineDist?.generate && targetWord) {
+    try {
+      const extra2 = safeOfflineDist.generate(targetWord, localDeck, targetLang, 'def');
+      if (Array.isArray(extra2)) extra2.forEach(pushCandidate);
+    } catch {
+      // Bỏ qua lỗi fallback distractor
+    }
+  }
+
+  const emergency = targetLang === 'zh' ? ['但是', '因为', '虽然'] : ['however', 'because', 'although'];
+  for (let i = 0; i < emergency.length && cleanList.length < 3; i++) {
+    pushCandidate(emergency[i]);
+  }
+
+  return cleanList.slice(0, 3);
+};
+
+// Thuật toán khớp đáp án 3 tầng cho câu hỏi con MCQ trong Tổ kén Đọc Hiểu
+/**
+ * @param {any} rawOptions
+ * @param {any} rawCorrectAnswer
+ * @returns {number}
+ */
+const resolvePassageMcqCorrectIndex = (rawOptions, rawCorrectAnswer) => {
+  const options = Array.isArray(rawOptions) ? rawOptions.map((o) => String(o || '').trim()) : [];
+  if (options.length === 0) return -1;
+
+  const ansRaw = String(rawCorrectAnswer || '').trim();
+  if (!ansRaw) return 0;
+
+  const ansNorm = normalizeCompare(ansRaw);
+  const ansStripped = stripOptionLabelPrefix(ansRaw);
+
+  // Tầng 1: Khớp chính xác (nguyên bản hoặc sau khi bóc nhãn A./B./C./D.)
+  for (let i = 0; i < options.length; i++) {
+    const optNorm = normalizeCompare(options[i]);
+    const optStripped = stripOptionLabelPrefix(options[i]);
+    if (
+      optNorm === ansNorm ||
+      (ansStripped && optStripped === ansStripped) ||
+      (ansStripped && optNorm === ansStripped)
+    ) {
+      return i;
+    }
+  }
+
+  // Tầng 2: Khớp nhãn chữ cái đơn (A / B / C / D hoặc Option A)
+  const labelMatch = ansRaw.match(/^(?:option\s+)?([A-D])(?:[.):\-\s]|$)/i);
+  if (labelMatch) {
+    const letter = labelMatch[1].toUpperCase();
+    const letterIdx = letter.charCodeAt(0) - 65;
+    const explicitLabelIdx = options.findIndex((o) =>
+      new RegExp(`^${letter}[.):\\-]\\s*`, 'i').test(o)
+    );
+    if (explicitLabelIdx !== -1) return explicitLabelIdx;
+    if (letterIdx >= 0 && letterIdx < options.length) return letterIdx;
+  }
+
+  // Tầng 3: Khớp bao hàm có điều kiện (chỉ khi chuỗi >= 3 ký tự, chọn option gần chiều dài nhất)
+  if (ansStripped.length >= 3) {
+    let bestIdx = -1;
+    let bestDelta = Infinity;
+    for (let i = 0; i < options.length; i++) {
+      const optStripped = stripOptionLabelPrefix(options[i]);
+      if (optStripped.length < 3) continue;
+      if (optStripped.includes(ansStripped) || ansStripped.includes(optStripped)) {
+        const delta = Math.abs(optStripped.length - ansStripped.length);
+        if (delta < bestDelta) {
+          bestDelta = delta;
+          bestIdx = i;
+        }
+      }
+    }
+    if (bestIdx !== -1) return bestIdx;
+  }
+
+  return 0;
+};
+
+// Chọn tối đa 4 phương án (không bao giờ cắt mất đáp án đúng) & LUÔN xáo trộn Fisher-Yates
+// để triệt tiêu 100% thiên lệch vị trí nguồn (miễn trừ TFNG & phương án khóa vị trí cuối)
+/**
+ * @param {any[]} normalizedOptions
+ * @param {number} correctIdx
+ * @returns {any[]}
+ */
+const selectUpToFourPreservingCorrect = (normalizedOptions, correctIdx) => {
+  if (!Array.isArray(normalizedOptions) || normalizedOptions.length === 0) return [];
+  if (correctIdx < 0 || correctIdx >= normalizedOptions.length) {
+    const sliced = normalizedOptions.slice(0, 4);
+    if (isTfngOptionSet(sliced) || hasPositionLockedOption(sliced)) {
+      return sliced;
+    }
+    return shuffleArray(sliced);
+  }
+  if (normalizedOptions.length <= 4) {
+    const mapped = normalizedOptions.map((o, idx) => ({
+      ...o,
+      isCorrect: idx === correctIdx
+    }));
+    if (isTfngOptionSet(mapped) || hasPositionLockedOption(mapped)) {
+      return mapped;
+    }
+    return shuffleArray(mapped);
+  }
+
+  // Chọn 4 phương án gồm đáp án đúng + tối đa 3 đáp án nhiễu (giữ chỉ số gốc để phòng trường hợp khóa vị trí)
+  const pickedEntries = normalizedOptions
+    .map((o, idx) => ({
+      origIdx: idx,
+      opt: { ...o, isCorrect: idx === correctIdx }
+    }))
+    .filter((entry) => entry.origIdx === correctIdx);
+
+  for (let i = 0; i < normalizedOptions.length && pickedEntries.length < 4; i++) {
+    if (i === correctIdx) continue;
+    pickedEntries.push({
+      origIdx: i,
+      opt: { ...normalizedOptions[i], isCorrect: false }
+    });
+  }
+
+  pickedEntries.sort((a, b) => a.origIdx - b.origIdx);
+  const selected = pickedEntries.map((entry) => entry.opt);
+
+  if (isTfngOptionSet(selected) || hasPositionLockedOption(selected)) {
+    return selected;
+  }
+  return shuffleArray(selected);
+};
+
+// Trạm Kiểm định & Tự phục hồi Chiều Đáp án 3 Tín hiệu (Ver 1.4 - Chống 4 đáp án Tiếng Anh ở Normal & 0% False Positive Tiếng Việt không dấu)
+/**
+ * @param {any} data
+ * @param {{ targetLang: 'en' | 'zh', isReverse: boolean, isImageQuiz: boolean, isSentenceMode: boolean, isGrammarContext?: boolean, localDeck?: any[] }} opts
+ */
+const ensureMcqOrientation = (
+  data,
+  { targetLang, isReverse, isImageQuiz, isSentenceMode, isGrammarContext = false, localDeck = [] }
+) => {
+  if (!data || typeof data !== 'object') return data;
+
+  // Xóa cờ hỏng chiều cũ (nếu có) trước khi đánh giá lại
+  if ('_orientationCorrupted' in data) {
+    delete data._orientationCorrupted;
+  }
+
+  const safeAlgo = /** @type {any} */ (GameAlgoEngine);
+  const safeOfflineDist = /** @type {any} */ (OfflineDistractorEngine);
+  const expectForeign = Boolean(isReverse || isImageQuiz);
+  const foreignAnswer = isSentenceMode
+    ? String(data.displaySentence || data.term || '').trim()
+    : String(data.term || '').trim();
+  const vietnameseAnswer = String(data.definition || '').trim();
+
+  // Chuẩn hóa & khử trùng mảng options hiện có theo NFC
+  const rawOptions = Array.isArray(data.options) ? data.options : [];
+  /** @type {any[]} */
+  const normalizedOptions = [];
+  const seenKeys = new Set();
+
+  for (let i = 0; i < rawOptions.length; i++) {
+    const rawOpt = rawOptions[i];
+    const text =
+      typeof rawOpt === 'object' && rawOpt !== null
+        ? String(rawOpt.text || '').trim()
+        : String(rawOpt || '').trim();
+    if (!text) continue;
+    const key = normalizeCompare(text);
+    if (!key || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+
+    const isCorrectFlag =
+      typeof rawOpt === 'object' && rawOpt !== null
+        ? rawOpt.isCorrect === true || String(rawOpt.isCorrect).toLowerCase() === 'true'
+        : false;
+
+    normalizedOptions.push({
+      ...(typeof rawOpt === 'object' && rawOpt !== null ? rawOpt : {}),
+      text,
+      isCorrect: isCorrectFlag
+    });
+  }
+
+  // Kiểm tra 1 phương án có đúng ngôn ngữ ngoại ngữ đích không
+  /** @param {any} optText */
+  const isForeignOptionText = (optText) => {
+    const text = String(optText || '').trim();
+    if (!text) return false;
+    if (targetLang === 'zh') {
+      return CJK_REGEX.test(text) && !VI_DIACRITIC_REGEX.test(text);
+    }
+    return !VI_DIACRITIC_REGEX.test(text) && !CJK_REGEX.test(text);
+  };
+
+  // TÍN HIỆU 1 (Khóa Cloze thật): Chỉ miễn trừ isClozeGrammarMcq khi câu hỏi THỰC SỰ có lỗ trống
+  // (Không miễn trừ chung chung theo isGrammarContext -> chặn hoàn toàn việc thả 4 đáp án Tiếng Anh ở Normal)
+  const hasBlankInPrompt =
+    CLOZE_BLANK_REGEX.test(String(data.term || '')) ||
+    CLOZE_BLANK_REGEX.test(String(data.displaySentence || ''));
+  const correctOpt = normalizedOptions.find((o) => o.isCorrect);
+
+  const isClozeGrammarMcq =
+    !isReverse &&
+    !isImageQuiz &&
+    hasBlankInPrompt &&
+    Boolean(isGrammarContext || normalizedOptions.length >= 3);
+
+  if (isClozeGrammarMcq) {
+    let correctIdx = normalizedOptions.findIndex((o) => o.isCorrect);
+    if (correctIdx === -1 && data.correctAnswer) {
+      const ansKey = normalizeCompare(data.correctAnswer);
+      correctIdx = normalizedOptions.findIndex((o) => normalizeCompare(o.text) === ansKey);
+    }
+    data.options = selectUpToFourPreservingCorrect(normalizedOptions, correctIdx);
+    return data;
+  }
+
+  // Ở chiều Normal (!expectForeign): kiểm tra xem chính vietnameseAnswer có bị AI trả nhầm sang ngoại ngữ không
+  const isDefCorruptedToForeign =
+    !expectForeign &&
+    Boolean(vietnameseAnswer) &&
+    ((targetLang === 'zh' && CJK_REGEX.test(vietnameseAnswer) && !isVietnameseText(vietnameseAnswer)) ||
+      (targetLang === 'en' &&
+        !isVietnameseText(vietnameseAnswer) &&
+        (hasEnglishMorphologyFingerprint(vietnameseAnswer) ||
+          (Boolean(foreignAnswer) &&
+            normalizeCompare(vietnameseAnswer) === normalizeCompare(foreignAnswer)))));
+
+  const expectedCorrectText = expectForeign
+    ? foreignAnswer || vietnameseAnswer
+    : vietnameseAnswer || foreignAnswer;
+
+  if (!expectedCorrectText) return data;
+
+  /** @param {any} optText */
+  const isOptionLangCompatible = (optText) => {
+    const text = String(optText || '').trim();
+    if (!text) return false;
+    if (expectForeign) return isForeignOptionText(text);
+    // Kỳ vọng Tiếng Việt (Normal): chặn chữ Hán & chặn dấu vân tay Tiếng Anh thuần
+    if (CJK_REGEX.test(text)) return false;
+    if (targetLang === 'en' && !isVietnameseText(text) && hasEnglishMorphologyFingerprint(text)) {
+      return false;
+    }
+    return true;
+  };
+
+  // Phát hiện sai chiều ngôn ngữ bằng THUẬT TOÁN 3 TÍN HIỆU
+  let isWrongOrientation = false;
+
+  if (normalizedOptions.length > 0) {
+    if (expectForeign) {
+      const viCount = normalizedOptions.filter((o) => isVietnameseText(o.text)).length;
+      const nonZhCount =
+        targetLang === 'zh' ? normalizedOptions.filter((o) => !CJK_REGEX.test(o.text)).length : 0;
+      const matchesDefInsteadOfTerm =
+        Boolean(correctOpt && vietnameseAnswer && foreignAnswer) &&
+        normalizeCompare(vietnameseAnswer) !== normalizeCompare(foreignAnswer) &&
+        normalizeCompare(correctOpt.text) === normalizeCompare(vietnameseAnswer);
+
+      if (
+        viCount >= 2 ||
+        (targetLang === 'zh' && nonZhCount >= 2) ||
+        matchesDefInsteadOfTerm ||
+        (correctOpt && !isOptionLangCompatible(correctOpt.text))
+      ) {
+        isWrongOrientation = true;
+      }
+    } else {
+      const matchesTermInsteadOfDef =
+        Boolean(correctOpt && vietnameseAnswer && foreignAnswer) &&
+        normalizeCompare(vietnameseAnswer) !== normalizeCompare(foreignAnswer) &&
+        normalizeCompare(correctOpt.text) === normalizeCompare(foreignAnswer);
+      const hasCjkCorrect =
+        targetLang === 'zh' && Boolean(correctOpt && CJK_REGEX.test(correctOpt.text));
+      const cjkOptionCount = normalizedOptions.filter((o) => CJK_REGEX.test(o.text)).length;
+
+      // TÍN HIỆU 2: Đối chiếu đáp án đúng với vietnameseAnswer (chặn AI giải nghĩa Anh-Anh hoặc ngược chiều)
+      const defIsCleanVi = isVietnameseText(vietnameseAnswer);
+      const correctMismatchesViDef =
+        Boolean(correctOpt && defIsCleanVi) &&
+        !isVietnameseText(correctOpt.text) &&
+        normalizeCompare(correctOpt.text) !== normalizeCompare(vietnameseAnswer);
+
+      // TÍN HIỆU 3: Đánh giá tập thể 4 phương án + Dấu vân tay hình thái Tiếng Anh (0% False Positive TV không dấu)
+      const noViDiacriticCount = normalizedOptions.filter((o) => !isVietnameseText(o.text)).length;
+      const enFingerprintCount = normalizedOptions.filter((o) =>
+        hasEnglishMorphologyFingerprint(o.text)
+      ).length;
+      const collectiveEnglishLeak =
+        targetLang === 'en' &&
+        ((noViDiacriticCount >= Math.max(3, normalizedOptions.length - 1) &&
+          enFingerprintCount >= 2) ||
+          (isSentenceMode &&
+            noViDiacriticCount === normalizedOptions.length &&
+            enFingerprintCount >= 1) ||
+          (Boolean(correctOpt) && hasEnglishMorphologyFingerprint(correctOpt.text)));
+
+      if (
+        matchesTermInsteadOfDef ||
+        hasCjkCorrect ||
+        cjkOptionCount >= 2 ||
+        correctMismatchesViDef ||
+        collectiveEnglishLeak ||
+        isDefCorruptedToForeign
+      ) {
+        isWrongOrientation = true;
+      }
+    }
+  }
+
+  // Nếu ở chế độ Normal mà chính `definition` bị AI trả bằng ngoại ngữ (không có nghĩa Tiếng Việt gốc để tái tạo)
+  // -> Đánh dấu hỏng chiều để validateRawQuestionData từ chối đạn hỏng và buộc đúc lại sạch
+  if (!expectForeign && isDefCorruptedToForeign) {
+    data._orientationCorrupted = true;
+    return data;
+  }
+
+  const expectedKey = normalizeCompare(expectedCorrectText);
+  /** @type {any[]} */
+  let finalOptions = [];
+
+  if (isWrongOrientation || normalizedOptions.length < 3) {
+    /** @type {any[]} */
+    const keptWrongs = [];
+    const usedKeys = new Set([expectedKey]);
+
+    if (!isWrongOrientation) {
+      for (let i = 0; i < normalizedOptions.length; i++) {
+        const opt = normalizedOptions[i];
+        const key = normalizeCompare(opt.text);
+        if (!key || usedKeys.has(key)) continue;
+        if (!isOptionLangCompatible(opt.text)) continue;
+        usedKeys.add(key);
+        keptWrongs.push({ ...opt, isCorrect: false });
+      }
+    }
+
+    const needed = Math.max(0, 3 - keptWrongs.length);
+    if (needed > 0) {
+      /** @type {any[]} */
+      let generatedDists = [];
+      const dataType = isSentenceMode ? 'sentence' : 'word';
+      if (safeAlgo?.OptionsEngine?.offline_generateOptions) {
+        try {
+          generatedDists = safeAlgo.OptionsEngine.offline_generateOptions(
+            expectedCorrectText,
+            localDeck,
+            targetLang,
+            dataType,
+            needed + 4,
+            expectForeign
+          );
+        } catch {
+          // Bỏ qua lỗi sinh nhiễu offline
+        }
+      }
+
+      if ((!generatedDists || generatedDists.length < needed) && safeOfflineDist?.generate) {
+        try {
+          const more = safeOfflineDist.generate(
+            expectedCorrectText,
+            localDeck,
+            targetLang,
+            expectForeign ? 'def' : 'term'
+          );
+          if (Array.isArray(more)) generatedDists = [...(generatedDists || []), ...more];
+        } catch {
+          // Bỏ qua lỗi fallback distractor
+        }
+      }
+
+      if (Array.isArray(generatedDists)) {
+        for (let i = 0; i < generatedDists.length && keptWrongs.length < 3; i++) {
+          const d = generatedDists[i];
+          const text =
+            typeof d === 'object' && d !== null
+              ? String(d.text || '').trim()
+              : String(d || '').trim();
+          const key = normalizeCompare(text);
+          if (!key || usedKeys.has(key)) continue;
+          if (!isOptionLangCompatible(text)) continue;
+          usedKeys.add(key);
+          keptWrongs.push({
+            text,
+            meaning: typeof d === 'object' && d !== null ? d.meaning : undefined,
+            isCorrect: false
+          });
+        }
+      }
+    }
+
+    // Nếu không gom đủ 3 phương án nhiễu đúng ngôn ngữ sau khi sửa chiều -> đánh dấu hỏng để AI đúc lại
+    if (keptWrongs.length < 2) {
+      data._orientationCorrupted = true;
+      return data;
+    }
+
+    const rebuiltOptions = [
+      ...keptWrongs.slice(0, 3),
+      { text: expectedCorrectText, isCorrect: true }
+    ];
+    finalOptions = hasPositionLockedOption(rebuiltOptions)
+      ? rebuiltOptions
+      : shuffleArray(rebuiltOptions);
+  } else {
+    let correctIdx = normalizedOptions.findIndex((o) => normalizeCompare(o.text) === expectedKey);
+    if (correctIdx === -1) {
+      correctIdx = normalizedOptions.findIndex((o) => o.isCorrect);
+    }
+    if (correctIdx === -1) {
+      normalizedOptions[normalizedOptions.length - 1] = {
+        text: expectedCorrectText,
+        isCorrect: true
+      };
+      correctIdx = normalizedOptions.length - 1;
+    }
+
+    finalOptions = selectUpToFourPreservingCorrect(normalizedOptions, correctIdx);
+  }
+
+  if (isImageQuiz) {
+    finalOptions = finalOptions.map((opt) => ({
+      ...opt,
+      image: buildOptionImageUrl(opt, data, targetLang)
+    }));
+  }
+
+  data.options = finalOptions;
+  return data;
+};
+
+// Trạm Kiểm định Cấu trúc Thống nhất (Chạy TRƯỚC _syncMemory và _normalizeForMinigame cho cả Mock Test & 10 Mini-Games)
+/**
+ * @param {any} data
+ * @param {any} rawType
+ * @param {boolean} isMinigame
+ * @returns {{ valid: boolean, reason?: string }}
+ */
+const validateRawQuestionData = (data, rawType, isMinigame) => {
+  if (!data || typeof data !== 'object') {
+    return { valid: false, reason: 'Dữ liệu câu hỏi bị rỗng hoặc không phải Object.' };
+  }
+
+  if (data._orientationCorrupted) {
+    return {
+      valid: false,
+      reason: 'Ảo giác AI: Đáp án và/hoặc định nghĩa sai chiều ngôn ngữ yêu cầu.'
+    };
+  }
+
+  const tType = String(rawType || '')
+    .toLowerCase()
+    .trim();
+  const isImageQuiz = tType.includes('image_quiz') || tType.includes('imagequiz');
+  const isListening = tType.includes('listening');
+  const isPronunciation = tType.includes('pronunciation');
+  const isSpotMistake = tType.includes('spot_mistake') || tType.includes('spotmistake');
+  const isFillBlank = tType.includes('fill_blank') || tType.includes('fillblank');
+  const isOddOneOut = tType.includes('odd_one_out') || tType.includes('oddoneout');
+  const isScramble = tType.includes('scramble');
+  const isMatchMinigame =
+    isMinigame && (tType === 'match' || tType === 'match_hard' || tType === 'ioe_match');
+  const isOptionsBased =
+    !isMatchMinigame &&
+    (tType.includes('multiple_choice') ||
+      tType.includes('quiz') ||
+      tType === 'ioe_match' ||
+      isImageQuiz ||
+      isPronunciation ||
+      isListening);
+
+  if (isMatchMinigame) {
+    const pairs = Array.isArray(data.correctPairs)
+      ? data.correctPairs
+      : Array.isArray(data.items)
+        ? data.items
+        : Array.isArray(data.pairs)
+          ? data.pairs
+          : [];
+    const validPairs = pairs.filter(
+      (/** @type {any} */ p) => p && String(p.term || '').trim() && String(p.definition || '').trim()
+    );
+    if (validPairs.length < 2) {
+      return { valid: false, reason: 'Ảo giác AI: Dữ liệu Nối ô (Match) có ít hơn 2 cặp hợp lệ.' };
+    }
+    if (
+      !Array.isArray(data.correctPairs) &&
+      !Array.isArray(data.items) &&
+      Array.isArray(data.pairs)
+    ) {
+      data.items = validPairs;
+    }
+    return { valid: true };
+  }
+
+  if (isOptionsBased) {
+    if (isListening) {
+      if (!String(data.audioScript || '').trim()) {
+        return { valid: false, reason: "Ảo giác AI: Thiếu kịch bản âm thanh 'audioScript'." };
+      }
+      if (!String(data.term || data.question || '').trim()) {
+        return { valid: false, reason: "Ảo giác AI: Thiếu câu hỏi nghe hiểu 'term/question'." };
+      }
+    } else if (!String(data.term || data.displaySentence || '').trim()) {
+      return { valid: false, reason: "Ảo giác AI: Thiếu trường 'term' cho câu trắc nghiệm." };
+    }
+
+    if (!Array.isArray(data.options) || data.options.length < 3) {
+      return { valid: false, reason: "Ảo giác AI: Mảng 'options' rỗng hoặc có ít hơn 3 phương án." };
+    }
+    const cleanOpts = data.options.filter(
+      (/** @type {any} */ o) => o && String(o.text || '').trim() !== ''
+    );
+    if (cleanOpts.length < 3) {
+      return { valid: false, reason: "Ảo giác AI: Nhiều phương án trong 'options' bị trống chữ." };
+    }
+    const uniqueOptKeys = new Set(
+      cleanOpts.map((/** @type {any} */ o) => normalizeCompare(o.text)).filter(Boolean)
+    );
+    if (uniqueOptKeys.size < 3) {
+      return {
+        valid: false,
+        reason: "Ảo giác AI: Mảng 'options' bị trùng lặp, có ít hơn 3 phương án khác nhau."
+      };
+    }
+    const correctCount = cleanOpts.filter(
+      (/** @type {any} */ o) =>
+        o.isCorrect === true || String(o.isCorrect).toLowerCase() === 'true'
+    ).length;
+    if (correctCount === 0) {
+      return { valid: false, reason: "Ảo giác AI: Không có phương án nào mang 'isCorrect: true'." };
+    }
+    if (correctCount > 1) {
+      return {
+        valid: false,
+        reason: `Ảo giác AI: Có ${correctCount} phương án cùng mang 'isCorrect: true' (chỉ cho phép duy nhất 1).`
+      };
+    }
+    return { valid: true };
+  }
+
+  if (isSpotMistake) {
+    const ws = String(data.wrongSentence || '').trim();
+    const ww = String(data.wrongWord || '').trim();
+    const corr = String(data.correction || '').trim();
+    if (!ws || !ww || !corr) {
+      return {
+        valid: false,
+        reason: "Ảo giác AI: Thiếu 'wrongSentence', 'wrongWord' hoặc 'correction'."
+      };
+    }
+    if (normalizeCompare(ww) === normalizeCompare(corr)) {
+      return { valid: false, reason: "Ảo giác AI: 'wrongWord' trùng hệt 'correction'." };
+    }
+    if (!normalizeCompare(ws).includes(normalizeCompare(ww))) {
+      return {
+        valid: false,
+        reason: "Ảo giác AI: 'wrongWord' không tồn tại bên trong 'wrongSentence'."
+      };
+    }
+    return { valid: true };
+  }
+
+  if (isFillBlank) {
+    const ds = String(data.displaySentence || '').trim();
+    const tw = String(data.targetWord || '').trim();
+    if (!ds || !tw || !ds.includes('[__________]')) {
+      return {
+        valid: false,
+        reason: "Ảo giác AI: Thiếu 'displaySentence' (chứa lỗ trống) hoặc 'targetWord'."
+      };
+    }
+    return { valid: true };
+  }
+
+  if (isOddOneOut) {
+    if (!Array.isArray(data.words) || data.words.length < 4 || !String(data.oddWord || '').trim()) {
+      return {
+        valid: false,
+        reason: "Ảo giác AI: 'words' có ít hơn 4 từ hoặc thiếu 'oddWord'."
+      };
+    }
+    const uniqueWords = new Set(
+      data.words.map((/** @type {any} */ w) => normalizeCompare(w)).filter(Boolean)
+    );
+    if (uniqueWords.size < 4) {
+      return {
+        valid: false,
+        reason: "Ảo giác AI: Mảng 'words' có từ rỗng hoặc bị trùng lặp (cần đủ 4 từ khác nhau)."
+      };
+    }
+    const oddNorm = normalizeCompare(data.oddWord);
+    const matchedWord = data.words.find(
+      (/** @type {any} */ w) => normalizeCompare(w) === oddNorm
+    );
+    if (!matchedWord) {
+      return { valid: false, reason: "Ảo giác AI: 'oddWord' không nằm trong mảng 'words'." };
+    }
+    data.oddWord = matchedWord;
+    return { valid: true };
+  }
+
+  if (isScramble) {
+    if (!String(data.term || '').trim()) {
+      return { valid: false, reason: "Ảo giác AI: Thiếu trường 'term' cho game Ghép câu." };
+    }
+    return { valid: true };
+  }
+
+  return { valid: true };
+};
+
+// Sinh biến dạng an toàn tối thiểu cho SpotMistake Offline nếu DistortionEngine trượt
+/**
+ * @param {any} term
+ * @param {'en' | 'zh'} targetLang
+ * @returns {{ wrongSentence: string, wrongWord: string, correction: string, explanation: string }}
+ */
+const buildSafeOfflineDistortion = (term, targetLang) => {
+  const cleanTerm = String(term || '').trim();
+  if (!cleanTerm) {
+    return {
+      wrongSentence: 'He go to school every day.',
+      wrongWord: 'go',
+      correction: 'goes',
+      explanation: 'Dữ liệu ngoại tuyến (Máy chủ AI quá tải).'
+    };
+  }
+
+  if (targetLang === 'zh') {
+    const chars = Array.from(cleanTerm);
+    const targetChar = chars.find((ch) => CJK_REGEX.test(ch)) || chars[0];
+    const zhCandidates = ['的', '得', '地', '在', '再', '了', '吗', '吧'];
+    const wrongChar =
+      zhCandidates.find((ch) => ch !== targetChar && !cleanTerm.includes(ch)) ||
+      (targetChar === '的' ? '得' : '的');
+    const wrongSentence = cleanTerm.replace(targetChar, wrongChar);
+    return {
+      wrongSentence,
+      wrongWord: wrongChar,
+      correction: targetChar,
+      explanation: `Lỗi chữ Hán ngoại tuyến: "${wrongChar}" cần sửa thành "${targetChar}".`
+    };
+  }
+
+  const tokens = cleanTerm.split(/\s+/).filter(Boolean);
+  const pickIdx = tokens.findIndex((tok) => /^[A-Za-z]{3,}$/.test(tok.replace(/[^A-Za-z]/g, '')));
+  const idx = pickIdx !== -1 ? pickIdx : 0;
+  const origToken = tokens[idx];
+  const core = origToken.replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, '');
+  const mutatedCore = core.endsWith('s') ? core.slice(0, -1) : `${core}s`;
+  const wrongToken = core ? origToken.replace(core, mutatedCore) : `${origToken}s`;
+  const mutatedTokens = [...tokens];
+  mutatedTokens[idx] = wrongToken;
+
+  return {
+    wrongSentence: mutatedTokens.join(' '),
+    wrongWord: mutatedCore || wrongToken,
+    correction: core || origToken,
+    explanation: `Lỗi hình thái từ ngoại tuyến: "${mutatedCore || wrongToken}" cần sửa thành "${
+      core || origToken
+    }".`
+  };
+};
+
+// ============================================================================
+// TỔNG CÔNG TRÌNH SƯ KHẢO THÍ (EXAM ENGINE)
+// ============================================================================
+export const ExamEngine = {
+  ...ExamMemory,
+  ...ExamFallback,
+  ...ExamNormalizer,
+
+  /** @type {Record<string, Promise<any>>} */
+  _passageLocks: {},
+  /** @type {Record<string, ReturnType<typeof setTimeout>>} */
+  _passageLockTimers: {},
+
+  // Dọn dẹp RAM triệt để: đồng bộ xóa tại chỗ _volatileMemory với ExamMemory & hủy mọi timer 5 phút
+  clearVolatileMemory: function () {
+    const self = /** @type {any} */ (this || ExamEngine);
+    const safeExamMem = /** @type {any} */ (ExamMemory);
+
+    if (safeExamMem && typeof safeExamMem.clearVolatileMemory === 'function') {
+      safeExamMem.clearVolatileMemory.call(self);
+    }
+    if (Array.isArray(self._volatileMemory)) {
+      self._volatileMemory.length = 0;
+    } else {
+      self._volatileMemory = [];
+    }
+    if (safeExamMem) {
+      if (Array.isArray(safeExamMem._volatileMemory)) {
+        safeExamMem._volatileMemory.length = 0;
+      } else {
+        safeExamMem._volatileMemory = [];
+      }
+    }
+
+    if (self._passageLockTimers && typeof self._passageLockTimers === 'object') {
+      Object.keys(self._passageLockTimers).forEach((k) => {
+        if (self._passageLockTimers[k]) {
+          clearTimeout(self._passageLockTimers[k]);
+        }
+      });
+    }
+    self._passageLockTimers = {};
+    self._passageLocks = {};
+    if (safeExamMem) safeExamMem._passageLocks = {};
+  },
+
+  // ============================================================================
+  // 1. HYDRATION LOGIC (CỖ MÁY NẠP ĐẠN NGUYÊN TỬ TỐI THƯỢNG)
+  // ============================================================================
+  /**
+   * @param {Record<string, any>} metadata
+   * @param {string} apiKey
+   * @param {any[]} [passedHistory=[]]
+   */
+  hydrateQuestion: async function (metadata, apiKey, passedHistory = []) {
+    const self = /** @type {any} */ (this || ExamEngine);
+    const safeIoe = /** @type {any} */ (IoeDataEngine);
+    const safeFactory = /** @type {any} */ (AiFactoryEngine);
+    const safeAlgo = /** @type {any} */ (GameAlgoEngine);
+    const safeDb = /** @type {any} */ (FcDB);
+
+    // Clone nông 2 pha: Không bao giờ làm bẩn metadata gốc nếu giữa chừng trượt QA / lỗi
+    /** @type {Record<string, any>} */
+    const safeMeta = metadata && typeof metadata === 'object' ? { ...metadata } : {};
+    const {
+      id,
+      track,
+      level,
+      type,
+      topic,
+      passageGroup,
+      questionIndexInPassage,
+      mode,
+      grammarId
+    } = safeMeta;
+
+    const tType = String(type || '')
+      .toLowerCase()
+      .trim();
+    const isMinigame = mode === 'minigame' || !['ioe', 'ielts', 'hsk'].includes(track);
+    const targetLang = resolveTargetLang(safeMeta);
+    const effectiveTrack = targetLang === 'zh' ? 'hsk' : track || 'ioe';
+    const levelList = normalizeLevelList(level, targetLang);
+    const topicList = normalizeTopicList(topic);
+    const aiTopic = resolveTopicForAi(topic);
+    const safeTopicLabel = topicList.length > 0 ? topicList[0] : 'General';
+    const mergedHistory = getMergedHistory(passedHistory);
+
+    // TRẠM TRÍCH XUẤT NGỮ PHÁP & MÀNG LỌC TƯƠNG THÍCH NGƯỢC
+    /** @param {any} metaId */
+    const extractGrammarPrompt = (metaId) => {
+      /** @type {Record<string, any>} */
+      const microPromptsRepo = safeIoe?.MICRO_PROMPTS || MICRO_PROMPTS;
+      if (!metaId || metaId === 'random' || !microPromptsRepo) return '';
+      /** @type {any} */
+      let foundGrammar = null;
+      for (const poolKey in microPromptsRepo) {
+        if (microPromptsRepo[poolKey] && microPromptsRepo[poolKey][metaId]) {
+          foundGrammar = microPromptsRepo[poolKey][metaId];
+          break;
+        }
+      }
+      if (foundGrammar) {
+        const grammarStr =
+          typeof foundGrammar === 'object' ? foundGrammar.prompt || '' : foundGrammar;
+        if (grammarStr) return `\n[YÊU CẦU NGỮ PHÁP ÉP BUỘC TỪ NGƯỜI DÙNG]: ${grammarStr}\n`;
+      }
+      return '';
+    };
+
+    const userGrammarConstraint = extractGrammarPrompt(grammarId);
+
+    console.log('[ExamEngine] Hydrating via Universal Engine for type: ' + type);
+
+    /** @type {any} */
+    let generatedData = null;
+    let isFromHarvestPool = false;
+    /** @type {string | null} */
+    let harvestId = null;
+    let isNewHarvest = false;
+    let ratio = 70;
+    /** @type {Record<string, any>} */
+    let harvestPool = {};
+    /** @type {any[]} */
+    let userHistory = [];
+
+    // Nạp cấu hình Offline (Chỉ dành cho Mock Test)
+    if (safeDb && !isMinigame) {
+      try {
+        const r = await safeDb.get('fc_exam_ratio');
+        if (r !== undefined && r !== null && Number.isFinite(Number(r))) ratio = Number(r);
+        const p = await safeDb.get('fc_exam_pool');
+        if (p && typeof p === 'object') harvestPool = p;
+        const h = await safeDb.get('fc_user_exam_history');
+        if (Array.isArray(h)) userHistory = h;
+      } catch (e) {
+        console.warn('[ExamEngine] Lỗi đọc DB Lai:', getErrorMessage(e));
+      }
+    }
+
+    // Tra cứu Kho đề Offline hỗ trợ đầy đủ Multi-select Array Armor cho level & topic
+    /** @param {any} targetType */
+    const fetchFromOfflinePool = (targetType) => {
+      const langBucket = harvestPool?.[targetLang];
+      if (!langBucket || typeof langBucket !== 'object') return null;
+
+      /** @type {any[]} */
+      const candidateItems = [];
+      for (let li = 0; li < levelList.length; li++) {
+        const lvlBucket = langBucket[levelList[li]];
+        if (!lvlBucket || typeof lvlBucket !== 'object') continue;
+
+        const topicsToScan = topicList.length > 0 ? topicList : Object.keys(lvlBucket);
+
+        for (let ti = 0; ti < topicsToScan.length; ti++) {
+          const topicBucket = lvlBucket[topicsToScan[ti]];
+          const items = topicBucket?.[targetType];
+          if (Array.isArray(items) && items.length > 0) {
+            candidateItems.push(...items);
+          }
+        }
+      }
+
+      if (candidateItems.length === 0) return null;
+      // [S14] Bảo vệ item.id rỗng/undefined không bị loại nhầm khi userHistory có phần tử lỗi
+      const available = candidateItems.filter(
+        (item) => item && (!item.id || !userHistory.includes(item.id))
+      );
+      if (available.length === 0) return null;
+      return available[Math.floor(Math.random() * available.length)];
+    };
+
+    /** @param {any} itemType */
+    const autoHarvest = (itemType) =>
+      'ex_' +
+      String(itemType || 'item') +
+      '_' +
+      Date.now() +
+      '_' +
+      Math.random().toString(36).slice(2, 7);
+
+    const tryOfflineFirst = Math.random() * 100 <= ratio && !isMinigame;
+    const isReadingFlow = Boolean(passageGroup) || tType.includes('reading');
+
+    // ========================================================================
+    // CHIẾN DỊCH ĐỌC HIỂU: THUẬT TOÁN "BẺ KÉN" (PASSAGE GROUPING + READING ĐƠN)
+    // ========================================================================
+    if (isReadingFlow) {
+      const groupId = passageGroup || null;
+      const qIndex = questionIndexInPassage || 0;
+
+      const loadOrForgePassage = async () => {
+        /** @type {any} */
+        let pData = null;
+        /** @type {any} */
+        let pLastErr = null;
+        const pType = tType.includes('reading') ? 'ielts_reading_passage' : type;
+
+        if (tryOfflineFirst) {
+          const picked = fetchFromOfflinePool(pType);
+          if (
+            picked &&
+            picked.content &&
+            String(picked.content.passage || '').trim() &&
+            Array.isArray(picked.content.questions) &&
+            picked.content.questions.length > 0
+          ) {
+            const cloned = JSON.parse(JSON.stringify(picked.content));
+            cloned.questions = cloned.questions.filter(
+              (/** @type {any} */ q) =>
+                q &&
+                typeof q === 'object' &&
+                String(q.questionText || '').trim() !== '' &&
+                String(q.correctAnswer || '').trim() !== ''
+            );
+            if (cloned.questions.length > 0) {
+              pData = cloned;
+              pData._harvestId = picked.id;
+              pData._isNewHarvest = false;
+              console.log('[ExamEngine] Offline Passage Hit: ' + picked.id);
+            }
+          }
+        }
+
+        if (!pData) {
+          try {
+            if (!apiKey) throw new Error('Missing API Key');
+            const freshHistory = getMergedHistory(passedHistory);
+            let historyPrompt =
+              safeFactory && freshHistory.length > 0
+                ? safeFactory.getHistoryPrompt(freshHistory)
+                : '';
+            historyPrompt = userGrammarConstraint + historyPrompt;
+
+            const parsed = await safeFactory.forgeContext(
+              'reading_passage',
+              level,
+              targetLang,
+              apiKey,
+              aiTopic,
+              historyPrompt,
+              'sentence',
+              false
+            );
+
+            const validQuestions = Array.isArray(parsed?.questions)
+              ? parsed.questions.filter(
+                  (/** @type {any} */ q) =>
+                    q &&
+                    typeof q === 'object' &&
+                    String(q.questionText || '').trim() !== '' &&
+                    String(q.correctAnswer || '').trim() !== ''
+                )
+              : [];
+
+            if (!parsed || !String(parsed.passage || '').trim() || validQuestions.length === 0) {
+              throw new Error('Ảo giác AI: Tổ kén đọc hiểu bị rỗng hoặc thiếu câu hỏi con hợp lệ.');
+            }
+
+            parsed.questions = validQuestions;
+            safeAddTotalTokens(parsed._tokenUsage);
+            self._syncMemory(parsed, pType);
+
+            pData = parsed;
+            pData._harvestId = autoHarvest(pType);
+            pData.id = pData._harvestId;
+            pData._isNewHarvest = true;
+          } catch (e) {
+            pLastErr = e;
+          }
+          if (!pData) throw pLastErr || new Error('Passage generation failed');
+        }
+
+        return pData;
+      };
+
+      if (!self._passageLocks) self._passageLocks = {};
+      if (!self._passageLockTimers) self._passageLockTimers = {};
+
+      /** @type {Promise<any>} */
+      let passagePromise;
+      if (groupId) {
+        if (!self._passageLocks[groupId]) {
+          const createdPromise = loadOrForgePassage().catch((err) => {
+            if (self._passageLockTimers[groupId]) {
+              clearTimeout(self._passageLockTimers[groupId]);
+              delete self._passageLockTimers[groupId];
+            }
+            if (self._passageLocks[groupId] === createdPromise) {
+              delete self._passageLocks[groupId];
+            }
+            throw err;
+          });
+
+          self._passageLocks[groupId] = createdPromise;
+          if (self._passageLockTimers[groupId]) {
+            clearTimeout(self._passageLockTimers[groupId]);
+          }
+          const timerId = setTimeout(() => {
+            if (self._passageLocks[groupId] === createdPromise) {
+              delete self._passageLocks[groupId];
+            }
+            if (self._passageLockTimers[groupId] === timerId) {
+              delete self._passageLockTimers[groupId];
+            }
+          }, 300000);
+          self._passageLockTimers[groupId] = timerId;
+        }
+        passagePromise = self._passageLocks[groupId];
+      } else {
+        passagePromise = loadOrForgePassage();
+      }
+
+      try {
+        const passageSet = await passagePromise;
+
+        if (isMinigame) {
+          return {
+            id: passageSet.id || autoHarvest('reading_passage'),
+            harvestId: passageSet._harvestId || null,
+            isNewHarvest: Boolean(passageSet._isNewHarvest),
+            metadata: safeMeta,
+            content: passageSet,
+            timestamp: Date.now()
+          };
+        }
+
+        /** @type {any} */
+        let qData = passageSet.questions[qIndex];
+        let isRescuedPassageChild = false;
+
+        if (!qData) {
+          console.warn(
+            '[ExamEngine] Ảo giác AI: Tổ kén thiếu câu hỏi số ' +
+              (qIndex + 1) +
+              '. Kích hoạt Tự vá Tổ kén.'
+          );
+          const fallbackQ = passageSet.questions[0];
+          if (fallbackQ) {
+            qData = { ...fallbackQ, questionText: `${fallbackQ.questionText} (Review)` };
+          } else {
+            qData = {
+              type: 'tfng',
+              questionText: 'This passage is informative and provides useful details.',
+              options: ['True', 'False', 'Not Given'],
+              correctAnswer: 'True',
+              explanation: 'Hệ thống tự động bù đắp do AI sinh thiếu câu hỏi.'
+            };
+          }
+          isRescuedPassageChild = true;
+        }
+
+        const originalType = safeMeta._originalType || safeMeta.type || type;
+        const subType = String(qData.type || 'mcq')
+          .toLowerCase()
+          .trim();
+        safeMeta._originalType = originalType;
+        safeMeta._subType = subType;
+
+        /** @type {Record<string, any>} */
+        const tempGeneratedData = {
+          passage: passageSet.passage,
+          explanation: qData.explanation || '',
+          isAiGenerated: !isRescuedPassageChild,
+          _isRescued: isRescuedPassageChild
+        };
+
+        if (subType === 'fill_blank') {
+          tempGeneratedData.targetWord = String(qData.correctAnswer || '').trim();
+          tempGeneratedData.displaySentence = applyClozeBlank(
+            qData.questionText,
+            tempGeneratedData.targetWord
+          );
+          safeMeta.type = 'ioe_fill_blank';
+        } else if (subType === 'tfng') {
+          tempGeneratedData.term = qData.questionText;
+          const cleanTfngAns = normalizeCompare(qData.correctAnswer);
+          const isTrue = cleanTfngAns === 'true' || cleanTfngAns === 't';
+          const isFalse = cleanTfngAns === 'false' || cleanTfngAns === 'f';
+          const isNotGiven =
+            cleanTfngAns === 'not given' || cleanTfngAns === 'ng' || cleanTfngAns === 'notgiven';
+
+          tempGeneratedData.options = [
+            { text: 'True', isCorrect: isTrue },
+            { text: 'False', isCorrect: isFalse },
+            { text: 'Not Given', isCorrect: isNotGiven }
+          ];
+          if (!tempGeneratedData.options.some((/** @type {any} */ o) => o.isCorrect)) {
+            tempGeneratedData.options[0].isCorrect = true;
+          }
+          safeMeta.type = 'ioe_multiple_choice';
+        } else {
+          tempGeneratedData.term = qData.questionText;
+          const rawOpts =
+            Array.isArray(qData.options) && qData.options.length > 0
+              ? qData.options
+              : ['A', 'B', 'C', 'D'];
+          const correctIdx = resolvePassageMcqCorrectIndex(rawOpts, qData.correctAnswer);
+          const mappedOptions = rawOpts.map((/** @type {any} */ o, /** @type {number} */ idx) => ({
+            text: String(o || '').trim(),
+            isCorrect: idx === correctIdx
+          }));
+          tempGeneratedData.options = hasPositionLockedOption(mappedOptions)
+            ? mappedOptions
+            : shuffleArray(mappedOptions);
+          safeMeta.type = 'ioe_multiple_choice';
+        }
+
+        if (!isRescuedPassageChild) {
+          const check = validateRawQuestionData(tempGeneratedData, safeMeta.type, false);
+          if (!check.valid) {
+            throw new Error(check.reason);
+          }
+          if (!self._sanitizeAiItem(tempGeneratedData, safeMeta.type, effectiveTrack, level)) {
+            throw new Error(
+              'Dữ liệu câu hỏi con vi phạm quy tắc (Ám sát sư phạm hoặc thiếu đáp án).'
+            );
+          }
+        }
+
+        // Pha 2 của Clone safeMeta: Chỉ đồng bộ lại metadata gốc SAU KHI đã pass QA 100%
+        if (metadata && typeof metadata === 'object') {
+          metadata._originalType = safeMeta._originalType;
+          metadata._subType = safeMeta._subType;
+          metadata.type = safeMeta.type;
+        }
+
+        harvestId = passageSet._harvestId;
+        if (passageSet._isNewHarvest && qIndex === 0) {
+          isNewHarvest = true;
+          tempGeneratedData._fullPassageData = passageSet;
+        }
+        isFromHarvestPool = !passageSet._isNewHarvest;
+        generatedData = tempGeneratedData;
+      } catch (e) {
+        console.error(
+          '[ExamEngine] Passage Cocoon break failed for ' + (groupId || 'standalone') + ':',
+          getErrorMessage(e)
+        );
+        throw e;
+      }
+    } else {
+      // ======================================================================
+      // CÁC CÂU HỎI ĐƠN LẺ NGUYÊN TỬ
+      // ======================================================================
+      const isMatchType =
+        tType === 'match' ||
+        tType === 'match_hard' ||
+        tType === 'ioe_match' ||
+        tType === safeIoe?.QUESTION_TYPES?.IOE_MATCH;
+      const isImageQuiz =
+        tType.includes('image_quiz') ||
+        tType.includes('imagequiz') ||
+        tType === safeIoe?.QUESTION_TYPES?.IOE_IMAGE_QUIZ;
+      const isMcqQuizFlow =
+        tType.includes('quiz') ||
+        tType.includes('multiple_choice') ||
+        isImageQuiz ||
+        (isMatchType && !isMinigame);
+      const isReverse = isImageQuiz || safeMeta.askMode === 'def';
+      const isSentenceMode = safeMeta.dataMode === 'sentence' || tType.includes('grammar');
+      const localDeckForOffline = safeJsonParse('fc_data_' + targetLang, []);
+
+      // 1. Thử bốc từ Kho đề Offline (Mock Test)
+      if (tryOfflineFirst) {
+        const picked = fetchFromOfflinePool(type);
+        if (picked && picked.content) {
+          const qContent = JSON.parse(JSON.stringify(picked.content));
+
+          if (isMcqQuizFlow) {
+            ensureMcqOrientation(qContent, {
+              targetLang,
+              isReverse,
+              isImageQuiz,
+              isSentenceMode,
+              isGrammarContext:
+                isSentenceMode ||
+                Boolean(userGrammarConstraint) ||
+                (!isMinigame &&
+                  (tType === 'ioe_multiple_choice' || tType === 'ielts_reading_mcq')),
+              localDeck: localDeckForOffline
+            });
+          } else {
+            // Xáo trộn sạch Pronunciation / Listening / OddOneOut lấy từ Kho đề Offline
+            shuffleChoicesByQuestionType(qContent, type, {
+              isTfng: tType.includes('tfng') || safeMeta._subType === 'tfng'
+            });
+          }
+
+          const check = validateRawQuestionData(qContent, type, isMinigame);
+          if (check.valid && self._sanitizeAiItem(qContent, type, effectiveTrack, level)) {
+            generatedData = qContent;
+            isFromHarvestPool = true;
+            harvestId = picked.id;
+            console.log('[ExamEngine] Offline Pool Hit: ' + harvestId);
+          }
+        }
+      }
+
+      // 2. Gọi Nhà máy AI nếu chưa có từ Kho đề Offline
+      if (!generatedData) {
+        try {
+          if (!apiKey) {
+            throw new Error('Missing API Key for Exam Hydration.');
+          }
+
+          let finalHistoryPrompt = '';
+          if (safeFactory && mergedHistory.length > 0) {
+            finalHistoryPrompt = safeFactory.getHistoryPrompt(mergedHistory);
+          }
+          finalHistoryPrompt = userGrammarConstraint + finalHistoryPrompt;
+
+          /** @type {any} */
+          let tempGeneratedData = null;
+          const useLegacyAi =
+            typeof localStorage !== 'undefined'
+              ? localStorage.getItem('fc_debug_legacy_ai') === 'true'
+              : false;
+
+          // ------------------------------------------------------------------
+          // KHỐI LOGIC 1: LẮP RÁP 2-SHOT LEGACY (QUIZ / IMAGE QUIZ / MOCK MATCH)
+          // ------------------------------------------------------------------
+          if (isMcqQuizFlow && useLegacyAi) {
+            console.log('[ExamEngine] Running Legacy 2-Shot AI for: ' + type);
+            const dataModeParam = isSentenceMode ? 'sentence' : 'vocab';
+            tempGeneratedData = await safeFactory.forgeBaseCard(
+              level,
+              targetLang,
+              apiKey,
+              aiTopic,
+              finalHistoryPrompt,
+              dataModeParam,
+              isReverse
+            );
+            if (!tempGeneratedData) throw new Error('AI returned empty data');
+
+            const doubleCheckHistory = getMergedHistory(passedHistory);
+            const termsToCheck = self._extractTermsToCheck(tempGeneratedData, type);
+            if (self._isDuplicate(termsToCheck, doubleCheckHistory)) {
+              throw new Error(
+                '[Duplicate Detected] Lưới lọc phát hiện từ khóa trùng lặp. Ép AI đúc lại.'
+              );
+            }
+
+            /** @type {any[]} */
+            let dists = [];
+            const dataTypeArg = dataModeParam === 'sentence' ? 'sentence' : 'word';
+            try {
+              if (safeAlgo?.OptionsEngine?.ai_generateOptions) {
+                dists = await safeAlgo.OptionsEngine.ai_generateOptions(
+                  tempGeneratedData,
+                  targetLang,
+                  dataTypeArg,
+                  apiKey,
+                  3,
+                  level,
+                  aiTopic,
+                  isReverse
+                );
+              }
+            } catch (aiErr) {
+              console.warn(
+                'Nhịp 2 (Options AI) thất bại, fallback sang Offline:',
+                getErrorMessage(aiErr)
+              );
+            }
+
+            if (!Array.isArray(dists) || dists.length < 3) {
+              if (safeAlgo?.OptionsEngine?.offline_generateOptions) {
+                const baseTextForTrap = isReverse
+                  ? tempGeneratedData.term
+                  : tempGeneratedData.definition;
+                dists = safeAlgo.OptionsEngine.offline_generateOptions(
+                  baseTextForTrap,
+                  localDeckForOffline,
+                  targetLang,
+                  dataTypeArg,
+                  3,
+                  isReverse
+                );
+              } else {
+                dists = [];
+              }
+            }
+
+            const correctOptText = isReverse
+              ? tempGeneratedData.term
+              : tempGeneratedData.definition;
+            const correctOpt = { text: correctOptText, isCorrect: true };
+            const wrongOpts = (Array.isArray(dists) ? dists : []).slice(0, 3).map((d) => ({
+              text: typeof d === 'object' && d !== null ? d.text : d,
+              meaning: typeof d === 'object' && d !== null ? d.meaning : undefined,
+              isCorrect: false
+            }));
+            tempGeneratedData.options = shuffleArray([...wrongOpts, correctOpt]);
+
+            ensureMcqOrientation(tempGeneratedData, {
+              targetLang,
+              isReverse,
+              isImageQuiz,
+              isSentenceMode,
+              isGrammarContext: false,
+              localDeck: localDeckForOffline
+            });
+          }
+          // ------------------------------------------------------------------
+          // KHỐI LOGIC 2: ĐÚC NGUYÊN KHỐI 1-SHOT (QUIZ / IMAGE QUIZ / MOCK MATCH)
+          // ------------------------------------------------------------------
+          else if (isMcqQuizFlow && !useLegacyAi) {
+            console.log('[ExamEngine] Running Fast 1-Shot AI for: ' + type);
+            const useGrammarForge = isSentenceMode || Boolean(userGrammarConstraint);
+            const forgeType = useGrammarForge ? 'grammar_mcq' : 'vocab_mcq';
+            const dataModeParam = useGrammarForge ? 'sentence' : 'vocab';
+
+            tempGeneratedData = await safeFactory.forgeContext(
+              forgeType,
+              level,
+              targetLang,
+              apiKey,
+              aiTopic,
+              finalHistoryPrompt,
+              dataModeParam,
+              isReverse
+            );
+            if (!tempGeneratedData) throw new Error('AI returned empty data for ' + forgeType);
+
+            const doubleCheckHistory = getMergedHistory(passedHistory);
+            const termsToCheck = self._extractTermsToCheck(tempGeneratedData, type);
+            if (self._isDuplicate(termsToCheck, doubleCheckHistory)) {
+              throw new Error(
+                '[Duplicate Detected] Lưới lọc phát hiện từ khóa trùng lặp. Ép AI đúc lại.'
+              );
+            }
+
+            ensureMcqOrientation(tempGeneratedData, {
+              targetLang,
+              isReverse,
+              isImageQuiz,
+              isSentenceMode: useGrammarForge,
+              isGrammarContext:
+                useGrammarForge || (!isMinigame && tType === 'ioe_multiple_choice'),
+              localDeck: localDeckForOffline
+            });
+          }
+          // ------------------------------------------------------------------
+          // KHỐI LOGIC 3: CÁC DẠNG BÀI ĐẶC THÙ (SPOT / FILL / SCRAMBLE / ODD / PRON / LISTEN / MATCH)
+          // ------------------------------------------------------------------
+          else {
+            if (
+              tType === safeIoe?.QUESTION_TYPES?.IOE_SPOT_MISTAKE ||
+              tType === 'ioe_spot_mistake' ||
+              tType === 'spotmistake'
+            ) {
+              tempGeneratedData = await safeFactory.forgeContext(
+                'spot_mistake',
+                level,
+                targetLang,
+                apiKey,
+                aiTopic,
+                finalHistoryPrompt,
+                'sentence',
+                false
+              );
+            } else if (
+              tType === safeIoe?.QUESTION_TYPES?.IOE_FILL_BLANK ||
+              tType === 'ioe_fill_blank' ||
+              tType === 'fillblank'
+            ) {
+              let matrixInstruction = '\n[YÊU CẦU SƯ PHẠM QUỐC TẾ CHO GAME ĐIỀN TỪ]:\n';
+              matrixInstruction +=
+                "1. BẮT BUỘC TRẢ VỀ: Sinh thêm một mảng 'distractors' chứa CHÍNH XÁC 3 từ nhiễu sai (Bẫy), khác hẳn 'targetWord'. TUYỆT ĐỐI không để mảng này rỗng.\n";
+              if (userGrammarConstraint) {
+                matrixInstruction +=
+                  "2. CHIẾN LƯỢC NGỮ PHÁP (Khóa cứng): Câu đố PHẢI tuân thủ tuyệt đối [YÊU CẦU NGỮ PHÁP ÉP BUỘC TỪ NGƯỜI DÙNG] ở trên. 'targetWord' phải phản ánh đúng cấu trúc ngữ pháp đó.\n";
+              } else {
+                const matrixRoll = Math.random();
+                if (matrixRoll < 0.35) {
+                  matrixInstruction +=
+                    '2. CHIẾN LƯỢC COLLOCATIONS (35%): Câu đố kiểm tra Cụm từ cố định / Phrasal Verbs / Idioms. Từ đục lỗ (targetWord) nằm trong cụm đó. 3 distractors là các từ dễ nhầm lẫn khi dịch word-by-word.\n';
+                } else if (matrixRoll < 0.7) {
+                  matrixInstruction +=
+                    "2. CHIẾN LƯỢC NGỮ PHÁP (35%): Kiểm tra chuyên sâu một mảng Ngữ pháp phù hợp cấp độ (Giới từ, Mạo từ, Liên từ, Chia động từ...). 'targetWord' mang chức năng ngữ pháp.\n";
+                } else {
+                  matrixInstruction +=
+                    "2. CHIẾN LƯỢC PARAPHRASING (30%): Kiểm tra từ đồng nghĩa theo ngữ cảnh. Trường 'hint' ghi bản dịch Tiếng Việt tự nhiên kèm từ đồng nghĩa bằng ngôn ngữ đích trong ngoặc đơn.\n";
+                }
+              }
+
+              tempGeneratedData = await safeFactory.forgeContext(
+                'fill_blank',
+                level,
+                targetLang,
+                apiKey,
+                aiTopic,
+                finalHistoryPrompt + matrixInstruction,
+                'sentence',
+                false
+              );
+
+              if (tempGeneratedData) {
+                tempGeneratedData.displaySentence = applyClozeBlank(
+                  tempGeneratedData.displaySentence,
+                  tempGeneratedData.targetWord
+                );
+                tempGeneratedData.distractors = ensureFillBlankDistractors(
+                  tempGeneratedData.distractors,
+                  tempGeneratedData.targetWord,
+                  targetLang,
+                  localDeckForOffline
+                );
+              }
+            } else if (
+              tType === safeIoe?.QUESTION_TYPES?.IOE_SCRAMBLE ||
+              tType === 'ioe_scramble' ||
+              tType === 'scramble'
+            ) {
+              const scrambleMode = safeMeta.dataMode === 'vocab' ? 'vocab' : 'sentence';
+              tempGeneratedData = await safeFactory.forgeBaseCard(
+                level,
+                targetLang,
+                apiKey,
+                aiTopic,
+                finalHistoryPrompt,
+                scrambleMode,
+                false
+              );
+            } else if (
+              tType === safeIoe?.QUESTION_TYPES?.IOE_ODD_ONE_OUT ||
+              tType === 'ioe_odd_one_out' ||
+              tType === 'oddoneout'
+            ) {
+              tempGeneratedData = await safeFactory.forgeMatrix(
+                'odd_one_out',
+                level,
+                targetLang,
+                apiKey,
+                aiTopic,
+                finalHistoryPrompt,
+                safeMeta.dataMode || 'vocab',
+                false
+              );
+            } else if (
+              tType === safeIoe?.QUESTION_TYPES?.IOE_PRONUNCIATION ||
+              tType === 'ioe_pronunciation' ||
+              tType === 'pronunciation'
+            ) {
+              tempGeneratedData = await safeFactory.forgeMatrix(
+                'pronunciation',
+                level,
+                targetLang,
+                apiKey,
+                aiTopic,
+                finalHistoryPrompt,
+                'vocab',
+                false
+              );
+            } else if (
+              tType === safeIoe?.QUESTION_TYPES?.IOE_LISTENING ||
+              tType === 'ioe_listening' ||
+              tType === 'listening'
+            ) {
+              tempGeneratedData = await safeFactory.forgeContext(
+                'listening',
+                level,
+                targetLang,
+                apiKey,
+                aiTopic,
+                finalHistoryPrompt,
+                'sentence',
+                false
+              );
+              if (tempGeneratedData && tempGeneratedData.question && !tempGeneratedData.term) {
+                tempGeneratedData.term = tempGeneratedData.question;
+              }
+            } else if (isMatchType && isMinigame) {
+              const subType =
+                tType === 'match_hard' || safeMeta.hardMode || safeMeta.difficulty === 'hard'
+                  ? 'match_hard'
+                  : 'match';
+              tempGeneratedData = await safeFactory.forgeMatrix(
+                subType,
+                level,
+                targetLang,
+                apiKey,
+                aiTopic,
+                finalHistoryPrompt,
+                safeMeta.dataMode || 'vocab',
+                false
+              );
+            } else {
+              tempGeneratedData = await safeFactory.forgeBaseCard(
+                level,
+                targetLang,
+                apiKey,
+                aiTopic,
+                finalHistoryPrompt,
+                safeMeta.dataMode || 'vocab',
+                false
+              );
+            }
+
+            if (!tempGeneratedData) throw new Error('AI returned empty data for type: ' + type);
+
+            const doubleCheckHistory = getMergedHistory(passedHistory);
+            const termsToCheck = self._extractTermsToCheck(tempGeneratedData, type);
+            if (self._isDuplicate(termsToCheck, doubleCheckHistory)) {
+              throw new Error(
+                '[Duplicate Detected] Lưới lọc phát hiện từ khóa trùng lặp. Ép AI đúc lại.'
+              );
+            }
+          }
+
+          // Ghi nhận Token an toàn trước khi chuẩn hóa (vì API đã thực sự tiêu thụ token)
+          safeAddTotalTokens(tempGeneratedData._tokenUsage);
+
+          // ------------------------------------------------------------------
+          // TRẠM KIỂM ĐỊNH THỐNG NHẤT (CHẠY CHO CẢ MOCK TEST LẪN 10 MINI-GAMES)
+          // ------------------------------------------------------------------
+          const structuralCheck = validateRawQuestionData(tempGeneratedData, type, isMinigame);
+          if (!structuralCheck.valid) {
+            throw new Error(structuralCheck.reason);
+          }
+
+          if (!self._sanitizeAiItem(tempGeneratedData, type, effectiveTrack, level)) {
+            throw new Error(
+              'Dữ liệu vi phạm quy tắc Sư phạm (Ám sát sư phạm, thiếu đáp án hoặc sai cấu trúc).'
+            );
+          }
+
+          // Triệt tiêu 100% thiên lệch vị trí nguồn của AI cho Pronunciation, Listening, OddOneOut...
+          if (!isMcqQuizFlow) {
+            shuffleChoicesByQuestionType(tempGeneratedData, type, {
+              isTfng: tType.includes('tfng') || safeMeta._subType === 'tfng'
+            });
+          }
+
+          // Đạn đã vượt qua toàn bộ kiểm định -> Ghi nhận vào bộ nhớ chống lặp
+          self._syncMemory(tempGeneratedData, type);
+
+          const rawTermSnapshot = tempGeneratedData.term || '';
+
+          // ------------------------------------------------------------------
+          // BƯỚC CHUẨN HÓA ĐẦU RA CHO MINI-GAMES (BLOCK 2.7c)
+          // ------------------------------------------------------------------
+          if (isMinigame && self._normalizeForMinigame) {
+            const normalizerType = tType === 'match_hard' ? 'match' : tType;
+            tempGeneratedData = await self._normalizeForMinigame(
+              tempGeneratedData,
+              normalizerType,
+              safeMeta,
+              targetLang,
+              level,
+              safeTopicLabel,
+              apiKey
+            );
+
+            if (isImageQuiz && tempGeneratedData && typeof tempGeneratedData === 'object') {
+              if (!tempGeneratedData.term && rawTermSnapshot) {
+                tempGeneratedData.term = rawTermSnapshot;
+              }
+            }
+          }
+
+          if (!isFromHarvestPool && tempGeneratedData && !tempGeneratedData._isRescued) {
+            harvestId = autoHarvest(type);
+            if (typeof tempGeneratedData === 'object' && tempGeneratedData !== null) {
+              tempGeneratedData.id = harvestId;
+            }
+            isNewHarvest = true;
+          }
+
+          generatedData = tempGeneratedData;
+        } catch (error) {
+          console.error(
+            `[ExamEngine] Lỗi đúc AI cho ${type}. Từ chối nạp đạn. Lỗi: ${getErrorMessage(error)}`
+          );
+          throw error;
+        }
+      }
+    }
+
+    if (!generatedData) {
+      throw new Error('Dữ liệu AI trả về rỗng. Chặn nạp đạn khuyết tật vào Băng đạn.');
+    }
+
+    return {
+      id: id,
+      harvestId: harvestId,
+      isNewHarvest: isNewHarvest,
+      content: generatedData,
+      metadata: safeMeta,
+      timestamp: Date.now()
+    };
+  },
+
+  // ============================================================================
+  // 2. BỘ MÁY CỨU HỘ TOÀN CỤC (UNIVERSAL JIT FALLBACK ENGINE - 0ms KHÔNG VỠ UI)
+  // ============================================================================
+  /**
+   * @param {Record<string, any>} metadata
+   * @param {any[] | null} [passedLocalDeck=null]
+   * @param {number | null} [passedIndex=null]
+   */
+  getEmergencyFallback: function (metadata, passedLocalDeck = null, passedIndex = null) {
+    try {
+      const self = /** @type {any} */ (this || ExamEngine);
+      const safeAlgo = /** @type {any} */ (GameAlgoEngine);
+      const safeOfflineDist = /** @type {any} */ (OfflineDistractorEngine);
+      const safeFallback = /** @type {any} */ (FallbackDataEngine);
+
+      /** @type {Record<string, any>} */
+      const safeMeta = metadata && typeof metadata === 'object' ? { ...metadata } : {};
+      const { id, track, level, type, index, mode, passageGroup } = safeMeta;
+      const isMinigame = mode === 'minigame' || !['ioe', 'ielts', 'hsk'].includes(track);
+      const targetLang = resolveTargetLang(safeMeta);
+      const effectiveTrack = targetLang === 'zh' ? 'hsk' : track || 'ioe';
+      const tType = String(safeMeta.type || type || '')
+        .toLowerCase()
+        .trim();
+
+      const isImageQuiz = tType.includes('image_quiz') || tType.includes('imagequiz');
+      const isReverse = isImageQuiz || safeMeta.askMode === 'def';
+      const isSentenceMode = safeMeta.dataMode === 'sentence';
+      const isMatchMinigame =
+        isMinigame && (tType === 'match' || tType === 'match_hard' || tType === 'ioe_match');
+      const isContextSpecial =
+        Boolean(passageGroup) ||
+        tType.includes('listening') ||
+        tType.includes('reading') ||
+        tType.includes('pronunciation') ||
+        tType.includes('tfng');
+
+      /** @type {any} */
+      let rescuedData = null;
+      const rescueIndexRaw = passedIndex !== null && passedIndex !== undefined ? passedIndex : index;
+      const rescueIndex =
+        rescueIndexRaw !== undefined && rescueIndexRaw !== null && !isNaN(Number(rescueIndexRaw))
+          ? Math.abs(Math.floor(Number(rescueIndexRaw)))
+          : Math.floor(Math.random() * 100);
+
+      console.log('[EmergencyFallback] Kích hoạt Cứu hộ Tức thời (JIT) Toàn cục cho: ' + tType);
+
+      // Helper kéo cáp tĩnh theo phân nhánh Mock Test / Mini-Game (tự xáo trộn trừ TFNG)
+      const pullStaticFallback = () => {
+        const resolveFbMinigameType = () => {
+          if (tType.includes('match')) return 'match';
+          if (tType.includes('scramble')) return 'scramble';
+          if (tType.includes('fill_blank') || tType.includes('fillblank')) return 'fillblank';
+          if (tType.includes('spot_mistake') || tType.includes('spotmistake')) return 'spotmistake';
+          if (tType.includes('odd_one_out') || tType.includes('oddoneout')) return 'oddoneout';
+          if (tType.includes('imagequiz') || tType.includes('image_quiz')) return 'imagequiz';
+          if (tType.includes('pronunciation')) return 'pronunciation';
+          if (tType.includes('listening')) return 'listening';
+          if (tType.includes('reading') || Boolean(passageGroup)) return 'reading';
+          return 'quiz';
+        };
+
+        /** @type {any} */
+        let staticRes = null;
+
+        if (!isMinigame && self._generateFallbackData) {
+          let mockFbType = safeMeta.type || type;
+          if (Boolean(passageGroup) || tType.includes('reading')) {
+            mockFbType = 'ielts_reading_passage';
+          }
+          const mockRes = self._generateFallbackData(
+            mockFbType,
+            level,
+            effectiveTrack,
+            rescueIndex
+          );
+          if (mockRes) {
+            if (tType.includes('tfng') && mockRes.passage) {
+              return {
+                passage: mockRes.passage,
+                term: mockRes.term,
+                options: [
+                  { text: 'True', isCorrect: true },
+                  { text: 'False', isCorrect: false },
+                  { text: 'Not Given', isCorrect: false }
+                ],
+                explanation: mockRes.explanation || 'Dữ liệu dự phòng tự động.',
+                isAiGenerated: false
+              };
+            }
+            staticRes = mockRes;
+          }
+        }
+
+        if (!staticRes && safeFallback?.getGameReadyFallback) {
+          staticRes = safeFallback.getGameReadyFallback(
+            resolveFbMinigameType(),
+            targetLang,
+            level,
+            safeMeta
+          );
+        }
+
+        if (!staticRes && self._generateFallbackData) {
+          staticRes = self._generateFallbackData(
+            safeMeta.type || type,
+            level,
+            effectiveTrack,
+            rescueIndex
+          );
+        }
+
+        if (staticRes && typeof staticRes === 'object') {
+          shuffleChoicesByQuestionType(staticRes, safeMeta.type || type, {
+            isTfng: tType.includes('tfng')
+          });
+        }
+        return staticRes;
+      };
+
+      // ----------------------------------------------------------------------
+      // LUỒNG A: DẠNG NGỮ CẢNH ĐẶC THÙ (LISTENING / READING / PRONUNCIATION / TFNG)
+      // ----------------------------------------------------------------------
+      if (isContextSpecial) {
+        rescuedData = pullStaticFallback();
+      } else {
+        // --------------------------------------------------------------------
+        // LUỒNG B: ƯU TIÊN KHO THẺ CÁ NHÂN ("THẺ CỦA TÔI") KHI CÓ DỮ LIỆU
+        // --------------------------------------------------------------------
+        const rawLocalDeck = passedLocalDeck || safeJsonParse('fc_data_' + targetLang, []);
+        /** @type {any[]} */
+        const validLocalDeck = Array.isArray(rawLocalDeck)
+          ? rawLocalDeck.filter((c) => c && typeof c.term === 'string' && c.term.trim() !== '')
+          : [];
+
+        if (isMatchMinigame) {
+          /** @type {any[]} */
+          const uniquePairs = [];
+          const seenTerms = new Set();
+          for (let offset = 0; offset < validLocalDeck.length && uniquePairs.length < 5; offset++) {
+            const card = validLocalDeck[(rescueIndex + offset) % validLocalDeck.length];
+            const tKey = normalizeCompare(card.term);
+            if (!tKey || seenTerms.has(tKey)) continue;
+            seenTerms.add(tKey);
+            uniquePairs.push({
+              term: card.term.trim(),
+              definition:
+                String(card.definition || '').trim() || `(Thẻ khuyết nghĩa) ${card.term.trim()}`
+            });
+          }
+
+          if (uniquePairs.length >= 2) {
+            const stamp = Date.now();
+            const leftItems = shuffleArray(
+              uniquePairs.map((c, i) => ({
+                id: `left_fb_${i}_${stamp}`,
+                term: c.term,
+                definition: c.definition,
+                isTrap: false,
+                origin: c
+              }))
+            );
+            const rightItems = shuffleArray(
+              uniquePairs.map((c, i) => ({
+                id: `right_fb_${i}_${stamp}`,
+                term: c.term,
+                isTrap: false
+              }))
+            );
+            rescuedData = {
+              pairs: uniquePairs,
+              leftItems,
+              rightItems,
+              isAiGenerated: false
+            };
+          } else {
+            rescuedData = pullStaticFallback();
+          }
+        } else if (validLocalDeck.length > 0) {
+          /** @type {any} */
+          let fallbackCard = null;
+          if (safeMeta.term) {
+            fallbackCard = validLocalDeck.find((c) => c.term === safeMeta.term);
+          }
+          if (!fallbackCard && id) {
+            fallbackCard = validLocalDeck.find((c) => c.term === id || c.id === id);
+          }
+          if (!fallbackCard) {
+            fallbackCard = validLocalDeck[rescueIndex % validLocalDeck.length];
+          }
+
+          /** @type {Record<string, any>} */
+          const baseCard = JSON.parse(JSON.stringify(fallbackCard));
+          const isMCQ =
+            tType.includes('multiple_choice') ||
+            tType === 'ioe_match' ||
+            isImageQuiz ||
+            tType.includes('quiz');
+
+          if (isMCQ) {
+            const safeDef =
+              String(baseCard.definition || '').trim() || `(Thẻ khuyết nghĩa) ${baseCard.term}`;
+            baseCard.definition = safeDef;
+            baseCard.questionText = isReverse ? safeDef : baseCard.term;
+
+            const correctText = isReverse ? baseCard.term : safeDef;
+            const dataType = isSentenceMode ? 'sentence' : 'word';
+            /** @type {any[]} */
+            let dists = [];
+
+            if (safeAlgo?.OptionsEngine?.offline_generateOptions) {
+              try {
+                dists = safeAlgo.OptionsEngine.offline_generateOptions(
+                  correctText,
+                  validLocalDeck,
+                  targetLang,
+                  dataType,
+                  3,
+                  isReverse
+                );
+              } catch {
+                // Bỏ qua lỗi sinh nhiễu offline
+              }
+            }
+
+            if (!Array.isArray(dists) || dists.length < 3) {
+              if (safeOfflineDist?.generate) {
+                try {
+                  dists = safeOfflineDist.generate(
+                    correctText,
+                    validLocalDeck,
+                    targetLang,
+                    isReverse ? 'def' : 'term'
+                  );
+                } catch {
+                  // Bỏ qua lỗi fallback distractor
+                }
+              }
+            }
+
+            const seenOpts = new Set([normalizeCompare(correctText)]);
+            /** @type {any[]} */
+            const wrongOpts = [];
+            (Array.isArray(dists) ? dists : []).forEach((d) => {
+              const txt =
+                typeof d === 'object' && d !== null
+                  ? String(d.text || '').trim()
+                  : String(d || '').trim();
+              const k = normalizeCompare(txt);
+              if (!k || seenOpts.has(k) || wrongOpts.length >= 3) return;
+              seenOpts.add(k);
+              wrongOpts.push({
+                text: txt,
+                meaning: typeof d === 'object' && d !== null ? d.meaning : undefined,
+                isCorrect: false
+              });
+            });
+
+            while (wrongOpts.length < 3) {
+              wrongOpts.push({
+                text: `(Ngoại tuyến) Đáp án ${String.fromCharCode(65 + wrongOpts.length)}`,
+                isCorrect: false
+              });
+            }
+
+            baseCard.options = shuffleArray([
+              ...wrongOpts,
+              { text: correctText, isCorrect: true }
+            ]);
+
+            if (isImageQuiz) {
+              baseCard.options = baseCard.options.map((/** @type {any} */ opt) => ({
+                ...opt,
+                image: buildOptionImageUrl(opt, baseCard, targetLang)
+              }));
+            }
+
+            if (isMinigame) {
+              rescuedData = {
+                question: baseCard,
+                term: baseCard.term,
+                options: baseCard.options,
+                origin: baseCard
+              };
+            } else {
+              rescuedData = baseCard;
+            }
+          } else if (tType.includes('spot_mistake') || tType.includes('spotmistake')) {
+            const isSent = detectSentence
+              ? detectSentence(baseCard.term)
+              : String(baseCard.term || '').includes(' ');
+            /** @type {any} */
+            let distorted = null;
+            if (safeAlgo?.DistortionEngine?.offline_distort) {
+              try {
+                distorted = safeAlgo.DistortionEngine.offline_distort(
+                  baseCard.term,
+                  targetLang,
+                  isSent ? 'sentence' : 'word'
+                );
+              } catch {
+                // Bỏ qua lỗi biến dạng offline
+              }
+            }
+
+            if (
+              distorted &&
+              distorted.wrongSentence &&
+              distorted.wrongWord &&
+              distorted.correction &&
+              normalizeCompare(distorted.wrongSentence).includes(
+                normalizeCompare(distorted.wrongWord)
+              ) &&
+              normalizeCompare(distorted.wrongWord) !== normalizeCompare(distorted.correction)
+            ) {
+              rescuedData = {
+                ...baseCard,
+                ...distorted,
+                explanation:
+                  distorted.explanation || 'Dữ liệu ngoại tuyến (Máy chủ AI quá tải).',
+                origin: baseCard
+              };
+            } else {
+              const safeDist = buildSafeOfflineDistortion(baseCard.term, targetLang);
+              rescuedData = {
+                ...baseCard,
+                ...safeDist,
+                origin: baseCard
+              };
+            }
+          } else if (tType.includes('fill_blank') || tType.includes('fillblank')) {
+            const isSent = detectSentence
+              ? detectSentence(baseCard.term)
+              : String(baseCard.term || '').includes(' ');
+            /** @type {any} */
+            let masked = null;
+            if (safeAlgo?.ClozeEngine?.offline_mask) {
+              try {
+                masked = safeAlgo.ClozeEngine.offline_mask(
+                  baseCard.term,
+                  targetLang,
+                  isSent ? 'sentence' : 'word',
+                  validLocalDeck
+                );
+              } catch {
+                // Bỏ qua lỗi đục lỗ offline
+              }
+            }
+
+            const targetWord = String(masked?.targetWord || baseCard.term).trim();
+            const displaySentence = applyClozeBlank(
+              masked?.displaySentence || baseCard.term,
+              targetWord
+            );
+            const distractors = ensureFillBlankDistractors(
+              masked?.distractors,
+              targetWord,
+              targetLang,
+              validLocalDeck
+            );
+
+            rescuedData = {
+              ...baseCard,
+              targetWord,
+              displaySentence,
+              hint: masked?.hint || baseCard.definition || 'Dữ liệu ngoại tuyến',
+              distractors,
+              origin: baseCard
+            };
+          } else if (tType.includes('odd_one_out') || tType.includes('oddoneout')) {
+            /** @type {any} */
+            let oddObj = null;
+            if (validLocalDeck.length >= 4 && safeAlgo?.OddOneOutEngine?.offline_generate) {
+              try {
+                oddObj = safeAlgo.OddOneOutEngine.offline_generate(validLocalDeck, targetLang);
+              } catch {
+                // Bỏ qua lỗi odd_one_out offline
+              }
+            }
+            if (
+              oddObj &&
+              Array.isArray(oddObj.words) &&
+              oddObj.words.length >= 4 &&
+              oddObj.oddWord
+            ) {
+              rescuedData = {
+                ...oddObj,
+                words: shuffleArray(oddObj.words),
+                explanation: oddObj.explanation || 'Dữ liệu ngoại tuyến (Máy chủ AI quá tải).'
+              };
+            } else {
+              rescuedData = pullStaticFallback();
+            }
+          } else if (tType.includes('scramble')) {
+            const isZh = targetLang === 'zh';
+            const isSent = detectSentence
+              ? detectSentence(baseCard.term)
+              : String(baseCard.term || '').includes(' ');
+            const dataType = safeMeta.dataMode || (isSent ? 'sentence' : 'word');
+            /** @param {any} p */
+            const cleanToken = (p) => {
+              let s = String(p || '').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+              if (!isZh) s = s.toLowerCase();
+              return s;
+            };
+
+            const parts = (
+              isZh || !isSent
+                ? String(baseCard.term || '').split('')
+                : String(baseCard.term || '').split(/\s+/)
+            )
+              .map(cleanToken)
+              .filter(Boolean);
+
+            /** @type {any[]} */
+            let noiseWords = [];
+            if (safeAlgo?.ScrambleNoiseEngine?.offline_getNoise) {
+              try {
+                noiseWords = safeAlgo.ScrambleNoiseEngine.offline_getNoise(
+                  baseCard.term,
+                  validLocalDeck,
+                  targetLang,
+                  dataType,
+                  2
+                );
+              } catch {
+                // Bỏ qua lỗi sinh nhiễu scramble offline
+              }
+            }
+
+            if (Array.isArray(noiseWords) && noiseWords.length > 0) {
+              /** @type {string[]} */
+              const cleanedNoise = [];
+              noiseWords.forEach((w) => {
+                if (isZh || dataType === 'word') {
+                  String(w || '')
+                    .replace(/\s+/g, '')
+                    .split('')
+                    .forEach((ch) => {
+                      const c = cleanToken(ch);
+                      if (c) cleanedNoise.push(c);
+                    });
+                } else {
+                  const c = cleanToken(w);
+                  if (c) cleanedNoise.push(c);
+                }
+              });
+              parts.push(...cleanedNoise.slice(0, 2));
+            }
+
+            baseCard.parts = shuffleArray(parts);
+            rescuedData = isMinigame ? { origin: baseCard, parts: baseCard.parts } : baseCard;
+          } else {
+            rescuedData = baseCard;
+          }
+        } else {
+          rescuedData = pullStaticFallback();
+        }
+      }
+
+      // Chốt chặn cuối cùng chống sập UI (xáo trộn sạch fallbackBase.options, đủ image cho image_quiz)
+      if (!rescuedData) {
+        const isFinalMCQ =
+          tType.includes('multiple_choice') ||
+          tType === 'ioe_match' ||
+          isImageQuiz ||
+          tType.includes('quiz');
+        const isZh = targetLang === 'zh';
+
+        /** @type {Record<string, any>} */
+        const fallbackBase = {
+          term: isZh ? '苹果' : 'Apple',
+          definition: 'Quả táo',
+          image_keyword: 'fresh red apple on white plate',
+          options: shuffleArray([
+            {
+              text: isReverse ? (isZh ? '苹果' : 'Apple') : 'Quả táo',
+              image_keyword: 'fresh red apple',
+              isCorrect: true
+            },
+            {
+              text: isReverse ? (isZh ? '香蕉' : 'Banana') : 'Quả chuối',
+              image_keyword: 'yellow banana',
+              isCorrect: false
+            },
+            {
+              text: isReverse ? (isZh ? '猫' : 'Cat') : 'Con mèo',
+              image_keyword: 'cute cat',
+              isCorrect: false
+            },
+            {
+              text: isReverse ? (isZh ? '狗' : 'Dog') : 'Con chó',
+              image_keyword: 'friendly dog',
+              isCorrect: false
+            }
+          ])
+        };
+
+        if (isImageQuiz) {
+          fallbackBase.options = fallbackBase.options.map((/** @type {any} */ opt) => ({
+            ...opt,
+            image: buildOptionImageUrl(opt, fallbackBase, targetLang)
+          }));
+        }
+
+        if (isMinigame && isFinalMCQ) {
+          rescuedData = {
+            question: fallbackBase,
+            term: fallbackBase.term,
+            options: fallbackBase.options,
+            origin: fallbackBase
+          };
+        } else {
+          rescuedData = fallbackBase;
+        }
+      }
+
+      rescuedData.isAiGenerated = false;
+      rescuedData._isRescued = true;
+
+      return {
+        id: id || 'rescue_' + Date.now(),
+        harvestId: null,
+        isNewHarvest: false,
+        content: rescuedData,
+        metadata: safeMeta,
+        timestamp: Date.now()
+      };
+    } catch (e) {
+      console.error('[EmergencyFallback] Động cơ cứu hộ sập toàn tập:', getErrorMessage(e));
+      return null;
+    }
+  }
+};
+
+// Khóa chuẩn 5 Named Exports theo Mapping.md bằng wrapper an toàn (bảo toàn this & 0 lỗi tsc)
+/** @param {...any} args */
+export const hydrateQuestion = (...args) =>
+  typeof ExamEngine.hydrateQuestion === 'function'
+    ? /** @type {any} */ (ExamEngine).hydrateQuestion.apply(ExamEngine, args)
+    : Promise.reject(new Error('ExamEngine.hydrateQuestion is unavailable'));
+
+/** @param {...any} args */
+export const getEmergencyFallback = (...args) =>
+  typeof ExamEngine.getEmergencyFallback === 'function'
+    ? /** @type {any} */ (ExamEngine).getEmergencyFallback.apply(ExamEngine, args)
+    : null;
+
+/** @param {...any} args */
+export const clearVolatileMemory = (...args) =>
+  typeof ExamEngine.clearVolatileMemory === 'function'
+    ? /** @type {any} */ (ExamEngine).clearVolatileMemory.apply(ExamEngine, args)
+    : undefined;
+
+/** @param {...any} args */
+export const _generateFallbackData = (...args) =>
+  typeof /** @type {any} */ (ExamEngine)._generateFallbackData === 'function'
+    ? /** @type {any} */ (ExamEngine)._generateFallbackData.apply(ExamEngine, args)
+    : null;
+
+/** @param {...any} args */
+export const _normalizeForMinigame = (...args) =>
+  typeof /** @type {any} */ (ExamEngine)._normalizeForMinigame === 'function'
+    ? /** @type {any} */ (ExamEngine)._normalizeForMinigame.apply(ExamEngine, args)
+    : Promise.resolve(null);
+
+if (typeof window !== 'undefined') {
+  /** @type {any} */ (window).ExamEngine = ExamEngine;
+}
+
+export default ExamEngine;
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+// END FILE: src/engines/exam/index.js
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// BEGIN FILE [2/5]: src/engines/exam/examMemory.js (486 lines)
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// ============================================================================
+// FILE 23/85: src/engines/exam/examMemory.js
+// NGUỒN GỐC: Tầng 2 - Block 2.7a (Exam Memory, Anti-Duplicate & Sanitizer)
+// PHIÊN BẢN: Ver 1.0
+// NGÀY GIỜ NÂNG CẤP: 27/11/2026 - 22:48 (GMT+7)
+// NHIỆM VỤ: Quản lý bộ nhớ chống lặp (Hybrid RAM + Volatile Memory), trích xuất
+//           khóa kiểm tra và kiểm duyệt cấu trúc dữ liệu AI cho Phòng thi
+//           Khảo thí & 10 Mini-Games.
+//           Nâng cấp Ver 1.0 (Giai đoạn 5 - Lượt 5.1 - Diệt 3M Radar & 0 tsc):
+//           1. Diệt 3/3 MEDIUM Radar (2x R06B, 1x R05): Gỡ sạch
+//              window.Utils?.AiMemoryManager; chuyển fallback fc_ai_memory sang
+//              safeJsonParse + safeLocalStorageSet từ helpers.js.
+//           2. Diệt S11 (Tách đôi RAM): clearVolatileMemory xóa rỗng mảng tại
+//              chỗ (length = 0) & _isDuplicate hợp nhất cả this và ExamMemory,
+//              không làm mất đồng bộ sau spread {...ExamMemory} ở ExamEngine.
+//           3. Diệt E1 & S13: Chuẩn hóa Unicode NFC, lọc dấu câu Latin + CJK,
+//              khớp lỗ trống /\[_{2,}\]/g và nhận diện câu Tiếng Trung (CJK)
+//              tránh báo trùng oan khi chạy Fuzzy Match 85%.
+//           4. Diệt E2 & S12: Phân nhánh bảo vệ tổ kén reading_passage, yêu cầu
+//              >= 3 phương án không rỗng và đúng 1 đáp án đúng (correctCount=1).
+// ============================================================================
+
+import {
+  calculateSimilarity,
+  safeJsonParse,
+  safeLocalStorageSet
+} from '../../utils/helpers.js';
+import { AiMemoryManager } from '../../utils/memoryManager.js';
+
+// ============================================================================
+// HẰNG SỐ & HÀM TIỆN ÍCH CHUẨN HÓA NỘI BỘ (NFC, CJK, REGEX)
+// ============================================================================
+
+const CJK_REGEX = /[\u4e00-\u9fff]/;
+const VI_DIACRITIC_REGEX =
+  /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+const PUNCTUATION_STRIP_REGEX = /[.,?!;:'"“”‘’。，？！；：、（）()【】《》]/g;
+const BLANK_TOKEN_REGEX = /\[_{2,}\]/g;
+const ASCII_WORD_REGEX = /^[\x00-\x7F]+$/;
+
+/**
+ * Chuẩn hóa chuỗi Unicode NFC, loại bỏ dấu câu Latin/CJK và khoảng trắng thừa.
+ * @param {any} raw
+ * @returns {string}
+ */
+const normalizeMemoryText = (raw) => {
+  if (typeof raw !== 'string') return '';
+  let text = raw;
+  try {
+    text = text.normalize('NFC');
+  } catch {
+    // Giữ nguyên chuỗi nếu môi trường không hỗ trợ NFC
+  }
+  return text
+    .toLowerCase()
+    .replace(BLANK_TOKEN_REGEX, ' ')
+    .replace(PUNCTUATION_STRIP_REGEX, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+};
+
+/**
+ * Phân loại chuỗi đã chuẩn hóa là Câu/Đoạn văn (hỗ trợ cả Latin lẫn CJK).
+ * @param {string} cleanText
+ * @returns {boolean}
+ */
+const isSentenceLike = (cleanText) => {
+  if (!cleanText) return false;
+  return (
+    cleanText.includes(' ') ||
+    (CJK_REGEX.test(cleanText) && cleanText.length >= 6)
+  );
+};
+
+/**
+ * Escape ký tự đặc biệt trước khi tạo RegExp.
+ * @param {string} str
+ * @returns {string}
+ */
+const escapeRegExp = (str) =>
+  String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Kiểm tra cờ đáp án đúng (hỗ trợ boolean và chuỗi 'true').
+ * @param {any} opt
+ * @returns {boolean}
+ */
+const isOptionMarkedCorrect = (opt) => {
+  if (!opt || typeof opt !== 'object') return false;
+  return (
+    opt.isCorrect === true ||
+    String(opt.isCorrect || '').trim().toLowerCase() === 'true'
+  );
+};
+
+// ============================================================================
+// ĐỘNG CƠ BỘ NHỚ & KIỂM DUYỆT KHẢO THÍ (EXAM MEMORY)
+// ============================================================================
+
+export const ExamMemory = {
+  // Bộ nhớ tạm để khóa các cuộc gọi AI trùng lặp cho cùng 1 Tổ kén (Passage Group)
+  /** @type {Record<string, any>} */
+  _passageLocks: {},
+
+  // Bộ nhớ RAM siêu tốc: Đồng bộ hóa ngay lập tức các từ vừa được AI sinh ra trong cùng 1 Batch/Sliding Window
+  /** @type {string[]} */
+  _volatileMemory: [],
+
+  /**
+   * Công tắc dọn dẹp RAM cho Tầng 6 (Khi chuyển Phase hoặc kết thúc bài thi).
+   * Làm rỗng mảng tại chỗ (length = 0) để giữ nguyên đồng bộ tham chiếu với ExamEngine.
+   */
+  clearVolatileMemory: function () {
+    if (Array.isArray(this._volatileMemory)) {
+      this._volatileMemory.length = 0;
+    } else {
+      this._volatileMemory = [];
+    }
+
+    if (Array.isArray(ExamMemory._volatileMemory)) {
+      ExamMemory._volatileMemory.length = 0;
+    } else {
+      ExamMemory._volatileMemory = [];
+    }
+
+    console.log('[ExamEngine] Volatile memory cleared for new phase.');
+  },
+
+  // ============================================================================
+  // [INTERNAL UTILS] CÁC HÀM TIỆN ÍCH NỘI BỘ (LƯU TRỮ VÀ LỌC)
+  // ============================================================================
+
+  /**
+   * Đồng bộ từ/câu vừa sinh vào Hybrid Memory Buffer (RAM) & Volatile Memory.
+   * @param {Record<string, any> | null | undefined} content
+   * @param {string} [type]
+   */
+  _syncMemory: function (content, type) {
+    if (!content || typeof content !== 'object') return;
+
+    let termToSave = '';
+    const safeType = String(type || '').toLowerCase();
+
+    if (safeType.includes('spot_mistake')) {
+      termToSave = String(content.wrongSentence || '');
+    } else if (safeType.includes('fill_blank')) {
+      termToSave = String(content.targetWord || '');
+    } else if (safeType.includes('multiple_choice') && content.term) {
+      termToSave = String(content.term).replace(BLANK_TOKEN_REGEX, '');
+    } else if (safeType.includes('odd_one_out') && Array.isArray(content.words)) {
+      termToSave = content.words.map((w) => String(w || '').trim()).join(' ');
+    } else if (safeType.includes('listening')) {
+      termToSave = String(content.audioScript || '');
+    } else if (safeType.includes('reading')) {
+      termToSave = String(content.passage || '');
+    } else {
+      termToSave = String(content.term || '');
+    }
+
+    const cleanTerm = normalizeMemoryText(termToSave);
+    if (!cleanTerm) return;
+
+    // 1. Lưu vào Hybrid Memory Buffer (RAM) qua ES Module chuẩn (0x R06B, 0x R05)
+    if (AiMemoryManager && typeof AiMemoryManager.add === 'function') {
+      AiMemoryManager.add(cleanTerm);
+    } else {
+      const rawSaved =
+        typeof safeJsonParse === 'function'
+          ? safeJsonParse('fc_ai_memory', [])
+          : [];
+      /** @type {string[]} */
+      const currentMemory = Array.isArray(rawSaved) ? [...rawSaved] : [];
+      if (!currentMemory.includes(cleanTerm)) {
+        currentMemory.push(cleanTerm);
+        while (currentMemory.length > 400) {
+          currentMemory.shift();
+        }
+        if (typeof safeLocalStorageSet === 'function') {
+          safeLocalStorageSet('fc_ai_memory', currentMemory);
+        }
+      }
+    }
+
+    // 2. Lưu ngay lập tức vào Volatile Memory để chống lặp song song (đồng bộ cả this & ExamMemory)
+    if (!Array.isArray(this._volatileMemory)) {
+      this._volatileMemory = [];
+    }
+    if (!this._volatileMemory.includes(cleanTerm)) {
+      this._volatileMemory.push(cleanTerm);
+      if (this._volatileMemory.length > 50) {
+        this._volatileMemory.shift();
+      }
+    }
+
+    if (this !== ExamMemory) {
+      if (!Array.isArray(ExamMemory._volatileMemory)) {
+        ExamMemory._volatileMemory = [];
+      }
+      if (ExamMemory._volatileMemory !== this._volatileMemory) {
+        if (!ExamMemory._volatileMemory.includes(cleanTerm)) {
+          ExamMemory._volatileMemory.push(cleanTerm);
+          if (ExamMemory._volatileMemory.length > 50) {
+            ExamMemory._volatileMemory.shift();
+          }
+        }
+      }
+    }
+  },
+
+  /**
+   * Trích xuất danh sách khóa cần kiểm tra trùng lặp từ dữ liệu câu hỏi.
+   * @param {Record<string, any> | null | undefined} data
+   * @param {string} [type]
+   * @returns {string[]}
+   */
+  _extractTermsToCheck: function (data, type) {
+    /** @type {string[]} */
+    const terms = [];
+    if (!data || typeof data !== 'object') return terms;
+
+    const safeType = String(type || '').toLowerCase();
+
+    if (safeType.includes('spot_mistake')) {
+      if (typeof data.wrongSentence === 'string') terms.push(data.wrongSentence);
+    } else if (safeType.includes('fill_blank')) {
+      if (typeof data.targetWord === 'string') terms.push(data.targetWord);
+    } else if (safeType.includes('multiple_choice') && typeof data.term === 'string') {
+      terms.push(data.term.replace(BLANK_TOKEN_REGEX, ''));
+    } else if (safeType.includes('odd_one_out') && Array.isArray(data.words)) {
+      data.words.forEach((w) => {
+        if (typeof w === 'string' && w.trim()) terms.push(w);
+      });
+    } else if (safeType.includes('pronunciation') && Array.isArray(data.options)) {
+      // [NO-MARKING] Giữ nguyên văn bản thô từ các phương án
+      data.options.forEach((o) => {
+        if (o && typeof o.text === 'string' && o.text.trim()) {
+          terms.push(o.text);
+        }
+      });
+    } else if (safeType.includes('listening') && typeof data.audioScript === 'string') {
+      terms.push(data.audioScript);
+    } else if (safeType.includes('reading') && typeof data.passage === 'string') {
+      terms.push(data.passage);
+    } else if (typeof data.term === 'string') {
+      terms.push(data.term);
+    }
+
+    return terms;
+  },
+
+  /**
+   * Kiểm tra trùng lặp thông minh (hỗ trợ cả Latin & CJK, chuẩn Unicode NFC).
+   * @param {string[]} termsToCheck
+   * @param {string[]} [history]
+   * @returns {boolean}
+   */
+  _isDuplicate: function (termsToCheck, history) {
+    if (!Array.isArray(termsToCheck) || termsToCheck.length === 0) return false;
+
+    const localVolatile = Array.isArray(this._volatileMemory)
+      ? this._volatileMemory
+      : [];
+    const sharedVolatile =
+      Array.isArray(ExamMemory._volatileMemory) &&
+      ExamMemory._volatileMemory !== localVolatile
+        ? ExamMemory._volatileMemory
+        : [];
+    const safeHistory = Array.isArray(history) ? history : [];
+
+    // Cắt giảm tầm nhìn xuống 40 mục gần nhất để tối ưu hiệu năng
+    const combinedHistory = [
+      ...safeHistory,
+      ...localVolatile,
+      ...sharedVolatile
+    ].slice(-40);
+    if (combinedHistory.length === 0) return false;
+
+    for (let i = 0; i < termsToCheck.length; i += 1) {
+      const cleanCheck = normalizeMemoryText(termsToCheck[i]);
+      if (!cleanCheck) continue;
+
+      const isCheckSentence = isSentenceLike(cleanCheck);
+      const isCheckAscii = ASCII_WORD_REGEX.test(cleanCheck);
+
+      const hasMatch = combinedHistory.some((histItem) => {
+        const cleanHist = normalizeMemoryText(histItem);
+        if (!cleanHist) return false;
+        const isHistSentence = isSentenceLike(cleanHist);
+
+        if (cleanHist === cleanCheck) return true;
+
+        // Tắt hoàn toàn Fuzzy Match cho Câu Văn/Đoạn Văn (cả Latin & CJK). Ngưỡng từ vựng: 85%.
+        if (
+          !isCheckSentence &&
+          !isHistSentence &&
+          cleanCheck.length > 4 &&
+          typeof calculateSimilarity === 'function'
+        ) {
+          const simScore = calculateSimilarity(cleanCheck, cleanHist);
+          if (simScore >= 0.85) {
+            console.log(
+              '[ExamEngine] Lưới lọc 85% phát hiện trùng lặp từ vựng:',
+              cleanCheck
+            );
+            return true;
+          }
+        }
+
+        if (
+          isCheckSentence &&
+          isHistSentence &&
+          cleanHist.length > 20 &&
+          cleanCheck.length > 20
+        ) {
+          return (
+            cleanHist.includes(cleanCheck) || cleanCheck.includes(cleanHist)
+          );
+        }
+
+        // Chỉ áp dụng word-boundary \b cho từ đơn thuần ASCII để tránh sai lệch với CJK
+        try {
+          if (
+            !isCheckSentence &&
+            isHistSentence &&
+            isCheckAscii &&
+            cleanCheck.length > 2
+          ) {
+            const regex = new RegExp(`\\b${escapeRegExp(cleanCheck)}\\b`, 'i');
+            return regex.test(cleanHist);
+          }
+          if (
+            isCheckSentence &&
+            !isHistSentence &&
+            ASCII_WORD_REGEX.test(cleanHist) &&
+            cleanHist.length > 2
+          ) {
+            const regex = new RegExp(`\\b${escapeRegExp(cleanHist)}\\b`, 'i');
+            return regex.test(cleanCheck);
+          }
+        } catch {
+          // Bỏ qua lỗi RegExp bất thường
+        }
+
+        if (
+          !isCheckSentence &&
+          !isHistSentence &&
+          cleanHist.length > 5 &&
+          cleanCheck.length > 5
+        ) {
+          return (
+            cleanHist.includes(cleanCheck) || cleanCheck.includes(cleanHist)
+          );
+        }
+
+        return false;
+      });
+
+      if (hasMatch) return true;
+    }
+
+    return false;
+  },
+
+  /**
+   * Lưới lọc thép kiểm duyệt cấu trúc & ngôn ngữ cho câu hỏi AI sinh ra.
+   * @param {Record<string, any> | null | undefined} parsedData
+   * @param {string} [expectedType]
+   * @param {string} [track]
+   * @param {any} [_level]
+   * @returns {boolean}
+   */
+  _sanitizeAiItem: function (parsedData, expectedType, track, _level) {
+    if (!parsedData || typeof parsedData !== 'object') return false;
+
+    const safeType = String(expectedType || '').toLowerCase();
+    const safeTrack = String(track || '').toLowerCase().trim();
+
+    // 0. Phân nhánh riêng cho Tổ kén Đọc Hiểu (Reading Cocoon: { passage, questions })
+    const isReadingCocoon =
+      safeType.includes('reading') &&
+      typeof parsedData.passage === 'string' &&
+      Array.isArray(parsedData.questions);
+
+    if (isReadingCocoon) {
+      if (!parsedData.passage.trim() || parsedData.questions.length === 0) {
+        console.warn('[Sanitizer] Blocked: Reading cocoon is empty.');
+        return false;
+      }
+      const hasValidChild = parsedData.questions.some(
+        (q) =>
+          q &&
+          typeof q === 'object' &&
+          String(q.questionText || '').trim().length > 0 &&
+          String(q.correctAnswer || '').trim().length > 0
+      );
+      if (!hasValidChild) {
+        console.warn(
+          '[Sanitizer] Blocked: Reading cocoon has no valid child questions.'
+        );
+        return false;
+      }
+      return true;
+    }
+
+    // Gom nhóm các dạng bài sử dụng Options
+    const isOptionsType =
+      safeType.includes('multiple_choice') ||
+      safeType.includes('match') ||
+      safeType.includes('listening') ||
+      safeType.includes('image_quiz') ||
+      safeType.includes('pronunciation') ||
+      safeType.includes('reading') ||
+      safeType === 'quiz';
+
+    // 1. Lọc Tiếng Việt lọt vào câu gốc của đề Tiếng Anh (bảo vệ không chặn nhầm chữ Hán)
+    if (safeTrack !== 'hsk') {
+      const hasViLeak = (val) => {
+        const text = String(val || '');
+        if (!text || CJK_REGEX.test(text)) return false;
+        return VI_DIACRITIC_REGEX.test(text);
+      };
+
+      if (safeType.includes('spot_mistake') && hasViLeak(parsedData.wrongSentence)) {
+        return false;
+      }
+      if (safeType.includes('fill_blank') && hasViLeak(parsedData.displaySentence)) {
+        return false;
+      }
+      if (
+        safeType.includes('odd_one_out') &&
+        Array.isArray(parsedData.words) &&
+        parsedData.words.some((w) => hasViLeak(w))
+      ) {
+        return false;
+      }
+      if (
+        (safeType.includes('multiple_choice') || safeType.includes('match')) &&
+        hasViLeak(parsedData.term)
+      ) {
+        return false;
+      }
+    }
+
+    // 2. Lưới lọc thép Cấu trúc (Structural Integrity)
+    if (isOptionsType && !safeType.includes('match')) {
+      if (!Array.isArray(parsedData.options) || parsedData.options.length < 3) {
+        console.warn(
+          '[Sanitizer] Blocked: Options array is missing or too short.'
+        );
+        return false;
+      }
+
+      const validOptions = parsedData.options.filter(
+        (opt) => opt && typeof opt === 'object' && String(opt.text || '').trim().length > 0
+      );
+      if (validOptions.length < 3) {
+        console.warn(
+          '[Sanitizer] Blocked: Options array contains empty option texts.'
+        );
+        return false;
+      }
+
+      // Yêu cầu có DUY NHẤT 1 đáp án đúng (chặn cả 0 đáp án đúng lẫn >= 2 đáp án đúng)
+      const correctCount = validOptions.filter((opt) =>
+        isOptionMarkedCorrect(opt)
+      ).length;
+      if (correctCount !== 1) {
+        console.warn(
+          '[Sanitizer] Blocked: Expected exactly 1 correct option, got:',
+          correctCount
+        );
+        return false;
+      }
+    }
+
+    return true; // Dữ liệu sạch
+  }
+};
+
+export const clearVolatileMemory = ExamMemory.clearVolatileMemory.bind(ExamMemory);
+export const _syncMemory = ExamMemory._syncMemory.bind(ExamMemory);
+export const _extractTermsToCheck = ExamMemory._extractTermsToCheck.bind(ExamMemory);
+export const _isDuplicate = ExamMemory._isDuplicate.bind(ExamMemory);
+export const _sanitizeAiItem = ExamMemory._sanitizeAiItem.bind(ExamMemory);
+
+export default ExamMemory;
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+// END FILE: src/engines/exam/examMemory.js
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// BEGIN FILE [3/5]: src/engines/exam/examFallback.js (659 lines)
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// ============================================================================
+// FILE 24/85: src/engines/exam/examFallback.js
+// NGUỒN GỐC: tang_2.js (Block 2.7b - ExamFallback)
+// PHIÊN BẢN: Ver 1.0
+// NGÀY GIỜ NÂNG CẤP: 28/11/2026 - 06:33 (GMT+7)
+// NHIỆM VỤ: Động cơ cứu hộ đồng cấp theo chỉ mục tuyến tính (Linear Pick)
+//           khi AI hoặc mạng gặp sự cố trong phòng thi Khảo thí (IOE / IELTS / HSK).
+//           Nâng cấp Ver 1.0 (Lượt 5.2 - Zero-TSC Polish):
+//           1. Diệt trọn 9/9 lỗi TS2339: Khai báo JSDoc chuẩn cho Q_TYPES
+//              (IoeDataEngine.QUESTION_TYPES), safeFallbackEngine & fallbackCards.
+//           2. Bảo vệ safeLevel khi mảng level rỗng [] hoặc null/undefined và
+//              chống NaN khi tham số index sai kiểu.
+//           3. Nâng cấp song ngữ EN/ZH chuẩn hóa cho IOE_PRONUNCIATION (có đánh
+//              dấu gạch chân *...* + IPA/Pinyin), IOE_SPOT_MISTAKE (tránh ghép
+//              đuôi 's' vào chữ Hán) & IELTS_READING_PASSAGE.
+//           4. Chặn bắn chữ Hán lên Bing trong IOE_IMAGE_QUIZ: dùng ảnh hợp lệ
+//              có sẵn hoặc buildSmartImageUrl từ từ khóa Tiếng Anh sạch.
+// ============================================================================
+
+import {
+  shuffleArray,
+  buildSmartImageUrl,
+  isValidImageUrl
+} from '../../utils/helpers.js';
+import { IoeDataEngine } from '../pedagogyEngine.js';
+import { FallbackDataEngine } from '../fallbackData.js';
+
+const CJK_REGEX = /[\u4e00-\u9fa5]/;
+
+/**
+ * Xáo trộn mảng an toàn (dự phòng khi shuffleArray không khả dụng).
+ * @template T
+ * @param {T[]} arr
+ * @returns {T[]}
+ */
+const safeShuffle = (arr) => {
+  if (!Array.isArray(arr)) return [];
+  return typeof shuffleArray === 'function' ? shuffleArray([...arr]) : [...arr];
+};
+
+/**
+ * Tạo URL ảnh minh họa sạch (ưu tiên URL hợp lệ có sẵn; tuyệt đối không bắn
+ * chữ Hán lên Bing).
+ * @param {string | undefined} rawImage
+ * @param {string} preferredKeyword
+ * @param {string} fallbackEnglishKeyword
+ * @returns {string}
+ */
+const resolveSafeFallbackImageUrl = (
+  rawImage,
+  preferredKeyword,
+  fallbackEnglishKeyword
+) => {
+  if (
+    typeof rawImage === 'string' &&
+    rawImage.trim() &&
+    typeof isValidImageUrl === 'function' &&
+    isValidImageUrl(rawImage.trim())
+  ) {
+    return rawImage.trim();
+  }
+
+  const candidate = String(preferredKeyword || '').trim();
+  const cleanEnKeyword =
+    candidate && !CJK_REGEX.test(candidate) && /[a-zA-Z]{2,}/.test(candidate)
+      ? candidate
+      : String(fallbackEnglishKeyword || 'apple fruit').trim();
+
+  if (typeof buildSmartImageUrl === 'function') {
+    const built = buildSmartImageUrl(cleanEnKeyword, '', 'vocab');
+    if (built) return built;
+  }
+
+  return `https://tse4.mm.bing.net/th?q=${encodeURIComponent(
+    `${cleanEnKeyword} clean illustration no text`
+  )}&w=400&h=300&c=7&rs=1&p=0`;
+};
+
+/**
+ * Lấy chỉ mục số nguyên không âm an toàn.
+ * @param {number | string | null | undefined} index
+ * @returns {number}
+ */
+const normalizeIndex = (index) => {
+  const num = Number(index);
+  if (!Number.isFinite(num)) return 0;
+  return Math.abs(Math.trunc(num));
+};
+
+export const ExamFallback = {
+  // ============================================================================
+  // 0. HÀM CỨU HỘ ĐỒNG CẤP (TIERED FALLBACK DATA ENGINE CHO MOCK TEST)
+  // ============================================================================
+  /**
+   * Sinh dữ liệu câu hỏi cứu hộ đồng cấp theo chỉ mục tuyến tính.
+   * @param {string} type
+   * @param {string | string[] | null | undefined} level
+   * @param {string} track
+   * @param {number} [index]
+   * @returns {Record<string, any>}
+   */
+  _generateFallbackData: function (type, level, track, index = 0) {
+    const lang = track === 'hsk' ? 'zh' : 'en';
+    const safeType = String(type || '').trim();
+    const rawLevel = Array.isArray(level) ? level[0] : level;
+    const safeLevel =
+      typeof rawLevel === 'string' && rawLevel.trim()
+        ? rawLevel.trim()
+        : lang === 'zh'
+        ? 'zh_level_1'
+        : 'en_level_4';
+    const safeRawIndex = normalizeIndex(index);
+
+    /** @type {Array<{ term: string, definition: string, image?: string, enKeyword?: string }>} */
+    let fallbackCards = [];
+
+    // Nâng cấp kho cứu hộ học thuật cho IELTS
+    if (track === 'ielts') {
+      fallbackCards = [
+        { term: 'Hypothesis', definition: 'Giả thuyết', enKeyword: 'science hypothesis' },
+        { term: 'Paradigm', definition: 'Hệ chuẩn', enKeyword: 'abstract pattern diagram' },
+        { term: 'Empirical', definition: 'Dựa trên thực nghiệm', enKeyword: 'laboratory experiment' },
+        { term: 'Qualitative', definition: 'Định tính', enKeyword: 'interview notebook research' },
+        { term: 'Quantitative', definition: 'Định lượng', enKeyword: 'statistics bar chart' },
+        { term: 'Correlation', definition: 'Sự tương quan', enKeyword: 'connected data graph' },
+        { term: 'Subsequent', definition: 'Xảy ra sau đó', enKeyword: 'timeline arrow sequence' },
+        { term: 'Intrinsic', definition: 'Thuộc về bản chất', enKeyword: 'crystal core gem' }
+      ];
+    } else {
+      // Trích xuất trực tiếp mảng gốc, bỏ qua hàm trộn ngẫu nhiên của FallbackDataEngine
+      const mode =
+        safeType.includes('sentence') ||
+        safeType.includes('spot_mistake') ||
+        safeType.includes('fill_blank') ||
+        safeType.includes('scramble') ||
+        safeType.includes('reading')
+          ? 'sentence'
+          : 'vocab';
+
+      try {
+        /** @type {Record<string, any>} */
+        const safeFallbackEngine = /** @type {any} */ (FallbackDataEngine) || {};
+        const rawData = safeFallbackEngine?.[lang]?.[mode]?.[safeLevel];
+        if (Array.isArray(rawData) && rawData.length > 0) {
+          fallbackCards = rawData
+            .filter((item) => item && typeof item.term === 'string' && item.term.trim())
+            .map((item) => ({
+              term: String(item.term || '').trim(),
+              definition: String(item.definition || '').trim() || 'Nghĩa dự phòng',
+              image: typeof item.image === 'string' ? item.image : undefined
+            }));
+        }
+      } catch (e) {
+        console.warn('Linear extraction failed', e);
+      }
+
+      // Nếu vẫn thiếu thẻ (< 4), rút kho cứu hộ song ngữ chuẩn EN / ZH
+      if (fallbackCards.length < 4) {
+        fallbackCards =
+          lang === 'zh'
+            ? [
+                { term: '苹果', definition: 'Quả táo', enKeyword: 'red apple fruit' },
+                { term: '香蕉', definition: 'Quả chuối', enKeyword: 'yellow banana fruit' },
+                { term: '小猫', definition: 'Con mèo', enKeyword: 'cute cat animal' },
+                { term: '小狗', definition: 'Con chó', enKeyword: 'cute dog animal' },
+                { term: '小鸟', definition: 'Con chim', enKeyword: 'blue bird animal' },
+                { term: '小鱼', definition: 'Con cá', enKeyword: 'orange fish animal' }
+              ]
+            : [
+                { term: 'Apple', definition: 'Quả táo', enKeyword: 'red apple fruit' },
+                { term: 'Banana', definition: 'Quả chuối', enKeyword: 'yellow banana fruit' },
+                { term: 'Cat', definition: 'Con mèo', enKeyword: 'cute cat animal' },
+                { term: 'Dog', definition: 'Con chó', enKeyword: 'cute dog animal' },
+                { term: 'Bird', definition: 'Con chim', enKeyword: 'blue bird animal' },
+                { term: 'Fish', definition: 'Con cá', enKeyword: 'orange fish animal' }
+              ];
+      }
+    }
+
+    // Bốc xoay vòng TUYẾN TÍNH (Linear Pick) theo index để đảm bảo không bị lặp
+    const safeIndex = safeRawIndex % fallbackCards.length;
+    const baseCard = fallbackCards[safeIndex] || {
+      term: lang === 'zh' ? '苹果' : 'Apple',
+      definition: 'Quả táo',
+      enKeyword: 'red apple fruit'
+    };
+
+    // Trích xuất 3 thẻ tịnh tiến an toàn
+    const card1 = fallbackCards[(safeIndex + 1) % fallbackCards.length];
+    const card2 = fallbackCards[(safeIndex + 2) % fallbackCards.length];
+    const card3 = fallbackCards[(safeIndex + 3) % fallbackCards.length];
+
+    const opt1 = card1?.definition || 'Nhiễu 1';
+    const opt2 = card2?.definition || 'Nhiễu 2';
+    const opt3 = card3?.definition || 'Nhiễu 3';
+
+    const optTerm1 = card1?.term || (lang === 'zh' ? '蚂蚁' : 'Ant');
+    const optTerm2 = card2?.term || (lang === 'zh' ? '蝴蝶' : 'Butterfly');
+    const optTerm3 = card3?.term || (lang === 'zh' ? '蜜蜂' : 'Bee');
+
+    /** @type {Record<string, any>} */
+    const Q_TYPES = /** @type {any} */ (IoeDataEngine)?.QUESTION_TYPES || {};
+
+    switch (safeType) {
+      case Q_TYPES.IOE_MULTIPLE_CHOICE || 'ioe_multiple_choice':
+      case 'ioe_multiple_choice':
+      case Q_TYPES.IOE_MATCH || 'ioe_match':
+      case 'ioe_match':
+      case 'ielts_reading_mcq':
+        return {
+          term: baseCard.term,
+          definition: baseCard.definition,
+          options: safeShuffle([
+            { text: baseCard.definition, isCorrect: true },
+            { text: opt1, isCorrect: false },
+            { text: opt2, isCorrect: false },
+            { text: opt3, isCorrect: false }
+          ]),
+          isAiGenerated: false
+        };
+
+      case Q_TYPES.IOE_SPOT_MISTAKE || 'ioe_spot_mistake':
+      case 'ioe_spot_mistake': {
+        if (lang === 'zh' || CJK_REGEX.test(baseCard.term)) {
+          const zhMistakes = [
+            {
+              wrongSentence: '我每天都去学校了学习。',
+              wrongWord: '了',
+              correction: '(bỏ 了)',
+              explanation:
+                'Hành động lặp lại theo thói quen ("每天") không dùng trợ từ hoàn thành "了" chen trước động từ mục đích.'
+            },
+            {
+              wrongSentence: '他昨天很喜欢吃一个苹果们。',
+              wrongWord: '们',
+              correction: '苹果',
+              explanation:
+                'Hậu tố "们" chỉ dùng cho danh từ chỉ người và không đi kèm với số lượng từ ("一个").'
+            },
+            {
+              wrongSentence: '她比我很高一点儿。',
+              wrongWord: '很',
+              correction: '高',
+              explanation:
+                'Trong câu so sánh chữ "比", không dùng phó từ mức độ "很" trước tính từ.'
+            }
+          ];
+          const zhPicked = zhMistakes[safeRawIndex % zhMistakes.length];
+          return {
+            wrongSentence: zhPicked.wrongSentence,
+            wrongWord: zhPicked.wrongWord,
+            correction: zhPicked.correction,
+            explanation: zhPicked.explanation,
+            origin: baseCard,
+            isAiGenerated: false
+          };
+        }
+
+        const isSingleWord = !baseCard.term.includes(' ');
+        const wrongWord = isSingleWord ? `${baseCard.term}s` : baseCard.term;
+        return {
+          wrongSentence: isSingleWord
+            ? `This is a ${wrongWord}.`
+            : `${baseCard.term}s`,
+          wrongWord: isSingleWord ? wrongWord : `${baseCard.term}s`,
+          correction: baseCard.term,
+          explanation: 'Lỗi hình thái từ (Hệ thống dự phòng tự động).',
+          origin: baseCard,
+          isAiGenerated: false
+        };
+      }
+
+      case Q_TYPES.IOE_FILL_BLANK || 'ioe_fill_blank':
+      case 'ioe_fill_blank':
+      case 'ielts_listening_fill':
+        return {
+          displaySentence: '[__________]',
+          targetWord: baseCard.term,
+          hint: baseCard.definition,
+          origin: baseCard,
+          isAiGenerated: false
+        };
+
+      case Q_TYPES.IOE_SCRAMBLE || 'ioe_scramble':
+      case 'ioe_scramble':
+        return {
+          term: baseCard.term,
+          definition: baseCard.definition,
+          isAiGenerated: false
+        };
+
+      case Q_TYPES.IOE_ODD_ONE_OUT || 'ioe_odd_one_out':
+      case 'ioe_odd_one_out': {
+        const oddLabel = lang === 'zh' ? '桌子 (Cái bàn)' : 'Lạc loài';
+        return {
+          words: safeShuffle([
+            baseCard.term,
+            optTerm1,
+            optTerm2,
+            oddLabel
+          ]),
+          oddWord: oddLabel,
+          explanation: 'Từ khác loại do hệ thống dự phòng cung cấp.',
+          originCards: [baseCard],
+          isAiGenerated: false
+        };
+      }
+
+      case Q_TYPES.IOE_PRONUNCIATION || 'ioe_pronunciation':
+      case 'ioe_pronunciation': {
+        if (lang === 'zh') {
+          const zhPronFallbacks = [
+            {
+              term: 'Chọn từ có thanh điệu KHÁC loại (Pinyin)',
+              definition:
+                'Từ 爸 (bà) mang thanh 4 (/↘/), khác với các từ còn lại mang thanh 1 (/ˉ/).',
+              options: [
+                { text: '妈 (m*ā*)', phonetic: 'mā (thanh 1)', isCorrect: false },
+                { text: '他 (t*ā*)', phonetic: 'tā (thanh 1)', isCorrect: false },
+                { text: '爸 (b*à*)', phonetic: 'bà (thanh 4)', isCorrect: true },
+                { text: '拉 (l*ā*)', phonetic: 'lā (thanh 1)', isCorrect: false }
+              ]
+            },
+            {
+              term: 'Chọn từ có thanh mẫu KHÁC loại (Pinyin)',
+              definition:
+                'Từ 书 (*sh*ū) có thanh mẫu uốn lưỡi "sh", khác với nhóm âm đầu lưỡi phẳng "s".',
+              options: [
+                { text: '三 (*s*ān)', phonetic: 'sān', isCorrect: false },
+                { text: '四 (*s*ì)', phonetic: 'sì', isCorrect: false },
+                { text: '书 (*sh*ū)', phonetic: 'shū', isCorrect: true },
+                { text: '岁 (*s*uì)', phonetic: 'suì', isCorrect: false }
+              ]
+            }
+          ];
+          const zhItem = zhPronFallbacks[safeRawIndex % zhPronFallbacks.length];
+          return {
+            term: zhItem.term,
+            definition: zhItem.definition,
+            explanation: zhItem.definition,
+            options: safeShuffle(zhItem.options),
+            isAiGenerated: false
+          };
+        }
+
+        const enPronFallbacks = [
+          {
+            term: 'Chọn từ có phần gạch chân phát âm khác biệt',
+            definition:
+              'Từ "tall" có phần gạch chân phát âm /ɔː/, khác với âm /æ/ ở các từ còn lại.',
+            options: [
+              { text: 'c*a*t', phonetic: '/kæt/', isCorrect: false },
+              { text: 'b*a*t', phonetic: '/bæt/', isCorrect: false },
+              { text: 't*a*ll', phonetic: '/tɔːl/', isCorrect: true },
+              { text: 'm*a*p', phonetic: '/mæp/', isCorrect: false }
+            ]
+          },
+          {
+            term: 'Chọn từ có phần gạch chân phát âm khác biệt',
+            definition:
+              'Từ "hour" có âm "h" câm (/aʊər/), khác với âm /h/ ở các từ còn lại.',
+            options: [
+              { text: '*h*ouse', phonetic: '/haʊs/', isCorrect: false },
+              { text: '*h*appy', phonetic: '/ˈhæpi/', isCorrect: false },
+              { text: '*h*our', phonetic: '/aʊər/', isCorrect: true },
+              { text: '*h*at', phonetic: '/hæt/', isCorrect: false }
+            ]
+          },
+          {
+            term: 'Chọn từ có phần gạch chân phát âm khác biệt',
+            definition:
+              'Từ "books" có đuôi -s phát âm /s/, khác với âm /z/ ở các từ còn lại.',
+            options: [
+              { text: 'pen*s*', phonetic: '/penz/', isCorrect: false },
+              { text: 'bag*s*', phonetic: '/bæɡz/', isCorrect: false },
+              { text: 'book*s*', phonetic: '/bʊks/', isCorrect: true },
+              { text: 'dog*s*', phonetic: '/dɒɡz/', isCorrect: false }
+            ]
+          }
+        ];
+        const enItem = enPronFallbacks[safeRawIndex % enPronFallbacks.length];
+        return {
+          term: enItem.term,
+          definition: enItem.definition,
+          explanation: enItem.definition,
+          options: safeShuffle(enItem.options),
+          isAiGenerated: false
+        };
+      }
+
+      case Q_TYPES.IOE_IMAGE_QUIZ || 'ioe_image_quiz':
+      case 'ioe_image_quiz':
+        return {
+          term: baseCard.term,
+          definition: baseCard.definition,
+          options: safeShuffle([
+            {
+              text: baseCard.term,
+              image: resolveSafeFallbackImageUrl(
+                baseCard.image,
+                baseCard.enKeyword || baseCard.term,
+                'apple fruit'
+              ),
+              isCorrect: true
+            },
+            {
+              text: optTerm1,
+              image: resolveSafeFallbackImageUrl(
+                card1?.image,
+                card1?.enKeyword || optTerm1,
+                'ant insect'
+              ),
+              isCorrect: false
+            },
+            {
+              text: optTerm2,
+              image: resolveSafeFallbackImageUrl(
+                card2?.image,
+                card2?.enKeyword || optTerm2,
+                'butterfly insect'
+              ),
+              isCorrect: false
+            },
+            {
+              text: optTerm3,
+              image: resolveSafeFallbackImageUrl(
+                card3?.image,
+                card3?.enKeyword || optTerm3,
+                'bee insect'
+              ),
+              isCorrect: false
+            }
+          ]),
+          isAiGenerated: false
+        };
+
+      case Q_TYPES.IOE_LISTENING || 'ioe_listening':
+      case 'ioe_listening':
+        if (lang === 'zh') {
+          const zhListeningFallbacks = [
+            {
+              audioScript: '你好，我叫王明。我喜欢吃苹果。',
+              term: '王明喜欢吃什么？',
+              options: [
+                '苹果 (Píngguǒ)',
+                '香蕉 (Xiāngjiāo)',
+                '西瓜 (Xīguā)',
+                '米饭 (Mǐfàn)'
+              ],
+              explanation:
+                "Trong đoạn băng, người nói nói rằng: '我喜欢吃苹果' (Tôi thích ăn táo)."
+            },
+            {
+              audioScript: '今天天气很好，阳光明媚。',
+              term: '今天天气怎么样？',
+              options: [
+                '很好 (Hěn hǎo)',
+                '下雨 (Xià yǔ)',
+                '很冷 (Hěn lěng)',
+                '下雪 (Xià xuě)'
+              ],
+              explanation:
+                "Trong đoạn băng có câu: '今天天气很好' (Hôm nay thời tiết rất tốt)."
+            }
+          ];
+          const listenItemZh =
+            zhListeningFallbacks[safeRawIndex % zhListeningFallbacks.length];
+          return {
+            audioScript: listenItemZh.audioScript,
+            term: listenItemZh.term,
+            options: safeShuffle([
+              { text: listenItemZh.options[0], isCorrect: true },
+              { text: listenItemZh.options[1], isCorrect: false },
+              { text: listenItemZh.options[2], isCorrect: false },
+              { text: listenItemZh.options[3], isCorrect: false }
+            ]),
+            explanation: listenItemZh.explanation,
+            isAiGenerated: false
+          };
+        } else {
+          const listeningFallbacks = [
+            {
+              audioScript:
+                'The weather is very sunny today. I want to go to the beach.',
+              term: 'What is the weather like today?',
+              options: ['Sunny', 'Rainy', 'Cloudy', 'Snowy'],
+              explanation:
+                "The speaker said: 'The weather is very sunny today'."
+            },
+            {
+              audioScript:
+                'I have a new red bicycle. I ride it to school every day.',
+              term: 'What color is the bicycle?',
+              options: ['Red', 'Blue', 'Green', 'Yellow'],
+              explanation: "The speaker said: 'I have a new red bicycle'."
+            },
+            {
+              audioScript: 'My favorite food is pizza. I eat it on weekends.',
+              term: "What is the speaker's favorite food?",
+              options: ['Pizza', 'Burger', 'Pasta', 'Salad'],
+              explanation: "The speaker said: 'My favorite food is pizza'."
+            },
+            {
+              audioScript: 'She is a doctor. She works in a big hospital.',
+              term: 'Where does she work?',
+              options: ['Hospital', 'School', 'Shop', 'Bank'],
+              explanation: "The speaker said: 'She works in a big hospital'."
+            },
+            {
+              audioScript: 'They are playing football in the park.',
+              term: 'What are they playing?',
+              options: ['Football', 'Tennis', 'Basketball', 'Golf'],
+              explanation:
+                "The speaker said: 'They are playing football'."
+            }
+          ];
+          const listenItemEn =
+            listeningFallbacks[safeRawIndex % listeningFallbacks.length];
+          return {
+            audioScript: listenItemEn.audioScript,
+            term: listenItemEn.term,
+            options: safeShuffle([
+              { text: listenItemEn.options[0], isCorrect: true },
+              { text: listenItemEn.options[1], isCorrect: false },
+              { text: listenItemEn.options[2], isCorrect: false },
+              { text: listenItemEn.options[3], isCorrect: false }
+            ]),
+            explanation: listenItemEn.explanation,
+            isAiGenerated: false
+          };
+        }
+
+      case Q_TYPES.IELTS_READING_PASSAGE || 'ielts_reading_passage':
+      case 'ielts_reading_passage': {
+        if (lang === 'zh') {
+          const zhReadingFallbacks = [
+            {
+              passage:
+                '小明每天早上七点起床，吃完早饭以后骑自行车去学校。他最喜欢学习汉语和数学。',
+              term: '小明怎么去学校？',
+              options: ['骑自行车', '坐公共汽车', '坐地铁', '走路'],
+              exp: 'Đoạn văn viết: "骑自行车去学校" (đạp xe đến trường).'
+            },
+            {
+              passage:
+                '周末的时候，小红经常和朋友去图书馆看书。她觉得看书可以学到很多新知识。',
+              term: '小红周末经常去哪里？',
+              options: ['图书馆', '电影院', '公园', '超市'],
+              exp: 'Đoạn văn viết: "经常和朋友去图书馆看书" (thường đi thư viện đọc sách).'
+            }
+          ];
+          const zhReadItem =
+            zhReadingFallbacks[safeRawIndex % zhReadingFallbacks.length];
+          return {
+            passage: zhReadItem.passage,
+            term: zhReadItem.term,
+            options: safeShuffle([
+              { text: zhReadItem.options[0], isCorrect: true },
+              { text: zhReadItem.options[1], isCorrect: false },
+              { text: zhReadItem.options[2], isCorrect: false },
+              { text: zhReadItem.options[3], isCorrect: false }
+            ]),
+            explanation: zhReadItem.exp,
+            isAiGenerated: false
+          };
+        }
+
+        const readingFallbacks = [
+          {
+            passage:
+              'Education is crucial for the development of society. It equips individuals with the skills needed to succeed.',
+            term: 'What does education equip individuals with?',
+            options: [
+              'Skills needed to succeed',
+              'Money',
+              'Free time',
+              'Nothing'
+            ],
+            exp: 'The text states that education equips individuals with skills.'
+          },
+          {
+            passage:
+              'The Internet has revolutionized how we communicate. We can now connect with people instantly across the globe.',
+            term: 'What has the Internet revolutionized?',
+            options: [
+              'How we communicate',
+              'How we eat',
+              'How we sleep',
+              'How we travel'
+            ],
+            exp: 'The text states that the Internet has revolutionized how we communicate.'
+          },
+          {
+            passage:
+              'Regular exercise is beneficial for physical health. It helps reduce the risk of chronic diseases.',
+            term: 'What does regular exercise help reduce?',
+            options: [
+              'Risk of chronic diseases',
+              'Intelligence',
+              'Height',
+              'Age'
+            ],
+            exp: 'The text says it helps reduce the risk of chronic diseases.'
+          },
+          {
+            passage:
+              'Reading books enhances vocabulary and critical thinking. It is a productive habit for people of all ages.',
+            term: 'What does reading books enhance?',
+            options: [
+              'Vocabulary and critical thinking',
+              'Physical strength',
+              'Eyesight',
+              'Hearing'
+            ],
+            exp: 'The text mentions it enhances vocabulary and critical thinking.'
+          },
+          {
+            passage:
+              'Climate change is a pressing global issue. It requires immediate action from all countries to mitigate its effects.',
+            term: 'What kind of issue is climate change?',
+            options: [
+              'A pressing global issue',
+              'A minor local problem',
+              'A fictional story',
+              'A positive trend'
+            ],
+            exp: 'The text describes it as a pressing global issue.'
+          }
+        ];
+        const readItem =
+          readingFallbacks[safeRawIndex % readingFallbacks.length];
+        return {
+          passage: readItem.passage,
+          term: readItem.term,
+          options: safeShuffle([
+            { text: readItem.options[0], isCorrect: true },
+            { text: readItem.options[1], isCorrect: false },
+            { text: readItem.options[2], isCorrect: false },
+            { text: readItem.options[3], isCorrect: false }
+          ]),
+          explanation: readItem.exp,
+          isAiGenerated: false
+        };
+      }
+
+      default:
+        return {
+          term: 'Lỗi mạng',
+          definition: 'Câu hỏi dự phòng',
+          isAiGenerated: false
+        };
+    }
+  }
+};
+
+export const _generateFallbackData =
+  ExamFallback._generateFallbackData.bind(ExamFallback);
+
+export default ExamFallback;
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+// END FILE: src/engines/exam/examFallback.js
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// BEGIN FILE [4/5]: src/engines/exam/examNormalizer.js (250 lines)
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+import { detectSentence, shuffleArray, safeJsonParse } from '../../utils/helpers.js';
+import { GameAlgoEngine } from '../gameOfflineEngine.js';
+
+export const ExamNormalizer = {
+  // ============================================================================
+  // HÀM CHUẨN HÓA DỮ LIỆU ĐẦU RA CHO MINI-GAMES (NORMALIZER)
+  // ============================================================================
+  _normalizeForMinigame: async function (
+    tempGeneratedData,
+    tType,
+    metadata,
+    targetLang,
+    level,
+    topic,
+    apiKey
+  ) {
+    if (!tempGeneratedData) return null;
+
+    const safeType = String(tType || '').toLowerCase();
+
+    // 1. BƠM NHIỄU CHO GAME GHÉP CÂU (SCRAMBLE NOISE INJECTION)
+    if (safeType.includes('scramble') && tempGeneratedData.term) {
+      try {
+        let parts = [];
+        const isZh = targetLang === 'zh';
+        const isSentence = detectSentence
+          ? detectSentence(tempGeneratedData.term)
+          : tempGeneratedData.term.includes(' ');
+        const dataType = metadata?.dataMode || (isSentence ? 'sentence' : 'word');
+
+        const cleanAndLower = (textArr) =>
+          textArr
+            .map((p) => {
+              let cleaned = String(p || '').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+              if (!isZh) cleaned = cleaned.toLowerCase();
+              return cleaned;
+            })
+            .filter((p) => p.trim() !== '');
+
+        if (isZh) {
+          parts = tempGeneratedData.term.split('');
+        } else {
+          parts = isSentence ? tempGeneratedData.term.split(' ') : tempGeneratedData.term.split('');
+        }
+        parts = cleanAndLower(parts);
+
+        let targetCount = 2;
+        const len = parts.length;
+        if (len >= 5 && len <= 10) targetCount = Math.floor(Math.random() * 2) + 4;
+        else if (len > 10) targetCount = Math.floor(Math.random() * 3) + 5;
+
+        let noiseWords = [];
+        if (
+          apiKey &&
+          GameAlgoEngine &&
+          GameAlgoEngine.ScrambleNoiseEngine &&
+          GameAlgoEngine.ScrambleNoiseEngine.ai_getNoise
+        ) {
+          try {
+            await new Promise((r) => setTimeout(r, 2000));
+            const aiCallPromise = GameAlgoEngine.ScrambleNoiseEngine.ai_getNoise(
+              tempGeneratedData.term,
+              targetLang,
+              dataType,
+              apiKey,
+              targetCount,
+              level,
+              topic
+            );
+            const timeoutPromise = new Promise((_, reject) =>
+              setTimeout(() => reject(new Error('AI Noise Timeout')), 15000)
+            );
+            noiseWords = await Promise.race([aiCallPromise, timeoutPromise]);
+          } catch (e) {
+            console.warn('Scramble AI Noise Fallback:', e.message);
+          }
+        }
+
+        if (
+          (!noiseWords || noiseWords.length === 0) &&
+          GameAlgoEngine &&
+          GameAlgoEngine.ScrambleNoiseEngine &&
+          GameAlgoEngine.ScrambleNoiseEngine.offline_getNoise
+        ) {
+          const cleanDeck = safeJsonParse('fc_data_' + targetLang, []);
+          noiseWords = GameAlgoEngine.ScrambleNoiseEngine.offline_getNoise(
+            tempGeneratedData.term,
+            cleanDeck,
+            targetLang,
+            dataType,
+            targetCount
+          );
+        }
+
+        if (noiseWords && noiseWords.length > 0) {
+          let finalNoiseWords = [];
+          if (isZh || dataType === 'word') {
+            noiseWords.forEach((w) => {
+              const cleanW = String(w).replace(/\s/g, '');
+              finalNoiseWords.push(...cleanW.split(''));
+            });
+          } else {
+            finalNoiseWords = noiseWords;
+          }
+          finalNoiseWords = shuffleArray(cleanAndLower(finalNoiseWords)).slice(0, targetCount);
+          parts.push(...finalNoiseWords);
+        }
+
+        tempGeneratedData.parts = shuffleArray(parts);
+      } catch (err) {
+        const basicParts = tempGeneratedData.term
+          .split(targetLang === 'zh' ? '' : ' ')
+          .filter((w) => w.trim() !== '');
+        tempGeneratedData.parts = shuffleArray(basicParts);
+      }
+    }
+
+    // 2. CHUẨN HÓA CẤU TRÚC CHO TỪNG DẠNG MINI-GAME
+    let formattedData = tempGeneratedData;
+
+    if (safeType.includes('quiz') || safeType === 'ioe_multiple_choice') {
+      formattedData = {
+        question: tempGeneratedData,
+        options: tempGeneratedData.options,
+        origin: tempGeneratedData,
+        isAiGenerated: true
+      };
+    } else if (safeType.includes('image_quiz') || safeType.includes('imagequiz')) {
+      formattedData = {
+        question: tempGeneratedData,
+        term: tempGeneratedData.term,
+        options: tempGeneratedData.options,
+        origin: tempGeneratedData,
+        isAiGenerated: true
+      };
+    } else if (safeType.includes('scramble')) {
+      formattedData = {
+        origin: tempGeneratedData,
+        parts: tempGeneratedData.parts,
+        isAiGenerated: true
+      };
+    } else if (safeType.includes('fill_blank') || safeType.includes('fillblank')) {
+      formattedData = {
+        ...tempGeneratedData,
+        origin: tempGeneratedData,
+        isAiGenerated: true
+      };
+    } else if (safeType.includes('spot_mistake') || safeType.includes('spotmistake')) {
+      formattedData = {
+        ...tempGeneratedData,
+        origin: tempGeneratedData,
+        isAiGenerated: true
+      };
+    } else if (safeType === 'match' || safeType === 'ioe_match') {
+      let realCards = [];
+      let trapCards = [];
+
+      if (tempGeneratedData.correctPairs) {
+        realCards = tempGeneratedData.correctPairs.map((p) => ({
+          term: p.term,
+          definition: p.definition
+        }));
+        if (tempGeneratedData.trapPairs) {
+          trapCards = tempGeneratedData.trapPairs.map((p) => ({
+            term: p.wrongSentence || p.wrongWord || 'Trap',
+            distortedTerm: p.wrongSentence || p.wrongWord || 'Trap',
+            definition: p.definition,
+            explanation: p.explanation,
+            originalTerm: p.correction || p.wrongWord
+          }));
+        }
+      } else if (tempGeneratedData.items) {
+        realCards = tempGeneratedData.items.map((p) => ({
+          term: p.term,
+          definition: p.definition
+        }));
+      } else {
+        realCards = [
+          {
+            term: tempGeneratedData.term || 'Error',
+            definition: tempGeneratedData.definition || 'Error'
+          }
+        ];
+      }
+
+      const leftItems = [...realCards, ...trapCards].map((c, i) => ({
+        id: `left_${i}_${Date.now()}`,
+        term: c.term,
+        definition: c.definition,
+        isTrap: trapCards.some((t) => t.term === c.term),
+        origin: c
+      }));
+
+      const rightItems = [];
+      realCards.forEach((c, i) => {
+        rightItems.push({
+          id: `right_real_${i}_${Date.now()}`,
+          term: c.term,
+          isTrap: false
+        });
+      });
+      trapCards.forEach((t, i) => {
+        rightItems.push({
+          id: `right_trap_${i}_${Date.now()}`,
+          term: t.distortedTerm || t.term,
+          isTrap: true,
+          originalTerm: t.originalTerm,
+          explanation: t.explanation
+        });
+      });
+
+      const shuffleNoAdjacent = (arr) => {
+        let res = [...arr];
+        let valid = false;
+        let tries = 0;
+        while (!valid && tries < 50) {
+          res = shuffleArray(res);
+          valid = true;
+          for (let j = 0; j < res.length - 1; j++) {
+            if (res[j].isTrap && res[j + 1].isTrap) {
+              valid = false;
+              break;
+            }
+          }
+          tries++;
+        }
+        return res;
+      };
+
+      formattedData = {
+        pairs: realCards,
+        leftItems: shuffleNoAdjacent(leftItems),
+        rightItems: shuffleNoAdjacent(rightItems),
+        isAiGenerated: true
+      };
+    } else if (safeType.includes('odd_one_out') || safeType.includes('oddoneout')) {
+      formattedData = { ...tempGeneratedData, isAiGenerated: true };
+    } else if (safeType.includes('pronunciation')) {
+      formattedData = { ...tempGeneratedData, isAiGenerated: true };
+    } else if (safeType.includes('listening')) {
+      formattedData = { ...tempGeneratedData, isAiGenerated: true, type: 'listening' };
+    }
+
+    return formattedData;
+  }
+};
+
+export const _normalizeForMinigame = ExamNormalizer._normalizeForMinigame.bind(ExamNormalizer);
+
+export default ExamNormalizer;
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+// END FILE: src/engines/exam/examNormalizer.js
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// BEGIN FILE [5/5]: src/engines/examProfiles.js (725 lines)
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// ============================================================================
+// FILE 22/85: src/engines/examProfiles.js
+// NGUỒN GỐC: tang_2.js (Block 2.8 - ExamProfiles V1.10)
+// PHIÊN BẢN: Ver 1.0
+// NGÀY GIỜ NÂNG CẤP: 28/11/2026 - 06:30 (GMT+7)
+// NHIỆM VỤ: Từ điển cấu hình 6 kỳ thi chuẩn (IOE / IELTS / HSK — Mini & Std),
+//           ánh xạ trình độ quốc tế CEFR / HSK 3.0 và bộ sinh bản vẽ chi tiết
+//           (Blueprint Generator) với thuật toán xoay vòng 3 chủ đề & bẫy ngữ pháp.
+//           Nâng cấp Ver 1.0 (Lượt 5.2 - Zero-TSC Polish):
+//           1. Diệt trọn 43/43 lỗi TS2339: Khai báo JSDoc chuẩn cho
+//              SafeIoeEngine, types (QUESTION_TYPES), PROFILES, LEVEL_MAPPINGS,
+//              microPromptsPool, phaseTopics & passageCountTracker (0 Problems).
+//           2. Chuẩn hóa trim() cho targetTopic (cả mảng Multi-select lẫn chuỗi
+//              đơn) tránh chuỗi toàn khoảng trắng vô hiệu hóa xoay vòng chủ đề.
+//           3. Vá so sánh chỉ mục Tổ kén passageCountTracker bằng !== undefined
+//              (thay vì phủ định !0) và bảo toàn 100% hợp đồng Vitest / Radar 0/0/0.
+// ============================================================================
+
+import { shuffleArray } from '../utils/helpers.js';
+import { IoeDataEngine } from './pedagogyEngine.js';
+import { MICRO_PROMPTS } from './microPrompts.js';
+
+export const ExamProfiles = {
+  // 1. TỪ ĐIỂN CẤU HÌNH ĐỀ THI TỔNG QUAN
+  /** @type {Record<string, { id: string, name: string, track: string, mode: string, totalQuestions: number, timeLimit: number, description: string }>} */
+  PROFILES: {
+    ioe_mini: {
+      id: 'ioe_mini',
+      name: 'IOE Mini-Mock',
+      track: 'ioe',
+      mode: 'mini',
+      totalQuestions: 50,
+      timeLimit: 1500,
+      description: 'Bài thi rút gọn đánh giá nhanh phản xạ Tiếng Anh (50 câu).'
+    },
+    ioe_std: {
+      id: 'ioe_std',
+      name: 'IOE Standard Test',
+      track: 'ioe',
+      mode: 'std',
+      totalQuestions: 200,
+      timeLimit: 1800,
+      description: 'Bài thi tiêu chuẩn 200 câu với cường độ cao.'
+    },
+    ielts_mini: {
+      id: 'ielts_mini',
+      name: 'IELTS Mini-Mock',
+      track: 'ielts',
+      mode: 'mini',
+      totalQuestions: 15,
+      timeLimit: 900,
+      description: 'Khởi động với các dạng câu hỏi học thuật cốt lõi.'
+    },
+    ielts_std: {
+      id: 'ielts_std',
+      name: 'IELTS Academic Reading',
+      track: 'ielts',
+      mode: 'std',
+      totalQuestions: 40,
+      timeLimit: 3600,
+      description: 'Đề thi đọc hiểu IELTS Academic tiêu chuẩn.'
+    },
+    hsk_mini: {
+      id: 'hsk_mini',
+      name: 'HSK Mini-Mock',
+      track: 'hsk',
+      mode: 'mini',
+      totalQuestions: 15,
+      timeLimit: 900,
+      description: 'Bài thi rút gọn đánh giá Hán ngữ.'
+    },
+    hsk_std: {
+      id: 'hsk_std',
+      name: 'HSK Standard',
+      track: 'hsk',
+      mode: 'std',
+      totalQuestions: 45,
+      timeLimit: 2700,
+      description: 'Bài kiểm tra năng lực Hán ngữ toàn diện.'
+    }
+  },
+
+  // 1.5 BẢNG ÁNH XẠ TRÌNH ĐỘ CHUẨN QUỐC TẾ (CEFR & HSK)
+  /** @type {Record<string, string>} */
+  LEVEL_MAPPINGS: {
+    en_level_1: 'Pre-A1 (Starters/Beginner)',
+    en_level_2: 'A1 (Movers/Elementary)',
+    en_level_3: 'A2 (Flyers/Pre-Intermediate)',
+    en_level_4: 'B1 (PET/Intermediate)',
+    en_level_5: 'B2 (FCE/Upper-Intermediate)',
+    en_level_6: 'B2+ (IELTS 5.5 - 6.0)',
+    en_level_7: 'C1 (IELTS 6.5 - 7.0/Advanced)',
+    en_level_8: 'C1+ (IELTS 7.5)',
+    en_level_9: 'C2 (IELTS 8.0+/Proficiency)',
+    zh_level_1: 'HSK 1 (A1 - Beginner)',
+    zh_level_2: 'HSK 2 (A2 - Elementary)',
+    zh_level_3: 'HSK 3 (B1 - Intermediate)',
+    zh_level_4: 'HSK 4 (B2 - Upper-Intermediate)',
+    zh_level_5: 'HSK 5 (C1 - Advanced)',
+    zh_level_6: 'HSK 6 (C2 - Proficiency)',
+    zh_level_7: 'HSK 7 (Expert/Academic)',
+    zh_level_8: 'HSK 8 (Mastery/Academic)',
+    zh_level_9: 'HSK 9 (Native-like/Academic)',
+    vi_default: 'Vietnamese Basic',
+    // Fallback mapping cho các key cũ (Kiddie/Junior)
+    level_1_kiddie: 'Pre-A1 (Starters)',
+    level_2_junior_basic: 'A1 (Movers)',
+    level_3_junior_advanced: 'A2 (Flyers)',
+    level_4_discovery_basic: 'B1 (PET)',
+    level_5_discovery_advanced: 'B2 (FCE)',
+    level_6_pre_ielts: 'B2+ (IELTS 5.5 - 6.0)',
+    level_7_breakthrough: 'C1 (IELTS 6.5 - 7.0)',
+    level_8_academic: 'C1+ (IELTS 7.5)',
+    level_9_expert: 'C2 (IELTS 8.0+)'
+  },
+
+  /**
+   * Quy đổi mã cấp độ sang nhãn chuẩn quốc tế CEFR / HSK.
+   * @param {string | string[] | null | undefined} levelKey
+   * @returns {string}
+   */
+  getCefrLevel: function (levelKey) {
+    if (!levelKey) return 'B1 (Intermediate)';
+    const resolvedKey = Array.isArray(levelKey)
+      ? String(levelKey[0] || '').trim()
+      : String(levelKey).trim();
+    return this.LEVEL_MAPPINGS[resolvedKey] || 'B1 (Intermediate)';
+  },
+
+  // 2. HÀM XUẤT BẢN VẼ CHI TIẾT (BLUEPRINT GENERATOR)
+  // Đầu ra: Mảng chứa các object metadata nguyên tử (atomic metadata)
+  /**
+   * Sinh bản vẽ cấu trúc câu hỏi (Blueprint) cho bài thi Khảo thí.
+   * @param {string} profileId
+   * @param {string | string[] | null | undefined} [targetLevel]
+   * @param {string | string[] | null | undefined} [targetTopic]
+   * @returns {Array<Record<string, any>>}
+   */
+  generateBlueprint: function (
+    profileId,
+    targetLevel = undefined,
+    targetTopic = undefined
+  ) {
+    const config = this.PROFILES[profileId];
+    if (!config) return [];
+
+    /** @type {Array<Record<string, any>>} */
+    const blueprint = [];
+    let globalIndex = 1;
+
+    /** @type {any} */
+    const safeIoeEngine = IoeDataEngine || {};
+    /** @type {Record<string, any>} */
+    const types = safeIoeEngine.QUESTION_TYPES || {};
+
+    // Cập nhật các dạng bài mới từ Tầng 2.2
+    const TYPE_PRONUNCIATION = types.IOE_PRONUNCIATION || 'ioe_pronunciation';
+    const TYPE_IMAGE_QUIZ = types.IOE_IMAGE_QUIZ || 'ioe_image_quiz';
+    const TYPE_LISTENING = types.IOE_LISTENING || 'ioe_listening';
+    const TYPE_READING_PASSAGE =
+      types.IELTS_READING_PASSAGE || 'ielts_reading_passage';
+
+    // Chuẩn hóa level đại diện trong trường hợp nhận mảng Multi-select
+    const rawRepLevel = Array.isArray(targetLevel)
+      ? targetLevel[0]
+      : targetLevel;
+    const repLevel =
+      typeof rawRepLevel === 'string' && rawRepLevel.trim()
+        ? rawRepLevel.trim()
+        : config.track === 'hsk'
+        ? 'zh_level_1'
+        : 'en_level_4';
+
+    // Xác định cấp Tiểu học (Để điều phối kết hợp Game Hình ảnh và Game Nghe)
+    const isPrimary = [
+      'en_level_1',
+      'en_level_2',
+      'en_level_3',
+      'level_1_kiddie',
+      'level_2_junior_basic',
+      'level_3_junior_advanced'
+    ].includes(repLevel);
+
+    // [BẢN VÁ 1.10] ĐỘNG CƠ BỐC THĂM BẪY NGỮ PHÁP TỪ BLOCK 2.9
+    /**
+     * @param {string} qType
+     * @param {string | string[]} levelStr
+     * @param {string} track
+     * @returns {string | null}
+     */
+    const getRandomGrammarId = (qType, levelStr, track) => {
+      /** @type {Record<string, any>} */
+      const microPromptsPool =
+        safeIoeEngine.MICRO_PROMPTS || MICRO_PROMPTS || {};
+
+      let poolKey = 'quiz';
+      const typeStr = String(qType || '').toLowerCase();
+      if (typeStr.includes('spot_mistake')) poolKey = 'spot_mistake';
+      else if (typeStr.includes('fill_blank')) poolKey = 'fill_blank';
+      else if (typeStr.includes('scramble')) poolKey = 'scramble';
+
+      /** @type {Record<string, any> | undefined} */
+      const pool = microPromptsPool[poolKey];
+      if (!pool || typeof pool !== 'object') return null;
+
+      const checkLvlStr = Array.isArray(levelStr)
+        ? String(levelStr[0] || '')
+        : String(levelStr || '');
+      const isChinese = track === 'hsk' || checkLvlStr.startsWith('zh');
+      const isEnglish =
+        track === 'ielts' || track === 'ioe' || checkLvlStr.startsWith('en');
+
+      const availableKeys = Object.keys(pool).filter((k) => {
+        if (isChinese && k.startsWith('zh_')) return true;
+        if (isEnglish && (k.startsWith('eng_') || k.startsWith('pre_'))) {
+          return true;
+        }
+        if (k.startsWith('general_')) return true;
+        return false;
+      });
+
+      if (availableKeys.length === 0) return null;
+      return availableKeys[Math.floor(Math.random() * availableKeys.length)];
+    };
+
+    // =========================================================================
+    // [THUẬT TOÁN MỚI] DYNAMIC TOPIC HYBRID V3 (MACRO TOPICS 8+1 ADAPTATION)
+    // =========================================================================
+    /** @type {string[]} */
+    let availableTopics = [];
+    if (Array.isArray(safeIoeEngine.TOPICS)) {
+      availableTopics = safeIoeEngine.TOPICS;
+    }
+
+    // Bỏ qua chủ đề 'Other' để đề thi tập trung vào các chủ đề học thuật cốt lõi
+    let coreTopics = availableTopics.filter(
+      (t) => typeof t === 'string' && t.trim() && t.trim().toLowerCase() !== 'other'
+    );
+    if (coreTopics.length === 0) coreTopics = ['General Knowledge'];
+
+    /** @type {Record<number, string[]>} */
+    const phaseTopics = {};
+    const shuffled =
+      typeof shuffleArray === 'function'
+        ? shuffleArray([...coreTopics])
+        : [...coreTopics].sort(() => Math.random() - 0.5);
+    let topicPointer = 0;
+
+    for (let p = 1; p <= 10; p++) {
+      // Phân bổ xoay vòng (Round-robin) 3 chủ đề cho mỗi chặng.
+      // Điều này đảm bảo dù mảng có 8 phần tử vẫn rải đều liên tục và an toàn vào 10 Phase.
+      phaseTopics[p] = [
+        shuffled[topicPointer++ % shuffled.length],
+        shuffled[topicPointer++ % shuffled.length],
+        shuffled[topicPointer++ % shuffled.length]
+      ];
+    }
+
+    // Chuẩn hóa danh sách chủ đề người dùng chỉ định (lọc chuỗi rỗng / toàn khoảng trắng)
+    /** @type {string[]} */
+    const normalizedTargetTopics = Array.isArray(targetTopic)
+      ? targetTopic
+          .map((item) => String(item || '').trim())
+          .filter((item) => item.length > 0)
+      : typeof targetTopic === 'string' && targetTopic.trim()
+      ? [targetTopic.trim()]
+      : [];
+
+    // Dành riêng cho Đọc hiểu: Đếm số lượng passage group
+    /** @type {Record<string, number>} */
+    const passageCountTracker = {};
+
+    // Bơm đạn kèm Thuật toán Xoay vòng 3 Chủ đề
+    /**
+     * @param {string} qType
+     * @param {number} count
+     * @param {number} phaseNum
+     * @param {string} chapterName
+     * @param {string | null} [passageGroup]
+     * @param {string} [specialFocus]
+     */
+    const addQuestions = (
+      qType,
+      count,
+      phaseNum,
+      chapterName,
+      passageGroup = null,
+      specialFocus = ''
+    ) => {
+      const isPassage =
+        qType === TYPE_READING_PASSAGE || String(qType).includes('reading');
+      if (
+        isPassage &&
+        passageGroup &&
+        passageCountTracker[passageGroup] === undefined
+      ) {
+        passageCountTracker[passageGroup] =
+          Object.keys(passageCountTracker).length;
+      }
+
+      for (let i = 0; i < count; i++) {
+        let selectedTopic = '';
+        if (normalizedTargetTopics.length > 0) {
+          selectedTopic =
+            normalizedTargetTopics[i % normalizedTargetTopics.length];
+        }
+
+        if (!selectedTopic) {
+          const phaseTopicsList = phaseTopics[phaseNum] || ['', '', ''];
+          if (isPassage && passageGroup) {
+            // [LƯU Ý 1] Các câu hỏi con trong cùng Tổ kén phải chung 1 chủ đề
+            const groupIdx = passageCountTracker[passageGroup] || 0;
+            selectedTopic = phaseTopicsList[groupIdx % 3];
+          } else {
+            // [LƯU Ý 2] Các câu hỏi rời rạc phải được đan xen 3 chủ đề liên tục
+            selectedTopic = phaseTopicsList[i % 3];
+          }
+        }
+
+        // Cấy Chỉ mục Vi phân (Micro-Topic Index) để phá Local Minimum của AI
+        let microTopic = selectedTopic
+          ? `${selectedTopic} (Specific Scenario ${i + 1})`
+          : '';
+
+        // Bơm Meta-tag Sư phạm
+        if (specialFocus) {
+          microTopic = microTopic
+            ? `${microTopic} - [GRAMMAR FOCUS: ${specialFocus}]`
+            : `[GRAMMAR FOCUS: ${specialFocus}]`;
+        }
+
+        // [TOPIC FREEDOM] Giải phóng các Game Kỹ thuật khỏi ràng buộc Chủ đề
+        const isTopicFreeType =
+          qType === TYPE_PRONUNCIATION ||
+          qType === types.IOE_ODD_ONE_OUT ||
+          qType === 'ioe_odd_one_out' ||
+          qType === types.IOE_SPOT_MISTAKE ||
+          qType === 'ioe_spot_mistake';
+
+        if (isTopicFreeType) {
+          microTopic = 'ANY';
+        }
+
+        // [BẢN VÁ 1.10] Ép AI sử dụng bẫy ngữ pháp linh động từ kho
+        /** @type {string | null} */
+        let dynamicGrammarId = null;
+        const isGrammarFocusType =
+          qType === types.IOE_MULTIPLE_CHOICE ||
+          qType === 'ioe_multiple_choice' ||
+          qType === types.IOE_SPOT_MISTAKE ||
+          qType === 'ioe_spot_mistake' ||
+          qType === types.IOE_FILL_BLANK ||
+          qType === 'ioe_fill_blank' ||
+          qType === types.IOE_SCRAMBLE ||
+          qType === 'ioe_scramble';
+
+        // Tỷ lệ 70% ép khung ngữ pháp, 30% cho AI thả rông
+        if (isGrammarFocusType && Math.random() > 0.3) {
+          dynamicGrammarId = getRandomGrammarId(qType, repLevel, config.track);
+        }
+
+        blueprint.push({
+          id: `${profileId}_${repLevel}_${qType}_${globalIndex}_${Date.now()}_${i}`,
+          index: globalIndex,
+          phase: phaseNum,
+          chapter: chapterName,
+          track: config.track,
+          level: repLevel,
+          type: qType,
+          topic: microTopic,
+          passageGroup: passageGroup,
+          questionIndexInPassage: passageGroup ? i : null,
+          grammarId: dynamicGrammarId
+        });
+
+        globalIndex++;
+      }
+    };
+
+    // MA TRẬN PHÂN BỔ THEO TỪNG TRACK (CHIA CHẶNG LOGIC CHẶT CHẼ)
+    switch (profileId) {
+      // ----------------------------------------------------
+      // TRACK: IOE (Tiếng Anh Phổ Thông)
+      // ----------------------------------------------------
+      case 'ioe_mini':
+        // 50 CÂU => CHIA LÀM 5 CHẶNG
+        if (isPrimary) {
+          // Phase 1 (10 câu)
+          addQuestions(TYPE_LISTENING, 5, 1, 'Kỹ năng Nghe (Listening)');
+          addQuestions(TYPE_IMAGE_QUIZ, 5, 1, 'Kỹ năng Hình ảnh');
+          // Phase 2 (10 câu)
+          addQuestions(TYPE_PRONUNCIATION, 5, 2, 'Ngữ âm & Trọng âm');
+          addQuestions(
+            types.IOE_ODD_ONE_OUT || 'ioe_odd_one_out',
+            5,
+            2,
+            'Từ khác loại'
+          );
+          // Phase 3 (10 câu)
+          addQuestions(
+            types.IOE_MATCH || 'ioe_match',
+            5,
+            3,
+            'Nhận diện Từ vựng'
+          );
+          addQuestions(
+            types.IOE_MULTIPLE_CHOICE || 'ioe_multiple_choice',
+            5,
+            3,
+            'Ngữ pháp Tổng hợp',
+            null,
+            'Functional Grammar'
+          );
+          // Phase 4 (10 câu)
+          addQuestions(
+            TYPE_READING_PASSAGE,
+            5,
+            4,
+            'Đọc hiểu Đoạn văn',
+            `ioe_passage_mini_${Date.now()}`
+          );
+          addQuestions(
+            types.IOE_MULTIPLE_CHOICE || 'ioe_multiple_choice',
+            5,
+            4,
+            'Ngữ pháp P2',
+            null,
+            'Lexical Grammar'
+          );
+          // Phase 5 (10 câu)
+          addQuestions(
+            types.IOE_FILL_BLANK || 'ioe_fill_blank',
+            5,
+            5,
+            'Điền từ khóa'
+          );
+          addQuestions(
+            types.IOE_SCRAMBLE || 'ioe_scramble',
+            5,
+            5,
+            'Tái cấu trúc câu'
+          );
+        } else {
+          // Phase 1 (10 câu)
+          addQuestions(TYPE_LISTENING, 10, 1, 'Kỹ năng Nghe (Listening)');
+          // Phase 2 (10 câu)
+          addQuestions(TYPE_PRONUNCIATION, 5, 2, 'Ngữ âm & Trọng âm');
+          addQuestions(
+            types.IOE_SPOT_MISTAKE || 'ioe_spot_mistake',
+            5,
+            2,
+            'Săn lỗi sai Ngữ pháp'
+          );
+          // Phase 3 (10 câu)
+          addQuestions(
+            types.IOE_MATCH || 'ioe_match',
+            5,
+            3,
+            'Nhận diện Từ vựng'
+          );
+          addQuestions(
+            types.IOE_MULTIPLE_CHOICE || 'ioe_multiple_choice',
+            5,
+            3,
+            'Ngữ pháp Tổng hợp',
+            null,
+            'Functional Grammar'
+          );
+          // Phase 4 (10 câu)
+          addQuestions(
+            TYPE_READING_PASSAGE,
+            5,
+            4,
+            'Đọc hiểu Đoạn văn',
+            `ioe_passage_mini_${Date.now()}`
+          );
+          addQuestions(
+            types.IOE_MULTIPLE_CHOICE || 'ioe_multiple_choice',
+            5,
+            4,
+            'Ngữ pháp P2',
+            null,
+            'Lexical Grammar'
+          );
+          // Phase 5 (10 câu)
+          addQuestions(
+            types.IOE_FILL_BLANK || 'ioe_fill_blank',
+            5,
+            5,
+            'Điền từ khóa'
+          );
+          addQuestions(
+            types.IOE_SCRAMBLE || 'ioe_scramble',
+            5,
+            5,
+            'Tái cấu trúc câu'
+          );
+        }
+        break;
+
+      case 'ioe_std':
+        // 200 CÂU => CHIA LÀM 10 CHẶNG
+        // Phase 1: Kỹ năng Nghe / Hình ảnh (20 câu)
+        if (isPrimary) {
+          addQuestions(TYPE_LISTENING, 10, 1, 'Kỹ năng Nghe (Listening)');
+          addQuestions(TYPE_IMAGE_QUIZ, 10, 1, 'Kỹ năng Hình ảnh');
+        } else {
+          addQuestions(TYPE_LISTENING, 10, 1, 'Kỹ năng Nghe - P1');
+          addQuestions(TYPE_LISTENING, 10, 1, 'Kỹ năng Nghe - P2');
+        }
+        // Phase 2: Ngữ âm & Phân nhóm (20 câu)
+        addQuestions(TYPE_PRONUNCIATION, 10, 2, 'Ngữ âm & Trọng âm');
+        addQuestions(
+          types.IOE_ODD_ONE_OUT || 'ioe_odd_one_out',
+          10,
+          2,
+          'Phân nhóm Từ vựng'
+        );
+        // Phase 3: Nhận diện Từ vựng 1 (20 câu)
+        addQuestions(
+          types.IOE_MATCH || 'ioe_match',
+          20,
+          3,
+          'Nhận diện Từ vựng - P1'
+        );
+        // Phase 4: Nhận diện Từ vựng 2 & Lỗi sai (20 câu)
+        addQuestions(
+          types.IOE_MATCH || 'ioe_match',
+          10,
+          4,
+          'Nhận diện Từ vựng - P2'
+        );
+        addQuestions(
+          types.IOE_SPOT_MISTAKE || 'ioe_spot_mistake',
+          10,
+          4,
+          'Săn lỗi sai Ngữ pháp'
+        );
+        // Phase 5: Ngữ pháp 1 (20 câu)
+        addQuestions(
+          types.IOE_MULTIPLE_CHOICE || 'ioe_multiple_choice',
+          20,
+          5,
+          'Trắc nghiệm Ngữ pháp - P1',
+          null,
+          'Functional Grammar'
+        );
+        // Phase 6: Ngữ pháp 2 (20 câu)
+        addQuestions(
+          types.IOE_MULTIPLE_CHOICE || 'ioe_multiple_choice',
+          20,
+          6,
+          'Trắc nghiệm Ngữ pháp - P2',
+          null,
+          'Lexical Grammar'
+        );
+        // Phase 7: Đọc hiểu 1 (20 câu - 4 tổ kén)
+        for (let p = 1; p <= 4; p++) {
+          addQuestions(
+            TYPE_READING_PASSAGE,
+            5,
+            7,
+            `Đọc hiểu: Đoạn văn ${p}`,
+            `ioe_passage_std_${p}_${Date.now()}`
+          );
+        }
+        // Phase 8: Đọc hiểu 2 (20 câu - 4 tổ kén)
+        for (let p = 5; p <= 8; p++) {
+          addQuestions(
+            TYPE_READING_PASSAGE,
+            5,
+            8,
+            `Đọc hiểu: Đoạn văn ${p}`,
+            `ioe_passage_std_${p}_${Date.now()}`
+          );
+        }
+        // Phase 9: Điền từ khuyết (20 câu)
+        addQuestions(
+          types.IOE_FILL_BLANK || 'ioe_fill_blank',
+          10,
+          9,
+          'Điền từ khuyết - P1'
+        );
+        addQuestions(
+          types.IOE_FILL_BLANK || 'ioe_fill_blank',
+          10,
+          9,
+          'Điền từ khuyết - P2'
+        );
+        // Phase 10: Tái cấu trúc câu (20 câu)
+        addQuestions(
+          types.IOE_SCRAMBLE || 'ioe_scramble',
+          10,
+          10,
+          'Tái cấu trúc câu - P1'
+        );
+        addQuestions(
+          types.IOE_SCRAMBLE || 'ioe_scramble',
+          10,
+          10,
+          'Tái cấu trúc câu - P2'
+        );
+        break;
+
+      // ----------------------------------------------------
+      // TRACK: IELTS (Tiếng Anh Học Thuật)
+      // ----------------------------------------------------
+      case 'ielts_mini':
+        // 15 CÂU => CHIA LÀM 3 CHẶNG
+        addQuestions(
+          TYPE_READING_PASSAGE,
+          5,
+          1,
+          'Reading: Academic Passage',
+          `passage_mini_${Date.now()}`
+        );
+        addQuestions(TYPE_LISTENING, 5, 2, 'Listening: Academic Monologue');
+        addQuestions(
+          types.IOE_SPOT_MISTAKE || 'ioe_spot_mistake',
+          5,
+          3,
+          'Grammar: Error Correction'
+        );
+        break;
+
+      case 'ielts_std':
+        // 40 CÂU => CHIA LÀM 4 CHẶNG
+        for (let p = 1; p <= 8; p++) {
+          const phaseNum = Math.ceil(p / 2); // p=1,2 -> phase=1; p=3,4 -> phase=2...
+          addQuestions(
+            TYPE_READING_PASSAGE,
+            5,
+            phaseNum,
+            `Reading: Passage ${p}`,
+            `passage_std_${p}_${Date.now()}`
+          );
+        }
+        break;
+
+      // ----------------------------------------------------
+      // TRACK: HSK (Tiếng Trung)
+      // ----------------------------------------------------
+      case 'hsk_mini':
+        // 15 CÂU => CHIA LÀM 3 CHẶNG
+        addQuestions(
+          types.IOE_MATCH || 'ioe_match',
+          5,
+          1,
+          'Nhận diện Hán tự'
+        );
+        addQuestions(
+          types.IOE_MULTIPLE_CHOICE || 'ioe_multiple_choice',
+          5,
+          2,
+          'Trắc nghiệm Ngữ pháp'
+        );
+        addQuestions(
+          types.IOE_FILL_BLANK || 'ioe_fill_blank',
+          5,
+          3,
+          'Điền Lượng từ'
+        );
+        break;
+
+      case 'hsk_std':
+        // 45 CÂU => CHIA LÀM 3 CHẶNG
+        // Phase 1 (15 câu)
+        addQuestions(
+          types.IOE_MULTIPLE_CHOICE || 'ioe_multiple_choice',
+          10,
+          1,
+          'Nghe hiểu (Mô phỏng)'
+        );
+        addQuestions(
+          types.IOE_MATCH || 'ioe_match',
+          5,
+          1,
+          'Nối Pinyin & Hán tự P1'
+        );
+        // Phase 2 (15 câu)
+        addQuestions(
+          types.IOE_MATCH || 'ioe_match',
+          5,
+          2,
+          'Nối Pinyin & Hán tự P2'
+        );
+        addQuestions(
+          types.IOE_MULTIPLE_CHOICE || 'ioe_multiple_choice',
+          10,
+          2,
+          'Đọc hiểu & Ngữ pháp'
+        );
+        // Phase 3 (15 câu)
+        addQuestions(
+          types.IOE_FILL_BLANK || 'ioe_fill_blank',
+          10,
+          3,
+          'Điền từ vào chỗ trống'
+        );
+        addQuestions(
+          types.IOE_SCRAMBLE || 'ioe_scramble',
+          5,
+          3,
+          'Tái cấu trúc câu (Tập viết)'
+        );
+        break;
+
+      default:
+        addQuestions(
+          types.IOE_MULTIPLE_CHOICE || 'ioe_multiple_choice',
+          10,
+          1,
+          'General Practice'
+        );
+    }
+
+    return blueprint;
+  }
+};
+
+if (typeof window !== 'undefined') {
+  window.ExamProfiles = ExamProfiles;
+}
+
+export default ExamProfiles;
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+// END FILE: src/engines/examProfiles.js
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
