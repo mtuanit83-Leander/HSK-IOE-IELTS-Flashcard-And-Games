@@ -1,29 +1,25 @@
 // ============================================================================
-// FILE 49/86: src/features/games/common/gameHelpers.js
-// NGUỒN GỐC: tang_5.js (Rút trích & Chuẩn hóa từ 10 Mini-Games)
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 08/12/2026 - 05:57 (GMT+7)
+// FILE 49/109: src/features/games/common/gameHelpers.js
+// NGUỒN GỐC: tang_5.js (Rút trích & Chuẩn hóa từ 10 Mini-Games) — Sóng 4A
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 11/12/2026 - 23:14 (GMT+7)
 // NHIỆM VỤ: Bộ tiện ích dùng chung cho 10 Mini-Games & Khảo thí:
-//           Nâng cấp Ver 1.2 (Phương án A — Balanced Shuffle + Soft Anti-Repeat):
-//           1. Đại phẫu `applyAntiStreakShuffle` thành động cơ 2 pha bất biến:
-//              - Pha 1: Xáo trộn Fisher-Yates triệt tiêu 100% thiên lệch nguồn
-//                (AI positional bias & học vẹt vị trí RetryBag).
-//              - Pha 2: Roulette Wheel Sampling cân bằng trên cửa sổ trượt
-//                W = 8 câu gần nhất (mẫu số (1 + count)^2, phạt mềm lặp liền
-//                kề alpha = 0.28, cấm tuyệt đối 3 câu liên tiếp X-X-X).
-//           2. Bổ sung tường lửa `hasPositionLockedOption` tự động bảo toàn
-//              thứ tự gốc với phương án phụ thuộc vị trí ("All of the above",
-//              "Both A and B", "Tất cả đều đúng", "以上都是"...).
-//           3. Hỗ trợ tùy chọn `options = { recordOnly, onlyIfEmpty,
-//              windowSize, adjacentPenalty, preserveOrder }` để bảo vệ tuyệt
-//              đối `clickedWrongIndices` khi Resume câu đang làm dở.
-//           4. Tự động đồng bộ lại `data.correctIndex` (nếu tồn tại) trong
-//              `applyAntiStreak` — tương thích ngược 100% cho 10/10 Mini-Games
-//              & Phòng thi (0 lỗi tsc --noEmit & 0/0/0/0 Radar).
+//           Nâng cấp Ver 1.3 (Đồng bộ Single Source of Truth Sóng 4A):
+//           1. Tái sử dụng & re-export `hasPositionLockedOption` từ Tầng 2
+//              `src/utils/aiRuntimeUtils.js` (xóa bản regex cục bộ trùng lặp,
+//              bảo đảm 1 nguồn chân lý duy nhất cho cả 10 Mini-Games & ExamEngine).
+//           2. Bảo toàn 100% Ver 1.2 (Phương án A — Balanced Shuffle + Soft
+//              Anti-Repeat 2 pha W=8, p=2, alpha=0.28, cấm X-X-X, chế độ
+//              recordOnly/onlyIfEmpty bảo vệ Resume, Kỷ luật thoát ngang,
+//              thu hồi đạn QueueEngine, Web Audio SFX, 20 exports + GameHelpers,
+//              0/0/0 Radar & 0 lỗi tsc --noEmit).
 // ============================================================================
 
 import { STORAGE_KEYS } from '@/config/constants';
 import { Utils } from '@/utils/helpers';
+import { hasPositionLockedOption } from '@/utils/aiRuntimeUtils';
+
+export { hasPositionLockedOption };
 
 // ============================================================================
 // 0. HELPER CHUẨN HÓA KHÓA NFC & ĐỌC API KEY ĐỒNG NHẤT 4 TẦNG
@@ -176,15 +172,11 @@ export const normalizeLevelAndTopic = (currentLevel, currentTopic, lang = 'en') 
 };
 
 // ============================================================================
-// 2. THUẬT TOÁN "TRỘN CÂN BẰNG CỬA SỔ TRƯỢT & PHẠT MỀM" (PHƯƠNG ÁN A - VER 1.2)
+// 2. THUẬT TOÁN "TRỘN CÂN BẰNG CỬA SỔ TRƯỢT & PHẠT MỀM" (PHƯƠNG ÁN A - VER 1.3)
 // ============================================================================
 
 const DEFAULT_BALANCE_WINDOW = 8;
 const DEFAULT_ADJACENT_PENALTY = 0.28;
-
-// Nhận diện phương án phụ thuộc vị trí (All of the above, Both A and B, Tất cả đều đúng, 以上都是...)
-const POSITION_LOCKED_OPTION_REGEX =
-  /(?:\b(?:all|none|both)\s+of\s+(?:the\s+above|these|those)\b|\b(?:both|either|neither)\s+[a-d]\s+(?:and|or|nor)\s+[a-d]\b|\b[a-d]\s*,\s*[a-d]\s*,?\s*and\s+[a-d]\b|\b(?:all|none)\s+(?:are|of\s+them\s+are)\s+(?:correct|true|wrong|false)\b|\btất\s+cả\s+(?:các\s+)?(?:đáp\s+án|phương\s+án|ý|câu)?\s*(?:trên|này)?\s*(?:đều\s+)?(?:đúng|sai)\b|\btất\s+cả\s+(?:các\s+)?(?:đáp\s+án|phương\s+án|ý)\s+trên\b|\bcả\s+(?:[a-d]\s*(?:,|và)\s*[a-d]|hai|2|ba|3)\s*(?:đáp\s+án|phương\s+án|ý|câu)?\s*(?:trên|đều\s+đúng)?\b|\bkhông\s+(?:có\s+)?(?:đáp\s+án|phương\s+án|câu)\s+nào\s+(?:trên\s+)?đúng\b|以上(?:都是|皆是|都对|都不对|均正确|皆非|选项都正确|全对|全错)|全部(?:正确|都对|错误)|[a-d]\s*和\s*[a-d]\s*(?:都对|都正确|皆对))/i;
 
 /**
  * @typedef {Object} AntiStreakOptions
@@ -208,23 +200,6 @@ const extractOptionText = (item) => {
     return String(item.text ?? item.label ?? item.word ?? '').trim();
   }
   return '';
-};
-
-/**
- * Kiểm tra mảng phương án có chứa đáp án khóa vị trí cuối (All of the above / Both A and B...) không.
- *
- * @param {Array<any>} items
- * @returns {boolean}
- */
-export const hasPositionLockedOption = (items) => {
-  if (!Array.isArray(items) || items.length === 0) return false;
-  for (let i = 0; i < items.length; i++) {
-    const text = extractOptionText(items[i]);
-    if (text && POSITION_LOCKED_OPTION_REGEX.test(text)) {
-      return true;
-    }
-  }
-  return false;
 };
 
 /**
@@ -267,7 +242,7 @@ const findCorrectOptionIndex = (list, oddWord = null) => {
 };
 
 /**
- * Thuật toán Trộn Cân bằng Cửa sổ Trượt + Phạt mềm Lặp liền kề (Phương án A - Ver 1.2):
+ * Thuật toán Trộn Cân bằng Cửa sổ Trượt + Phạt mềm Lặp liền kề (Phương án A):
  * - Pha 1: Xáo trộn đều Fisher-Yates xóa sạch 100% thiên lệch nguồn (AI / RetryBag).
  * - Pha 2: Roulette Wheel Sampling chọn vị trí đích cho đáp án đúng dựa trên lịch sử W = 8 câu:
  *   + Cấm tuyệt đối 3 câu liên tiếp cùng 1 vị trí (X -> X -> X có trọng số = 0).
