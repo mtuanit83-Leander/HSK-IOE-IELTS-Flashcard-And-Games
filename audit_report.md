@@ -1,8 +1,8 @@
 # BÁO CÁO RADAR RÀ SOÁT TOÀN ỨNG DỤNG FLASHCARD-3D
 
-* **Thời điểm quét:** 11/12/2026 - 23:26:11
-* **Phạm vi quét:** `109` tệp mã nguồn trong `src/`
-* **Thời gian thực thi:** `667 ms`
+* **Thời điểm quét:** 12/12/2026 - 23:05:30
+* **Phạm vi quét:** `120` tệp mã nguồn trong `src/`
+* **Thời gian thực thi:** `538 ms`
 
 ---
 
@@ -35,9 +35,9 @@ Các khóa dưới đây chưa có trong danh mục chuẩn `CANONICAL_FC_KEYS` 
 | `fc_current_level_vi` | 1 | `src/hooks/useCoreState.js:653` |
 | `fc_current_topic_vi` | 1 | `src/hooks/useCoreState.js:654` |
 | `fc_data_vi` | 1 | `src/hooks/useCoreState.js:652` |
-| `fc_debug_legacy_ai` | 3 | `src/engines/exam/index.js:1874`, `src/features/games/GameMenu.jsx:66`, `src/features/games/GameMenu.jsx:240` |
+| `fc_debug_legacy_ai` | 3 | `src/engines/exam/examAiHydrator.js:293`, `src/features/games/GameMenu.jsx:66`, `src/features/games/GameMenu.jsx:240` |
 | `fc_fillblank_config` | 1 | `src/features/games/FillBlankUI.jsx:23` |
-| `fc_gemini_api_key` | 15 | `src/components/common/Controls.jsx:234`, `src/components/modals/ApiKeyModal.jsx:119`, `src/components/modals/NotebookModal.jsx:306` |
+| `fc_gemini_api_key` | 16 | `src/components/common/Controls.jsx:234`, `src/components/modals/ApiKeyModal.jsx:119`, `src/components/modals/NotebookModal.jsx:306` |
 | `fc_global_api_pause` | 2 | `src/services/gemini/apiLockQueue.js:319`, `src/services/gemini/apiLockQueue.js:331` |
 | `fc_global_retry_bag_vi` | 1 | `src/hooks/useCoreState.js:675` |
 | `fc_imagequiz_config` | 2 | `src/features/games/ImageQuizUI.jsx:247`, `src/features/games/ImageQuizUI.jsx:285` |
