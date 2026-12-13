@@ -1,10 +1,10 @@
-=== [1/4 RADAR] (node audit_app.mjs) | EXIT: 0 ===
+=== [1/5 RADAR] (node audit_app.mjs) | EXIT: 0 ===
 
 ============================================================
 🛡️  FLASHCARD-3D RADAR AUDIT HOÀN TẤT
 ============================================================
 📁 Tổng số tệp đã quét : 154 files (src/)
-⏱️  Thời gian quét      : 602 ms
+⏱️  Thời gian quét      : 484 ms
 🔴 CRITICAL            : 0
 🟠 HIGH                : 0
 🟡 MEDIUM              : 0
@@ -14,10 +14,10 @@
 
 
 
-=== [2/4 TSC] (npx tsc -p jsconfig.json --noEmit) | EXIT: 0 ===
+=== [2/5 TSC] (npx tsc -p jsconfig.json --noEmit) | EXIT: 0 ===
 
 
-=== [3/4 VITEST] (npx vitest run) | EXIT: 0 ===
+=== [3/5 VITEST] (npx vitest run) | EXIT: 0 ===
 
  RUN  v2.1.9 E:/Lap_Trinh/HocTot
 
@@ -84,12 +84,12 @@
  ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 3. ExamProfiles — Sinh Blueprint cho toàn bộ bộ đề chuẩn > sinh Blueprint hợp lệ cho mọi profile (IOE, HSK, IELTS — Std & Mini) với cả chuỗi và mảng Level
  ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 4. GameAlgoEngine & FallbackDataEngine (Offline Resilience) > FallbackDataEngine có dữ liệu dự phòng hợp lệ nếu được khai báo
  ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 4. GameAlgoEngine & FallbackDataEngine (Offline Resilience) > GameAlgoEngine / GameOfflineEngine vận hành ổn định không crash trên bộ thẻ EN & ZH
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 5. QueueEngine — Khởi tạo & Hủy sạch không rò rỉ > createQueueCoordinator khởi tạo, nạp thử và destroy() an toàn 1206ms
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 5. QueueEngine — Khởi tạo & Hủy sạch không rò rỉ > createQueueCoordinator khởi tạo, nạp thử và destroy() an toàn 1212ms
 
  Test Files  4 passed (4)
       Tests  64 passed (64)
-   Start at  23:06:06
-   Duration  10.40s (transform 745ms, setup 0ms, collect 1.91s, tests 1.81s, environment 15.26s, prepare 2.70s)
+   Start at  23:20:22
+   Duration  7.99s (transform 893ms, setup 0ms, collect 2.06s, tests 1.84s, environment 9.21s, prepare 919ms)
 
 
 [STDERR]
@@ -110,7 +110,65 @@ stderr | tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js
 
 
 
-=== [4/4 KNIP] (npx knip) | EXIT: 1 ===
+=== [4/5 PLAYWRIGHT E2E] (npx playwright test) | EXIT: 1 ===
+
+Running 8 tests using 1 worker
+
+  ✘  1 [chromium] › tests\e2e\ai_enrich.spec.js:452:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 1: Hiển thị 2 công tắc AI gọn đẹp trên Desktop & Mobile, không tràn viền, click không lật thẻ & 0 lỗi Runtime (1.0m)
+  ✓  2 [chromium] › tests\e2e\ai_enrich.spec.js:507:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 2: Công tắc 2 chạy ngầm độc lập khi chuyển Thẻ 1 -> Thẻ 5, đơn luồng, làm nguội >= 1.4s & Standby 0% CPU (17.8s)
+  ✓  3 [chromium] › tests\e2e\ai_enrich.spec.js:559:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 3: Mở Sổ tay (NotebookModal) -> Công tắc 2 Soft-Pause (0 request mới); đóng Sổ tay -> Auto-Resume hoàn tất 4/4 (17.0s)
+  ✓  4 [chromium] › tests\e2e\ai_enrich.spec.js:609:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 4: Vòng lặp Vô hạn (V1 -> V2) bỏ qua thẻ lỗi 500 ở V1, sang V2 thử lại đạt Đủ 3/3 & Auto-Stop 0ms khi rời tab Learn (16.3s)
+  ✓  5 [chromium] › tests\e2e\smoke.spec.js:579:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 1. Khởi động App, hiển thị thẻ học 3D, lật thẻ, chuyển thẻ và giữ 0 lỗi Runtime (9.6s)
+  ✓  6 [chromium] › tests\e2e\smoke.spec.js:633:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 2. Chuyển đổi Từ Vựng <-> Câu Văn và EN <-> ZH tách bạch 100%, giữ nguyên sau F5 & localStorage < 2MB (17.0s)
+  ✓  7 [chromium] › tests\e2e\smoke.spec.js:726:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 3. Quét mở/đóng các Modals chính (Settings, API Key, AI Chat, Link Manager, Notebook) không crash (13.8s)
+  ✓  8 [chromium] › tests\e2e\smoke.spec.js:774:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 4. Chuyển sang tab Game, kiểm tra sảnh Mini-Games & mở thử ván chơi Offline không vỡ Props (11.1s)
+
+
+  1) [chromium] › tests\e2e\ai_enrich.spec.js:452:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 1: Hiển thị 2 công tắc AI gọn đẹp trên Desktop & Mobile, không tràn viền, click không lật thẻ & 0 lỗi Runtime 
+
+    Test timeout of 60000ms exceeded.
+
+    TimeoutError: page.goto: Timeout 60000ms exceeded.
+    Call log:
+      - navigating to "http://localhost:3000/", waiting until "domcontentloaded"
+
+
+      370 |  */
+      371 | async function openAppAndWaitReady(page, firstTerm) {
+    > 372 |   await page.goto('/', { waitUntil: 'domcontentloaded', timeout: 60000 });
+          |              ^
+      373 |   await expect(page.getByText(firstTerm, { exact: false }).first()).toBeVisible({
+      374 |     timeout: 25000
+      375 |   });
+        at openAppAndWaitReady (E:\Lap_Trinh\HocTot\tests\e2e\ai_enrich.spec.js:372:14)
+        at E:\Lap_Trinh\HocTot\tests\e2e\ai_enrich.spec.js:463:11
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results\ai_enrich-E2E-—-Chế-độ-Làm-80596-không-lật-thẻ-0-lỗi-Runtime-chromium\test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results\ai_enrich-E2E-—-Chế-độ-Làm-80596-không-lật-thẻ-0-lỗi-Runtime-chromium\error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results\ai_enrich-E2E-—-Chế-độ-Làm-80596-không-lật-thẻ-0-lỗi-Runtime-chromium\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results\ai_enrich-E2E-—-Chế-độ-Làm-80596-không-lật-thẻ-0-lỗi-Runtime-chromium\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  1 failed
+    [chromium] › tests\e2e\ai_enrich.spec.js:452:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 1: Hiển thị 2 công tắc AI gọn đẹp trên Desktop & Mobile, không tràn viền, click không lật thẻ & 0 lỗi Runtime 
+  7 passed (3.1m)
+
+[STDERR]
+(node:21412) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:6696) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+
+=== [5/5 KNIP] (npx knip) | EXIT: 1 ===
 Unused files (2)
 src/App.css                               
 src/features/games/common/GameSharedUI.jsx
