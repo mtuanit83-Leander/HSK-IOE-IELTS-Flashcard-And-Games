@@ -1,0 +1,4931 @@
+// ============================================================================
+// WAVE 4 BUNDLE (FULL: 4c3) — Generated 20:45:29 13/12/2026
+// FILES REQUESTED: 3
+// ============================================================================
+
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// BEGIN FILE [1/3]: src/features/games/ReadingGame.jsx (1354 lines)
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// ============================================================================
+// FILE 71/85: src/features/games/ReadingGame.jsx
+// NGUỒN GỐC: tang_5.js (Sheet 5.24 - Reading Logic & Wrapper V1.08)
+// PHIÊN BẢN: Ver 1.0
+// NGÀY GIỜ NÂNG CẤP: 25/11/2026 - 22:10 (GMT+7)
+// NHIỆM VỤ: Động cơ điều khiển trò chơi Thám Tử Đọc Hiểu (useReadingLogic &
+//           ReadingGame). Vận hành kiến trúc "Tổ kén" (1 đoạn văn lớn - nhiều
+//           câu hỏi con), đồng hồ canh giờ tổng và thu hoạch dữ liệu AI.
+//           Nâng cấp Ver 1.0:
+//           1. Đồng bộ 100% API với QueueEngine (maintain, pop, getPendingItems,
+//              destroy) & miễn nhiễm _triggerZombieKiller dưới React 18 StrictMode.
+//           2. Sửa đúng chữ ký 3 tham số ExamEngine.hydrateQuestion(meta, apiKey,
+//              history) với resolveActiveApiKey 4 tầng & bóc chuẩn Schema Tổ kén.
+//           3. Sửa đúng chữ ký 3 tham số pullRetryCardWithLock('reading', bag, lang).
+//           4. Ổn định hóa fetchTask & memoize mergedConfig diệt vòng lặp hủy/tạo
+//              QueueCoordinator mỗi giây.
+//           5. Tách side-effect handlePassageTimeUp ra khỏi setTimeLeft updater
+//              (chuẩn React 18 StrictMode), thay toàn bộ setTimeout trần bằng
+//              safeSetTimeout & bổ sung chống cày điểm needsNextOnResume.
+//           6. Bổ sung handleNext, fallback onBookmark, gỡ khóa oan Phanh AI giữa
+//              các câu con nội bộ, chuẩn hóa 12 cột & sạch 0 Problems tsc / Radar.
+// ============================================================================
+
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { Utils } from '@/utils/helpers';
+import { AiMemoryManager } from '@/utils/memoryManager';
+import { pullRetryCardWithLock } from '@/services/db';
+import { QueueEngine } from '@/engines/queueEngine';
+import { ExamEngine } from '@/engines/exam';
+import { FallbackDataEngine } from '@/engines/fallbackData';
+import { ReadingSetup, ReadingPlayScreen } from './ReadingUI';
+import {
+  getSafeLevelString,
+  resolveActiveApiKey,
+  getConfiguredUiCooldown
+} from './common/gameHelpers';
+
+// ============================================================================
+// TIỆN ÍCH NỘI BỘ (CHUẨN HÓA DỮ LIỆU, TỔ KÉN & PHÒNG THỦ STRICTMODE)
+// ============================================================================
+const normalizeNfcKey = (val) =>
+  String(val || '')
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+
+// Đọc an toàn thời gian chờ đọc giải thích từ fc_mock_delay (chống NaN)
+const readSafeMockDelay = () => {
+  try {
+    if (typeof localStorage === 'undefined') return 4;
+    const raw = localStorage.getItem('fc_mock_delay');
+    if (raw === null || raw === '') return 4;
+    let parsed = Number(raw);
+    if (!Number.isFinite(parsed)) {
+      parsed = Number(JSON.parse(raw));
+    }
+    if (!Number.isFinite(parsed) || parsed < 0) return 4;
+    return Math.min(30, Math.floor(parsed));
+  } catch {
+    return 4;
+  }
+};
+
+// Đọc an toàn tham số thời gian chờ AI từ fc_ai_config
+const readSafeAiTimings = () => {
+  const aiConfig = Utils.safeJsonParse('fc_ai_config', {});
+  const rawInit = Number(aiConfig?.loadingTime ?? aiConfig?.initWait);
+  const initWait =
+    Number.isFinite(rawInit) && rawInit >= 0
+      ? Math.min(60, Math.floor(rawInit))
+      : 22;
+
+  const rawCooldown =
+    typeof getConfiguredUiCooldown === 'function'
+      ? Number(getConfiguredUiCooldown())
+      : Number(aiConfig?.uiCooldown);
+  const uiCooldown =
+    Number.isFinite(rawCooldown) && rawCooldown >= 0
+      ? Math.min(60, Math.floor(rawCooldown))
+      : 9;
+
+  return { initWait, uiCooldown };
+};
+
+// Chuẩn hóa Tổ kén Đọc Hiểu từ mọi nguồn (ExamEngine / FallbackDataEngine / RetryBag)
+const normalizeReadingCocoon = (raw, overrides = {}) => {
+  if (!raw || typeof raw !== 'object') return null;
+
+  const src =
+    raw.content && typeof raw.content === 'object'
+      ? raw.content
+      : raw.passageData && typeof raw.passageData === 'object'
+      ? raw.passageData
+      : raw;
+
+  const passage = String(src.passage || src.text || '').trim();
+  const rawList = Array.isArray(src.questions)
+    ? src.questions
+    : Array.isArray(src.subQuestions)
+    ? src.subQuestions
+    : [];
+
+  if (!passage || rawList.length === 0) return null;
+
+  const questions = rawList
+    .map((sq) => {
+      if (!sq || typeof sq !== 'object') return null;
+      const rawType = String(sq.type || sq.subType || 'mcq')
+        .toLowerCase()
+        .trim();
+
+      let type = 'mcq';
+      if (rawType.includes('fill')) {
+        type = 'fill_blank';
+      } else if (rawType.includes('tfng') || rawType.includes('true_false')) {
+        type = 'tfng';
+      }
+
+      const questionText = String(
+        sq.questionText || sq.question || sq.displaySentence || sq.term || ''
+      ).trim();
+      const correctAnswer = String(
+        sq.correctAnswer || sq.answer || sq.targetWord || ''
+      ).trim();
+
+      if (!questionText || !correctAnswer) return null;
+
+      let options = [];
+      if (type === 'tfng') {
+        options = ['True', 'False', 'Not Given'];
+      } else if (Array.isArray(sq.options) && sq.options.length > 0) {
+        options = sq.options
+          .map((opt) =>
+            typeof opt === 'object' && opt !== null
+              ? String(opt.text || opt.term || '').trim()
+              : String(opt || '').trim()
+          )
+          .filter(Boolean);
+      }
+
+      if (type === 'mcq' && options.length < 2) {
+        return null;
+      }
+
+      return {
+        type,
+        questionText,
+        options,
+        correctAnswer,
+        explanation: String(sq.explanation || sq.analysis || '').trim()
+      };
+    })
+    .filter(Boolean);
+
+  if (questions.length === 0) return null;
+
+  const isRescued =
+    overrides._isRescued !== undefined
+      ? Boolean(overrides._isRescued)
+      : Boolean(src._isRescued || src._isFallback || raw._isRescued);
+
+  const isAiGenerated =
+    overrides.isAiGenerated !== undefined
+      ? Boolean(overrides.isAiGenerated)
+      : src.isAiGenerated !== undefined
+      ? Boolean(src.isAiGenerated)
+      : !isRescued;
+
+  return {
+    title: String(src.title || '').trim(),
+    passage,
+    questions,
+    isAiGenerated,
+    _isRescued: isRescued
+  };
+};
+
+// Kiểm tra cờ _triggerZombieKiller của QueueEngine (tránh xung đột StrictMode double-mount)
+const isZombieKillerActive = () =>
+  typeof globalThis !== 'undefined' &&
+  Boolean(/** @type {any} */ (globalThis).__zombieKillerActive);
+
+const delayMsSafe = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ============================================================================
+// 1. CUSTOM HOOK: ĐỘNG CƠ LOGIC ĐỌC HIỂU (useReadingLogic)
+// ============================================================================
+export const useReadingLogic = ({
+  config = undefined,
+  apiKey = '',
+  onBack = undefined,
+  onAutoSave = undefined,
+  savedState = undefined,
+  onSaveToNotebook = undefined,
+  onBookmark = undefined,
+  notebook = undefined,
+  showToast = undefined,
+  onLogWrong = undefined,
+  globalRetryBag = undefined,
+  addToRetryBag = undefined,
+  removeFromRetryBag = undefined,
+  onSaveToHarvest = undefined
+} = {}) => {
+  const { initWait: configuredInitWait, uiCooldown: configuredCooldown } =
+    useMemo(() => readSafeAiTimings(), []);
+
+  // Phục hồi an toàn phiên đang dở + Chống cày điểm vô hạn (needsNextOnResume)
+  const initialResumePlan = useMemo(() => {
+    const rs = savedState?.readingState;
+    const restoredPassage = normalizeReadingCocoon(rs?.passageData);
+    if (!restoredPassage) {
+      return {
+        hasSavedPassage: false,
+        passageData: null,
+        subIndex: 0,
+        playedCount: rs?.playedCount || 0
+      };
+    }
+
+    const savedSubIdx = Math.max(0, Number(rs?.subIndex) || 0);
+    const needsNext = Boolean(rs?.needsNextOnResume);
+
+    if (needsNext) {
+      if (savedSubIdx + 1 < restoredPassage.questions.length) {
+        return {
+          hasSavedPassage: true,
+          passageData: restoredPassage,
+          subIndex: savedSubIdx + 1,
+          playedCount: rs?.playedCount || 0
+        };
+      }
+      // Câu cuối của đoạn văn đã chấm xong trước khi thoát -> Nạp đoạn văn mới
+      return {
+        hasSavedPassage: false,
+        passageData: null,
+        subIndex: 0,
+        playedCount: (rs?.playedCount || 0) + 1
+      };
+    }
+
+    return {
+      hasSavedPassage: true,
+      passageData: restoredPassage,
+      subIndex: Math.min(savedSubIdx, restoredPassage.questions.length - 1),
+      playedCount: rs?.playedCount || 0
+    };
+  }, [savedState]);
+
+  const hasSavedPassage = initialResumePlan.hasSavedPassage;
+  const saveNotebookFn = onSaveToNotebook || onBookmark;
+
+  // State quản lý Tổ kén (Đoạn văn & Danh sách câu hỏi con)
+  const [passageData, setPassageData] = useState(
+    /** @type {any} */ (() => initialResumePlan.passageData)
+  );
+  const [subIndex, setSubIndex] = useState(() => initialResumePlan.subIndex);
+
+  // State tương tác của câu hỏi con hiện tại
+  const [inputBuffer, setInputBuffer] = useState('');
+  const [selectedOptionIndex, setSelectedOptionIndex] = useState(
+    /** @type {number | null} */ (null)
+  );
+  const [checkStatus, setCheckStatus] = useState('idle'); // 'idle' | 'wrong_retry' | 'correct' | 'failed'
+  const [attempts, setAttempts] = useState(0);
+
+  // State thống kê & Thời gian
+  const [score, setScore] = useState(() => savedState?.score || 0);
+  const [combo, setCombo] = useState(() => savedState?.readingState?.combo || 1);
+  const [playedCount, setPlayedCount] = useState(
+    () => initialResumePlan.playedCount
+  );
+  const [time, setTime] = useState(() => savedState?.time || 0);
+  const [timeLeft, setTimeLeft] = useState(() =>
+    hasSavedPassage && savedState?.readingState?.timeLeft !== undefined
+      ? Math.max(0, Number(savedState.readingState.timeLeft) || 0)
+      : Number(config?.timeLimit) || 300
+  );
+  const [isFinished, setIsFinished] = useState(false);
+
+  // State điều phối Hàng đợi AI
+  const [isGenerating, setIsGenerating] = useState(() => !hasSavedPassage);
+  const [aiCountdown, setAiCountdown] = useState(() =>
+    !hasSavedPassage ? configuredInitWait : 0
+  );
+  const [queueLength, setQueueLength] = useState(0);
+  const [correctCount, setCorrectCount] = useState(
+    () => savedState?.readingState?.correctCount || 0
+  );
+  const [wrongCount, setWrongCount] = useState(
+    () => savedState?.readingState?.wrongCount || 0
+  );
+
+  // State đếm ngược chuyển câu & Phanh AI
+  const [resultTimer, setResultTimer] = useState(0);
+  const [isResultPaused, setIsResultPaused] = useState(false);
+  const [aiWaitTime, setAiWaitTime] = useState(0);
+
+  // Refs quản lý bất đồng bộ & ổn định hóa dependencies (diệt vòng lặp hủy/tạo Coordinator)
+  const queueCoordinatorRef = useRef(/** @type {any} */ (null));
+  const isMountedRef = useRef(true);
+  const isSubmittingRef = useRef(false);
+  const timeUpHandledRef = useRef(false);
+  const typeInputRef = useRef(/** @type {HTMLInputElement | null} */ (null));
+  const seenSignaturesRef = useRef(/** @type {Set<string>} */ (new Set()));
+  const latestStateRef = useRef(/** @type {Record<string, any>} */ ({}));
+  const timeoutIdsRef = useRef(
+    /** @type {ReturnType<typeof setTimeout>[]} */ ([])
+  );
+
+  const configRef = useRef(config);
+  const apiKeyRef = useRef(apiKey);
+  const retryBagRef = useRef(globalRetryBag);
+  const removeRetryRef = useRef(removeFromRetryBag);
+  const addRetryRef = useRef(addToRetryBag);
+  const harvestRef = useRef(onSaveToHarvest);
+  const toastRef = useRef(showToast);
+
+  useEffect(() => {
+    configRef.current = config;
+  }, [config]);
+  useEffect(() => {
+    apiKeyRef.current = apiKey;
+  }, [apiKey]);
+  useEffect(() => {
+    retryBagRef.current = globalRetryBag;
+  }, [globalRetryBag]);
+  useEffect(() => {
+    removeRetryRef.current = removeFromRetryBag;
+  }, [removeFromRetryBag]);
+  useEffect(() => {
+    addRetryRef.current = addToRetryBag;
+  }, [addToRetryBag]);
+  useEffect(() => {
+    harvestRef.current = onSaveToHarvest;
+  }, [onSaveToHarvest]);
+  useEffect(() => {
+    toastRef.current = showToast;
+  }, [showToast]);
+
+  const notifyToast = useCallback((msg, type = 'info') => {
+    const fn = toastRef.current;
+    if (typeof fn === 'function') {
+      fn(msg, type);
+    }
+  }, []);
+
+  const safeSetTimeout = useCallback((fn, delay) => {
+    const id = setTimeout(() => {
+      timeoutIdsRef.current = timeoutIdsRef.current.filter((t) => t !== id);
+      if (isMountedRef.current) fn();
+    }, delay);
+    timeoutIdsRef.current.push(id);
+    return id;
+  }, []);
+
+  const clearAllTimeouts = useCallback(() => {
+    timeoutIdsRef.current.forEach(clearTimeout);
+    timeoutIdsRef.current = [];
+  }, []);
+
+  // Trích xuất câu hỏi con hiện tại từ Tổ kén
+  const currentSubQuestion = useMemo(() => {
+    return passageData && Array.isArray(passageData.questions)
+      ? passageData.questions[subIndex] || null
+      : null;
+  }, [passageData, subIndex]);
+
+  const totalSubQuestions = useMemo(() => {
+    return passageData && Array.isArray(passageData.questions)
+      ? passageData.questions.length
+      : 0;
+  }, [passageData]);
+
+  const isLastSubQuestion =
+    totalSubQuestions > 0 && subIndex >= totalSubQuestions - 1;
+
+  // Kiểm tra trạng thái đã lưu Sổ tay chuẩn Unicode NFC (hỗ trợ cả MCQ/FillBlank lẫn TFNG)
+  const isBookmarked = useMemo(() => {
+    if (!currentSubQuestion || !Array.isArray(notebook)) return false;
+    const isTfng = currentSubQuestion.type === 'tfng';
+    const primaryTarget = normalizeNfcKey(currentSubQuestion.correctAnswer);
+    const tfngTarget = isTfng
+      ? normalizeNfcKey(
+          `[TFNG] ${currentSubQuestion.questionText || ''} (${
+            currentSubQuestion.correctAnswer || ''
+          })`
+        )
+      : '';
+
+    return notebook.some((item) => {
+      const itemKey = normalizeNfcKey(item?.term);
+      if (!itemKey) return false;
+      return itemKey === primaryTarget || (Boolean(tfngTarget) && itemKey === tfngTarget);
+    });
+  }, [currentSubQuestion, notebook]);
+
+  // Đồng bộ chỉ số băng đạn AI thật từ QueueCoordinator
+  const syncQueueLength = useCallback((coordinator) => {
+    if (!isMountedRef.current || !coordinator) return;
+    const pending =
+      typeof coordinator.getPendingItems === 'function'
+        ? coordinator.getPendingItems()
+        : Array.isArray(coordinator.queue)
+        ? coordinator.queue
+        : [];
+    const realAiCount = pending.filter(
+      (item) =>
+        item &&
+        item.passageData &&
+        !item.passageData._isRescued &&
+        item.passageData.isAiGenerated
+    ).length;
+    setQueueLength(realAiCount);
+  }, []);
+
+  // Dựng tổ kén dự phòng ngoại tuyến 0ms khi mất mạng hoặc cạn API Key
+  const buildEmergencyCocoon = useCallback(() => {
+    const activeCfg = configRef.current || {};
+    const activeLang = activeCfg.lang === 'zh' ? 'zh' : 'en';
+    const activeLevel =
+      activeCfg.level || (activeLang === 'zh' ? 'zh_level_4' : 'en_level_8');
+
+    if (
+      FallbackDataEngine &&
+      typeof FallbackDataEngine.getGameReadyFallback === 'function'
+    ) {
+      try {
+        const fbRaw = FallbackDataEngine.getGameReadyFallback(
+          'reading',
+          activeLang,
+          activeLevel
+        );
+        const normalized = normalizeReadingCocoon(fbRaw, {
+          isAiGenerated: false,
+          _isRescued: true
+        });
+        if (normalized) return { passageData: normalized };
+      } catch (e) {
+        console.warn('[Reading] FallbackDataEngine warning:', e);
+      }
+    }
+
+    if (ExamEngine && typeof ExamEngine.getEmergencyFallback === 'function') {
+      try {
+        const emRaw = ExamEngine.getEmergencyFallback({
+          type: 'reading',
+          mode: 'minigame',
+          lang: activeLang,
+          level: activeLevel
+        });
+        const normalized = normalizeReadingCocoon(emRaw, {
+          isAiGenerated: false,
+          _isRescued: true
+        });
+        if (normalized) return { passageData: normalized };
+      } catch (e) {
+        console.warn('[Reading] ExamEngine.getEmergencyFallback warning:', e);
+      }
+    }
+
+    return null;
+  }, []);
+
+  // Đồng hồ đếm ngược chờ AI khởi tạo lần đầu
+  useEffect(() => {
+    if (!isGenerating || aiCountdown <= 0) return undefined;
+    const timer = setInterval(() => {
+      setAiCountdown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isGenerating, aiCountdown]);
+
+  // Đồng hồ đếm ngược Phanh AI (Cooldown)
+  useEffect(() => {
+    if (aiWaitTime <= 0) return undefined;
+    const timer = setInterval(() => {
+      setAiWaitTime((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [aiWaitTime]);
+
+  // ==========================================================================
+  // HÀM NẠP ĐẠN TỔ KÉN ĐỌC HIỂU (FETCH TASK — ỔN ĐỊNH 100% QUA REFS)
+  // ==========================================================================
+  const fetchTask = useCallback(async () => {
+    const activeCfg = configRef.current || {};
+    const activeLang = activeCfg.lang === 'zh' ? 'zh' : 'en';
+    const activeLevel =
+      activeCfg.level || (activeLang === 'zh' ? 'zh_level_4' : 'en_level_8');
+    const activeTopic = activeCfg.topic || 'general';
+    const currentRetryBag = retryBagRef.current;
+
+    // 1. Ưu tiên bốc từ Túi nháp lỗi sai (Xác suất 30%) theo ĐÚNG chữ ký db.js Ver 1.1
+    if (
+      currentRetryBag &&
+      Array.isArray(currentRetryBag.reading) &&
+      currentRetryBag.reading.length > 0 &&
+      Math.random() < 0.3
+    ) {
+      try {
+        const retryItem = await pullRetryCardWithLock(
+          'reading',
+          currentRetryBag,
+          activeLang
+        );
+        const normalizedRetry = normalizeReadingCocoon(retryItem);
+        if (normalizedRetry) {
+          const sig = normalizedRetry.passage.substring(0, 40);
+          if (sig && !seenSignaturesRef.current.has(sig)) {
+            seenSignaturesRef.current.add(sig);
+            if (typeof removeRetryRef.current === 'function') {
+              removeRetryRef.current('reading', sig, retryItem);
+            }
+            return {
+              passageData: normalizedRetry,
+              isRetry: true
+            };
+          }
+        }
+      } catch (e) {
+        console.warn('[Reading] Pull retry bag warning:', e);
+      }
+    }
+
+    // 2. Gọi ExamEngine đúc Tổ kén Đọc hiểu mới (Đúng 3 tham số + Miễn nhiễm StrictMode ZombieKiller)
+    if (ExamEngine && typeof ExamEngine.hydrateQuestion === 'function') {
+      const invokeHydrate = async () => {
+        if (isZombieKillerActive()) {
+          await delayMsSafe(1650);
+          if (!isMountedRef.current) {
+            throw new DOMException('Unmounted while waiting for reset', 'AbortError');
+          }
+        }
+
+        const activeApiKey =
+          typeof resolveActiveApiKey === 'function'
+            ? resolveActiveApiKey(apiKeyRef.current)
+            : apiKeyRef.current || '';
+
+        if (!activeApiKey) {
+          throw new Error('Missing API Key for Reading');
+        }
+
+        const freshHistory =
+          AiMemoryManager && typeof AiMemoryManager.get === 'function'
+            ? AiMemoryManager.get()
+            : [];
+
+        const metadata = {
+          id: `reading_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          type: 'reading',
+          mode: 'minigame',
+          lang: activeLang,
+          level: activeLevel,
+          topic: activeTopic
+        };
+
+        return ExamEngine.hydrateQuestion(metadata, activeApiKey, freshHistory);
+      };
+
+      try {
+        let hydrated = null;
+        try {
+          hydrated = await invokeHydrate();
+        } catch (firstErr) {
+          // Tự cứu 1 nhịp nếu bị StrictMode _triggerZombieKiller cắt ngang khi component vẫn đang mở
+          if (
+            firstErr?.name === 'AbortError' &&
+            isMountedRef.current &&
+            queueCoordinatorRef.current?.isActive
+          ) {
+            await delayMsSafe(1650);
+            if (isMountedRef.current && queueCoordinatorRef.current?.isActive) {
+              hydrated = await invokeHydrate();
+            } else {
+              throw firstErr;
+            }
+          } else {
+            throw firstErr;
+          }
+        }
+
+        const normalized = normalizeReadingCocoon(hydrated);
+        if (normalized) {
+          // Tự động thu hoạch Tổ kén vào Kho AI (Chuẩn 12 cột)
+          if (
+            typeof harvestRef.current === 'function' &&
+            normalized.isAiGenerated &&
+            !normalized._isRescued
+          ) {
+            const subQStr = normalized.questions
+              .map(
+                (sq, idx) =>
+                  `Q${idx + 1}: ${sq.questionText} (Ans: ${sq.correctAnswer})`
+              )
+              .join(' | ');
+            const safeHarvestLevel = getSafeLevelString(
+              activeLevel,
+              activeLang === 'zh' ? 'zh_level_4' : 'en_level_4'
+            );
+            const snippetTitle =
+              normalized.title || `${normalized.passage.substring(0, 60)}...`;
+
+            harvestRef.current({
+              term: `[Reading] ${snippetTitle}`,
+              definition: subQStr,
+              meaning: subQStr,
+              analysis: normalized.passage.substring(0, 300),
+              note: 'Trò chơi: Đọc Hiểu (Tổ kén)',
+              level: safeHarvestLevel,
+              language: activeLang,
+              lang: activeLang
+            });
+          }
+
+          const sig = normalized.passage.substring(0, 40);
+          if (sig) seenSignaturesRef.current.add(sig);
+
+          return { passageData: normalized };
+        }
+      } catch (e) {
+        if (e?.name === 'AbortError' && !isMountedRef.current) {
+          throw e;
+        }
+        console.warn('[Reading] ExamEngine hydrate failed, falling back:', e?.message || e);
+      }
+    }
+
+    // 3. Cứu hộ khẩn cấp từ FallbackDataEngine / ExamEngine nếu đứt mạng hoặc cạn Key
+    const fallbackCocoon = buildEmergencyCocoon();
+    if (fallbackCocoon) {
+      return fallbackCocoon;
+    }
+
+    throw new Error('Không thể tạo đoạn văn Đọc hiểu.');
+  }, [buildEmergencyCocoon]);
+
+  // ==========================================================================
+  // CHUYỂN SANG TỔ KÉN (ĐOẠN VĂN) TIẾP THEO
+  // ==========================================================================
+  const loadNextPassage = useCallback(
+    async (isFirst = false) => {
+      const coordinator = queueCoordinatorRef.current;
+      if (!coordinator) return;
+
+      clearAllTimeouts();
+      setIsGenerating(true);
+
+      if (isFirst) {
+        setAiCountdown(configuredInitWait);
+      } else {
+        setAiCountdown(0);
+      }
+
+      try {
+        // Nếu hàng đợi chưa có đạn, gọi maintain() theo chuẩn QueueEngine
+        if (typeof coordinator.length === 'function' && coordinator.length() === 0) {
+          const waitTimeout = isFirst
+            ? Math.max(25000, configuredInitWait * 1000)
+            : 20000;
+          await coordinator.maintain(isFirst, waitTimeout, !isFirst);
+        }
+
+        if (!isMountedRef.current) return;
+
+        let nextData =
+          typeof coordinator.pop === 'function' ? coordinator.pop() : null;
+        syncQueueLength(coordinator);
+
+        // Chốt chặn cứu hộ trực tiếp nếu hàng đợi cạn sạch
+        if (!nextData || !nextData.passageData) {
+          nextData = buildEmergencyCocoon();
+        }
+
+        if (!isMountedRef.current) return;
+
+        if (!nextData || !nextData.passageData) {
+          if (isFirst) {
+            notifyToast(
+              'Hệ thống AI đang quá tải! Vui lòng kiểm tra API Key hoặc mạng.',
+              'error'
+            );
+            setPassageData(null);
+          } else {
+            setIsFinished(true);
+          }
+        } else {
+          setPassageData(nextData.passageData);
+          setSubIndex(0);
+          setCheckStatus('idle');
+          setSelectedOptionIndex(null);
+          setInputBuffer('');
+          setAttempts(0);
+          setResultTimer(0);
+          setIsResultPaused(false);
+          isSubmittingRef.current = false;
+          timeUpHandledRef.current = false;
+
+          // Reset đồng hồ tổng cho đoạn văn mới
+          const nextLimit = Number(configRef.current?.timeLimit) || 300;
+          setTimeLeft(nextLimit);
+
+          // Kích hoạt Phanh AI làm nguội giao diện (chỉ chặn chuyển tổ kén, không khóa câu con)
+          setAiWaitTime(configuredCooldown);
+
+          // Tự động focus ô nhập nếu câu đầu tiên là Điền từ
+          if (nextData.passageData.questions?.[0]?.type === 'fill_blank') {
+            safeSetTimeout(() => {
+              if (typeInputRef.current) typeInputRef.current.focus();
+            }, 100);
+          }
+        }
+      } catch (err) {
+        console.error('[Reading] Load passage error:', err);
+        if (!isMountedRef.current) return;
+        const rescue = buildEmergencyCocoon();
+        if (rescue && rescue.passageData) {
+          setPassageData(rescue.passageData);
+          setSubIndex(0);
+          setCheckStatus('idle');
+          setSelectedOptionIndex(null);
+          setInputBuffer('');
+          setAttempts(0);
+          isSubmittingRef.current = false;
+          timeUpHandledRef.current = false;
+          setTimeLeft(Number(configRef.current?.timeLimit) || 300);
+          setAiWaitTime(configuredCooldown);
+        } else {
+          notifyToast('Hệ thống AI đang quá tải! Vui lòng thử lại sau.', 'error');
+          setPassageData(null);
+        }
+      } finally {
+        if (isMountedRef.current) {
+          setIsGenerating(false);
+        }
+      }
+    },
+    [
+      configuredCooldown,
+      configuredInitWait,
+      clearAllTimeouts,
+      safeSetTimeout,
+      syncQueueLength,
+      buildEmergencyCocoon,
+      notifyToast
+    ]
+  );
+
+  // Khởi tạo QueueCoordinator đúng 1 lần khi vào màn chơi (chống vòng lặp vô hạn)
+  useEffect(() => {
+    isMountedRef.current = true;
+
+    // Tổ kén có dung lượng lớn nên ưu tiên mặc định trữ sẵn 1 tổ kén dự phòng
+    const coordinator = QueueEngine.createQueueCoordinator(fetchTask, 1);
+    queueCoordinatorRef.current = coordinator;
+
+    // Polling nhẹ 500ms cập nhật chỉ số băng đạn AI thật trên HUD
+    const pollId = setInterval(() => {
+      syncQueueLength(coordinator);
+    }, 500);
+
+    if (hasSavedPassage) {
+      coordinator.maintain(false, 25000, true);
+    } else {
+      loadNextPassage(true);
+    }
+
+    return () => {
+      isMountedRef.current = false;
+      clearInterval(pollId);
+      clearAllTimeouts();
+      if (queueCoordinatorRef.current === coordinator) {
+        queueCoordinatorRef.current = null;
+      }
+      if (typeof coordinator.destroy === 'function') {
+        coordinator.destroy();
+      }
+    };
+  }, [
+    fetchTask,
+    hasSavedPassage,
+    loadNextPassage,
+    clearAllTimeouts,
+    syncQueueLength
+  ]);
+
+  // ==========================================================================
+  // CHUYỂN CÂU HỎI CON HOẶC SANG ĐOẠN VĂN MỚI (NEXT ROUND / HANDLE NEXT)
+  // ==========================================================================
+  const nextRound = useCallback(() => {
+    if (isGenerating) return;
+    if (isLastSubQuestion && aiWaitTime > 0) return;
+
+    clearAllTimeouts();
+    setResultTimer(0);
+    setIsResultPaused(false);
+
+    if (subIndex + 1 < totalSubQuestions) {
+      const nextIdx = subIndex + 1;
+      setSubIndex(nextIdx);
+      setCheckStatus('idle');
+      setSelectedOptionIndex(null);
+      setInputBuffer('');
+      setAttempts(0);
+      isSubmittingRef.current = false;
+
+      if (passageData?.questions?.[nextIdx]?.type === 'fill_blank') {
+        safeSetTimeout(() => {
+          if (typeInputRef.current) typeInputRef.current.focus();
+        }, 100);
+      }
+    } else {
+      setPlayedCount((c) => c + 1);
+      loadNextPassage(false);
+    }
+  }, [
+    isGenerating,
+    isLastSubQuestion,
+    aiWaitTime,
+    subIndex,
+    totalSubQuestions,
+    passageData,
+    loadNextPassage,
+    clearAllTimeouts,
+    safeSetTimeout
+  ]);
+
+  const toggleResultPause = useCallback(() => {
+    setIsResultPaused((prev) => !prev);
+  }, []);
+
+  // Tự động đếm ngược chuyển câu sau khi hiện giải thích (an toàn NaN)
+  useEffect(() => {
+    if (checkStatus === 'correct' || checkStatus === 'failed') {
+      setResultTimer(readSafeMockDelay());
+      setIsResultPaused(false);
+    }
+  }, [checkStatus]);
+
+  useEffect(() => {
+    if (
+      (checkStatus !== 'correct' && checkStatus !== 'failed') ||
+      isResultPaused ||
+      timeUpHandledRef.current
+    ) {
+      return undefined;
+    }
+
+    if (resultTimer > 0) {
+      const timer = setTimeout(() => setResultTimer((prev) => prev - 1), 1000);
+      return () => clearTimeout(timer);
+    }
+
+    // Chỉ chờ Phanh AI (aiWaitTime) ở câu cuối cùng trước khi chuyển sang đoạn văn mới
+    if (resultTimer === 0 && !isGenerating && (!isLastSubQuestion || aiWaitTime <= 0)) {
+      nextRound();
+    }
+    return undefined;
+  }, [
+    checkStatus,
+    isResultPaused,
+    resultTimer,
+    aiWaitTime,
+    isGenerating,
+    isLastSubQuestion,
+    nextRound
+  ]);
+
+  // Xử lý khi hết giờ đọc cả đoạn văn (tách hoàn toàn khỏi state updater)
+  const handlePassageTimeUp = useCallback(() => {
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
+    clearAllTimeouts();
+
+    const remainingQuestions = Math.max(1, totalSubQuestions - subIndex);
+    setWrongCount((w) => w + remainingQuestions);
+    setCombo(1);
+    setCheckStatus('failed');
+
+    const activeLang = configRef.current?.lang === 'zh' ? 'zh' : 'en';
+    if (typeof onLogWrong === 'function' && currentSubQuestion) {
+      const def = currentSubQuestion.questionText || 'Hết giờ đọc bài';
+      onLogWrong({
+        id: `reading_timeout_${Date.now()}`,
+        term: currentSubQuestion.correctAnswer || 'Reading Timeout',
+        definition: def,
+        meaning: def,
+        example: currentSubQuestion.questionText || '',
+        analysis: currentSubQuestion.explanation || '',
+        language: activeLang
+      });
+    }
+
+    if (typeof addRetryRef.current === 'function' && passageData) {
+      addRetryRef.current('reading', { passageData });
+    }
+
+    notifyToast('Hết giờ đọc bài! Đang chuyển sang đoạn văn mới...', 'error');
+
+    safeSetTimeout(() => {
+      if (isMountedRef.current) {
+        setPlayedCount((c) => c + 1);
+        loadNextPassage(false);
+      }
+    }, 3000);
+  }, [
+    totalSubQuestions,
+    subIndex,
+    currentSubQuestion,
+    passageData,
+    onLogWrong,
+    notifyToast,
+    loadNextPassage,
+    clearAllTimeouts,
+    safeSetTimeout
+  ]);
+
+  // Đồng hồ đếm thời gian tổng của Đoạn văn (100% Pure Updater chuẩn StrictMode)
+  useEffect(() => {
+    if (isFinished || !passageData || isGenerating) return undefined;
+
+    const timer = setInterval(() => {
+      setTime((t) => t + 1);
+      if (config?.timerMode) {
+        setTimeLeft((prev) => (prev > 0 ? prev - 1 : 0));
+      }
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [isFinished, passageData, isGenerating, config?.timerMode]);
+
+  // Phản ứng hết giờ tách riêng trong useEffect (0 side-effect trong setTimeLeft)
+  useEffect(() => {
+    if (
+      config?.timerMode &&
+      !isFinished &&
+      passageData &&
+      !isGenerating &&
+      timeLeft === 0 &&
+      !timeUpHandledRef.current
+    ) {
+      timeUpHandledRef.current = true;
+      handlePassageTimeUp();
+    }
+  }, [
+    config?.timerMode,
+    isFinished,
+    passageData,
+    isGenerating,
+    timeLeft,
+    handlePassageTimeUp
+  ]);
+
+  // ==========================================================================
+  // XỬ LÝ CHẤM ĐIỂM CÂU HỎI CON (TRẮC NGHIỆM / TFNG / ĐIỀN TỪ)
+  // ==========================================================================
+  const handleSuccess = useCallback(() => {
+    clearAllTimeouts();
+    setCheckStatus('correct');
+    setCorrectCount((c) => c + 1);
+    setScore((s) => s + 15 * combo);
+    setCombo((c) => c + 1);
+    safeSetTimeout(() => {
+      isSubmittingRef.current = false;
+    }, 200);
+  }, [combo, clearAllTimeouts, safeSetTimeout]);
+
+  const handleFailure = useCallback(() => {
+    clearAllTimeouts();
+    setCheckStatus('failed');
+    setWrongCount((w) => w + 1);
+    setCombo(1);
+
+    const activeLang = configRef.current?.lang === 'zh' ? 'zh' : 'en';
+    if (typeof onLogWrong === 'function' && currentSubQuestion) {
+      const def = `${currentSubQuestion.questionText || ''} -> Giải thích: ${
+        currentSubQuestion.explanation || ''
+      }`;
+      onLogWrong({
+        id: `reading_${Date.now()}_${subIndex}`,
+        term:
+          currentSubQuestion.type === 'tfng'
+            ? `[TFNG] ${currentSubQuestion.questionText || ''} (${
+                currentSubQuestion.correctAnswer || ''
+              })`
+            : currentSubQuestion.correctAnswer || 'Reading',
+        definition: def,
+        meaning: def,
+        example: currentSubQuestion.questionText || '',
+        analysis: currentSubQuestion.explanation || '',
+        language: activeLang
+      });
+    }
+
+    if (typeof addRetryRef.current === 'function' && passageData) {
+      addRetryRef.current('reading', { passageData });
+    }
+
+    safeSetTimeout(() => {
+      isSubmittingRef.current = false;
+    }, 200);
+  }, [
+    currentSubQuestion,
+    subIndex,
+    passageData,
+    onLogWrong,
+    clearAllTimeouts,
+    safeSetTimeout
+  ]);
+
+  const handleOptionClick = useCallback(
+    (index, isCorrect) => {
+      if (
+        checkStatus === 'correct' ||
+        checkStatus === 'failed' ||
+        isGenerating ||
+        isSubmittingRef.current
+      ) {
+        return;
+      }
+      isSubmittingRef.current = true;
+      setSelectedOptionIndex(index);
+
+      if (isCorrect) {
+        handleSuccess();
+      } else {
+        if (attempts === 0) {
+          setCheckStatus('wrong_retry');
+          setAttempts(1);
+          setCombo(1);
+          notifyToast('Chưa đúng! Đọc kỹ lại bài xem sao.', 'warning');
+          safeSetTimeout(() => {
+            if (isMountedRef.current) {
+              setSelectedOptionIndex(null);
+              setCheckStatus('idle');
+            }
+            isSubmittingRef.current = false;
+          }, 800);
+        } else {
+          handleFailure();
+        }
+      }
+    },
+    [
+      checkStatus,
+      isGenerating,
+      attempts,
+      handleSuccess,
+      handleFailure,
+      notifyToast,
+      safeSetTimeout
+    ]
+  );
+
+  const handleFillSubmit = useCallback(() => {
+    if (
+      !inputBuffer.trim() ||
+      checkStatus === 'correct' ||
+      checkStatus === 'failed' ||
+      isGenerating ||
+      isSubmittingRef.current ||
+      !currentSubQuestion
+    ) {
+      return;
+    }
+    isSubmittingRef.current = true;
+
+    const activeLang = configRef.current?.lang === 'zh' ? 'zh' : 'en';
+    const cleanUser = Utils.advancedNormalize(inputBuffer, activeLang);
+    const cleanTarget = Utils.advancedNormalize(
+      currentSubQuestion.correctAnswer,
+      activeLang
+    );
+
+    if (cleanUser === cleanTarget) {
+      handleSuccess();
+    } else {
+      if (attempts < 2) {
+        setCheckStatus('wrong_retry');
+        setAttempts((a) => a + 1);
+        setCombo(1);
+        notifyToast(`Sai rồi! Còn ${2 - attempts} lượt thử.`, 'warning');
+        safeSetTimeout(() => {
+          if (isMountedRef.current) {
+            setCheckStatus('idle');
+            if (typeInputRef.current) typeInputRef.current.focus();
+          }
+          isSubmittingRef.current = false;
+        }, 500);
+      } else {
+        handleFailure();
+      }
+    }
+  }, [
+    inputBuffer,
+    checkStatus,
+    isGenerating,
+    currentSubQuestion,
+    attempts,
+    handleSuccess,
+    handleFailure,
+    notifyToast,
+    safeSetTimeout
+  ]);
+
+  const handleSkip = useCallback(() => {
+    if (
+      checkStatus === 'correct' ||
+      checkStatus === 'failed' ||
+      isGenerating ||
+      isSubmittingRef.current
+    ) {
+      return;
+    }
+    isSubmittingRef.current = true;
+    handleFailure();
+  }, [checkStatus, isGenerating, handleFailure]);
+
+  // ==========================================================================
+  // TỰ ĐỘNG LƯU PHIÊN CHƠI (AUTOSAVE) & THU HỒI ĐẠN KHI THOÁT
+  // ==========================================================================
+  useEffect(() => {
+    latestStateRef.current = {
+      score,
+      time,
+      config,
+      isFinished,
+      isGenerating,
+      passageData,
+      subIndex,
+      combo,
+      playedCount,
+      timeLeft,
+      correctCount,
+      wrongCount,
+      needsNextOnResume: checkStatus === 'correct' || checkStatus === 'failed'
+    };
+  }, [
+    score,
+    time,
+    config,
+    isFinished,
+    isGenerating,
+    passageData,
+    subIndex,
+    combo,
+    playedCount,
+    timeLeft,
+    correctCount,
+    wrongCount,
+    checkStatus
+  ]);
+
+  useEffect(() => {
+    const autoSaveInterval = setInterval(() => {
+      const st = latestStateRef.current;
+      if (
+        !st.isFinished &&
+        st.passageData &&
+        typeof onAutoSave === 'function' &&
+        !st.isGenerating
+      ) {
+        onAutoSave({
+          gameType: 'reading',
+          score: st.score,
+          time: st.time,
+          config: st.config,
+          readingState: {
+            passageData: st.passageData,
+            subIndex: st.subIndex,
+            combo: st.combo,
+            playedCount: st.playedCount,
+            timeLeft: st.timeLeft,
+            correctCount: st.correctCount,
+            wrongCount: st.wrongCount,
+            needsNextOnResume: st.needsNextOnResume
+          }
+        });
+      }
+    }, 5000);
+
+    return () => clearInterval(autoSaveInterval);
+  }, [onAutoSave]);
+
+  const handleSaveAndBack = useCallback(() => {
+    clearAllTimeouts();
+
+    // Thu hồi tổ kén chưa dùng trong hàng đợi về Túi nháp bằng API chuẩn getPendingItems()
+    const coordinator = queueCoordinatorRef.current;
+    if (coordinator && typeof addRetryRef.current === 'function') {
+      const remainingItems =
+        typeof coordinator.getPendingItems === 'function'
+          ? coordinator.getPendingItems()
+          : Array.isArray(coordinator.queue)
+          ? [...coordinator.queue]
+          : [];
+      remainingItems.forEach((item) => {
+        if (item && item.passageData && !item.passageData._isRescued) {
+          addRetryRef.current('reading', item);
+        }
+      });
+    }
+
+    if (!isFinished && passageData && typeof onBack === 'function') {
+      onBack({
+        gameType: 'reading',
+        score,
+        time,
+        config,
+        readingState: {
+          passageData,
+          subIndex,
+          combo,
+          playedCount,
+          timeLeft,
+          correctCount,
+          wrongCount,
+          needsNextOnResume: checkStatus === 'correct' || checkStatus === 'failed'
+        }
+      });
+    } else if (typeof onBack === 'function') {
+      onBack(null);
+    }
+  }, [
+    clearAllTimeouts,
+    isFinished,
+    passageData,
+    onBack,
+    score,
+    time,
+    config,
+    subIndex,
+    combo,
+    playedCount,
+    timeLeft,
+    correctCount,
+    wrongCount,
+    checkStatus
+  ]);
+
+  return {
+    passageData,
+    currentSubQuestion,
+    subIndex,
+    totalSubQuestions,
+    inputBuffer,
+    setInputBuffer,
+    typeInputRef,
+    checkStatus,
+    selectedOptionIndex,
+    attempts,
+    score,
+    combo,
+    playedCount,
+    time,
+    timeLeft,
+    isFinished,
+    isGenerating,
+    aiCountdown,
+    queueLength,
+    correctCount,
+    wrongCount,
+    resultTimer,
+    isResultPaused,
+    aiWaitTime,
+    handleOptionClick,
+    handleFillSubmit,
+    handleSkip,
+    nextRound,
+    handleNext: nextRound,
+    handleSaveAndBack,
+    onSaveToNotebook: saveNotebookFn,
+    isBookmarked,
+    toggleResultPause
+  };
+};
+
+// ============================================================================
+// 2. COMPONENT ĐIỀU PHỐI TRÒ CHƠI ĐỌC HIỂU (ReadingGame Wrapper)
+// ============================================================================
+const ReadingPlayWrapper = (props) => {
+  const logic = useReadingLogic(props);
+  return (
+    <ReadingPlayScreen
+      {...logic}
+      mainColor={props.mainColor || 'slate'}
+      config={props.config}
+      onEndGame={props.onEndGame || props.onFinish}
+      onBack={logic.handleSaveAndBack}
+    />
+  );
+};
+
+export const ReadingGame = (props) => {
+  const [internalConfig, setInternalConfig] = useState(
+    /** @type {Record<string, any> | null} */ (
+      () => props.config || props.savedState?.config || null
+    )
+  );
+
+  const activeConfig = props.config || internalConfig;
+  const effectiveLang = props.lang === 'zh' ? 'zh' : 'en';
+  const effectiveLevel =
+    props.level ??
+    props.currentLevel ??
+    (effectiveLang === 'zh' ? 'zh_level_4' : 'en_level_8');
+  const effectiveTopic = props.topic ?? props.currentTopic ?? 'general';
+
+  // Memoize mergedConfig để chống tạo object mới mỗi lần render
+  const mergedConfig = useMemo(
+    () => ({
+      sourceMode: 'ai_pure',
+      aiMode: true,
+      timerMode: true,
+      timeLimit: 300,
+      lang: effectiveLang,
+      level: effectiveLevel,
+      topic: effectiveTopic,
+      ...(activeConfig || {})
+    }),
+    [activeConfig, effectiveLang, effectiveLevel, effectiveTopic]
+  );
+
+  // Nếu chưa có config (chạy độc lập không qua bước Setup của GameView), hiển thị ReadingSetup
+  if (!activeConfig && !props.autoResume) {
+    return (
+      <ReadingSetup
+        mainColor={props.mainColor || 'slate'}
+        onStart={(newCfg) =>
+          setInternalConfig({
+            ...newCfg,
+            lang: effectiveLang,
+            level: effectiveLevel,
+            topic: effectiveTopic
+          })
+        }
+        onBack={() => props.onBack && props.onBack(null)}
+      />
+    );
+  }
+
+  return <ReadingPlayWrapper {...props} config={mergedConfig} />;
+};
+
+// Gắn vào window để tương thích ngược trong quá trình chuyển đổi
+if (typeof window !== 'undefined') {
+  window.Block5_24_useReadingLogic = useReadingLogic;
+  window.useReadingLogic = useReadingLogic;
+  window.Block5_24_ReadingGame = ReadingGame;
+  window.ReadingGame = ReadingGame;
+}
+
+export default ReadingGame;
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+// END FILE: src/features/games/ReadingGame.jsx
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// BEGIN FILE [2/3]: src/components/modals/NotebookModal.jsx (1797 lines)
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// ============================================================================
+// FILE 37/85: src/components/modals/NotebookModal.jsx
+// NGUỒN GỐC: tang_4.js (Block 4.3 - Version 1.05)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 28/11/2026 - 07:08 (GMT+7)
+// NHIỆM VỤ: Modal Sổ tay từ vựng (ReviewDropdown ôn tập vạn năng, Global
+//           Local-First Lookup chuẩn NFC, hợp nhất tiêu chí thiếu trường lõi
+//           chống bẫy Token grammar_type:[], sạch 0 CRITICAL / 0 HIGH / 0 MEDIUM
+//           nhờ Utils.safeLocalStorageSet & gỡ sạch window.Utils, đọc API Key
+//           tương thích kép fc_gemini_api_key/fc_apikey, bảo vệ bản nháp chuẩn
+//           React 18 StrictMode, bảng màu Tailwind tĩnh 12 tông và chuẩn A11y).
+//           Nâng cấp Ver 1.3 (Lượt 5.2 - Zero-TSC Polish):
+//           1. Diệt trọn 2/2 lỗi tsc --noEmit (2× TS2810 tại cancellableBatchDelay)
+//              bằng kiểu tường minh `Promise<void>` + `resolve(undefined)` & JSDoc
+//              đầy đủ (dọn timer/Promise cũ nếu bị gọi chồng).
+//           2. Diệt D13 (IME): bảo vệ `!e.isComposing` cho phím Escape ở cả
+//              ReviewDropdown lẫn NotebookModal (tránh đóng mất bản nháp khi hủy
+//              bảng gợi ý Pinyin/Telex).
+//           3. Diệt D14: nhấn Escape khi đang chạy AI Tự điền hàng loạt sẽ dừng
+//              an toàn vòng lặp Batch và giữ nguyên Modal mở để người dùng lưu.
+//           4. Diệt D15: khóa đồng bộ `isAutoFillingAllRef` chống click đúp nút
+//              "Bắt đầu" phóng 2 vòng lặp `executeAiFillAll` song song đốt đôi Token.
+//           5. Diệt D16 & D17: chuẩn A11y `role="alertdialog"` cho 2 popup con,
+//              mở rộng bảng màu tĩnh 12 tông và chuẩn hóa `parseInt(String(...))`.
+// ============================================================================
+
+import React, { useState, useEffect, useRef } from 'react';
+import { Icons } from '../common/Icons';
+import { STORAGE_KEYS } from '../../config/constants';
+import {
+  Utils,
+  isValidImageUrl,
+  buildSmartImageUrl
+} from '../../utils/helpers';
+import { fillCardWithAi } from '../../services/geminiApi';
+
+// Giới hạn số lần tạm nghỉ GLOBAL_PAUSE (429) liên tiếp để tránh treo vòng lặp vô hạn
+const MAX_GLOBAL_PAUSE_RETRIES = 4;
+
+// Danh sách chuỗi rác không được phép dùng làm từ khóa tìm ảnh
+const INVALID_IMAGE_KEYWORDS = new Set([
+  'null',
+  'undefined',
+  'none',
+  'n/a',
+  'na',
+  'false',
+  'true',
+  'empty',
+  'no image',
+  '-'
+]);
+
+/**
+ * Bảng ánh xạ 12 lớp Tailwind tĩnh theo mainColor (chống bị Tailwind JIT purge)
+ * @type {Record<string, { btnBg: string, itemHover: string, iconText: string, headerBg: string, headerText: string, playBtn: string }>}
+ */
+const COLOR_THEMES = {
+  sky: {
+    btnBg: 'bg-sky-600 hover:bg-sky-700',
+    itemHover: 'hover:bg-sky-50 hover:text-sky-700',
+    iconText: 'text-sky-500',
+    headerBg: 'bg-sky-50',
+    headerText: 'text-sky-700',
+    playBtn: 'text-sky-500 hover:bg-sky-50'
+  },
+  red: {
+    btnBg: 'bg-red-600 hover:bg-red-700',
+    itemHover: 'hover:bg-red-50 hover:text-red-700',
+    iconText: 'text-red-500',
+    headerBg: 'bg-red-50',
+    headerText: 'text-red-700',
+    playBtn: 'text-red-500 hover:bg-red-50'
+  },
+  blue: {
+    btnBg: 'bg-blue-600 hover:bg-blue-700',
+    itemHover: 'hover:bg-blue-50 hover:text-blue-700',
+    iconText: 'text-blue-500',
+    headerBg: 'bg-blue-50',
+    headerText: 'text-blue-700',
+    playBtn: 'text-blue-500 hover:bg-blue-50'
+  },
+  indigo: {
+    btnBg: 'bg-indigo-600 hover:bg-indigo-700',
+    itemHover: 'hover:bg-indigo-50 hover:text-indigo-700',
+    iconText: 'text-indigo-500',
+    headerBg: 'bg-indigo-50',
+    headerText: 'text-indigo-700',
+    playBtn: 'text-indigo-500 hover:bg-indigo-50'
+  },
+  emerald: {
+    btnBg: 'bg-emerald-600 hover:bg-emerald-700',
+    itemHover: 'hover:bg-emerald-50 hover:text-emerald-700',
+    iconText: 'text-emerald-500',
+    headerBg: 'bg-emerald-50',
+    headerText: 'text-emerald-700',
+    playBtn: 'text-emerald-500 hover:bg-emerald-50'
+  },
+  green: {
+    btnBg: 'bg-green-600 hover:bg-green-700',
+    itemHover: 'hover:bg-green-50 hover:text-green-700',
+    iconText: 'text-green-500',
+    headerBg: 'bg-green-50',
+    headerText: 'text-green-700',
+    playBtn: 'text-green-500 hover:bg-green-50'
+  },
+  purple: {
+    btnBg: 'bg-purple-600 hover:bg-purple-700',
+    itemHover: 'hover:bg-purple-50 hover:text-purple-700',
+    iconText: 'text-purple-500',
+    headerBg: 'bg-purple-50',
+    headerText: 'text-purple-700',
+    playBtn: 'text-purple-500 hover:bg-purple-50'
+  },
+  orange: {
+    btnBg: 'bg-orange-600 hover:bg-orange-700',
+    itemHover: 'hover:bg-orange-50 hover:text-orange-700',
+    iconText: 'text-orange-500',
+    headerBg: 'bg-orange-50',
+    headerText: 'text-orange-700',
+    playBtn: 'text-orange-500 hover:bg-orange-50'
+  },
+  teal: {
+    btnBg: 'bg-teal-600 hover:bg-teal-700',
+    itemHover: 'hover:bg-teal-50 hover:text-teal-700',
+    iconText: 'text-teal-500',
+    headerBg: 'bg-teal-50',
+    headerText: 'text-teal-700',
+    playBtn: 'text-teal-500 hover:bg-teal-50'
+  },
+  pink: {
+    btnBg: 'bg-pink-600 hover:bg-pink-700',
+    itemHover: 'hover:bg-pink-50 hover:text-pink-700',
+    iconText: 'text-pink-500',
+    headerBg: 'bg-pink-50',
+    headerText: 'text-pink-700',
+    playBtn: 'text-pink-500 hover:bg-pink-50'
+  },
+  cyan: {
+    btnBg: 'bg-cyan-600 hover:bg-cyan-700',
+    itemHover: 'hover:bg-cyan-50 hover:text-cyan-700',
+    iconText: 'text-cyan-500',
+    headerBg: 'bg-cyan-50',
+    headerText: 'text-cyan-700',
+    playBtn: 'text-cyan-500 hover:bg-cyan-50'
+  },
+  slate: {
+    btnBg: 'bg-slate-600 hover:bg-slate-700',
+    itemHover: 'hover:bg-slate-50 hover:text-slate-700',
+    iconText: 'text-slate-500',
+    headerBg: 'bg-slate-50',
+    headerText: 'text-slate-700',
+    playBtn: 'text-slate-500 hover:bg-slate-50'
+  }
+};
+
+/**
+ * Lấy bảng lớp Tailwind tĩnh theo màu chủ đạo
+ * @param {string} mainColor
+ * @param {string} [fallbackKey='sky']
+ */
+const getColorTheme = (mainColor, fallbackKey = 'sky') => {
+  return COLOR_THEMES[mainColor] || COLOR_THEMES[fallbackKey] || COLOR_THEMES.sky;
+};
+
+// Bộ đếm sinh mã định danh dòng tạm duy nhất trong phiên soạn thảo
+let notebookRowUidCounter = 1;
+
+/**
+ * Trích xuất thông điệp lỗi an toàn cho tsc/checkJs
+ * @param {unknown} err
+ * @returns {string}
+ */
+const getErrorMessage = (err) => {
+  if (err instanceof Error) return err.message;
+  if (err && typeof err === 'object' && 'message' in err) {
+    return String(/** @type {{ message?: any }} */ (err).message || 'Không xác định');
+  }
+  return String(err || 'Không xác định');
+};
+
+/**
+ * Helper hiển thị thông báo an toàn qua hệ thống Toast toàn cục
+ * @param {string} msg
+ * @param {string} [type='info']
+ */
+const notify = (msg, type = 'info') => {
+  if (typeof window !== 'undefined' && typeof window.globalShowToast === 'function') {
+    window.globalShowToast(msg, type);
+  } else {
+    console.log(`[Toast - ${type}]:`, msg);
+  }
+};
+
+/**
+ * Đọc an toàn chuỗi từ localStorage (chống lỗi khi trình duyệt chặn Storage)
+ * @param {string} key
+ * @param {string} [fallback='']
+ * @returns {string}
+ */
+const safeReadStorage = (key, fallback = '') => {
+  if (!key || typeof localStorage === 'undefined') return fallback;
+  try {
+    const val = localStorage.getItem(key);
+    return val !== null ? val : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+/**
+ * Cộng dồn tổng Token đã tiêu thụ an toàn qua Utils.safeLocalStorageSet
+ * @param {any} usedTokens
+ */
+const safeAddTotalTokens = (usedTokens) => {
+  const used = Number(usedTokens);
+  if (!Number.isFinite(used) || used <= 0) return;
+
+  const rawTotal = safeReadStorage('fc_total_tokens', '0');
+  const parsedTotal = parseInt(rawTotal, 10);
+  const safeCurrent =
+    Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : 0;
+
+  Utils.safeLocalStorageSet(
+    'fc_total_tokens',
+    String(safeCurrent + Math.round(used))
+  );
+};
+
+/**
+ * Chuẩn hóa khóa so khớp thuật ngữ theo chuẩn Unicode NFC (đồng bộ 1:1 toàn dự án)
+ * @param {any} val
+ * @returns {string}
+ */
+const normalizeTermKey = (val) => {
+  if (val === null || val === undefined) return '';
+  return String(val).normalize('NFC').trim().toLowerCase();
+};
+
+/**
+ * Sao chép sâu danh sách thẻ an toàn, lọc bỏ phần tử hỏng/null
+ * @param {any} rows
+ * @returns {Record<string, any>[]}
+ */
+const cloneCardRowsSafe = (rows) => {
+  if (!Array.isArray(rows)) return [];
+  /** @type {Record<string, any>[]} */
+  const cloned = [];
+  for (const item of rows) {
+    if (!item || typeof item !== 'object') continue;
+    try {
+      cloned.push({
+        ...JSON.parse(JSON.stringify(item)),
+        _tempId: `nb_${Date.now()}_${notebookRowUidCounter++}`
+      });
+    } catch {
+      cloned.push({
+        ...item,
+        grammar_type: Array.isArray(item.grammar_type)
+          ? [...item.grammar_type]
+          : [],
+        _tempId: `nb_${Date.now()}_${notebookRowUidCounter++}`
+      });
+    }
+  }
+  return cloned;
+};
+
+/**
+ * Đọc trực tiếp ngữ cảnh cấp độ hiện tại từ LocalStorage (an toàn tuyệt đối với try/catch)
+ * @param {string} lang
+ * @returns {string[]}
+ */
+const getDirectLevelContext = (lang) => {
+  const defaultLvl = lang === 'zh' ? 'zh_level_1' : 'en_level_4';
+  const saved = safeReadStorage('fc_current_level_' + lang, '');
+  if (!saved) return [defaultLvl];
+
+  try {
+    const parsed = JSON.parse(saved);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.map((v) => String(v || '').trim()).filter(Boolean);
+    }
+    if (typeof parsed === 'string' && parsed.trim() !== '') return [parsed.trim()];
+  } catch {
+    const clean = saved.replace(/["[\]]/g, '').trim();
+    if (clean) return [clean];
+  }
+  return [defaultLvl];
+};
+
+/**
+ * Đọc API Key khả dụng đồng nhất 5 tầng tương thích kép:
+ * Props -> STORAGE_KEYS.API_KEY ('fc_gemini_api_key') -> 'fc_apikey' -> 'fc_paid_apikey' -> 'fc_apikey_pool'
+ * @param {string} [propApiKey='']
+ * @returns {string}
+ */
+const resolveActiveApiKey = (propApiKey = '') => {
+  /** @param {any} val */
+  const cleanKey = (val) =>
+    typeof val === 'string' ? val.replace(/["'\s]/g, '').trim() : '';
+
+  const fromProp = cleanKey(propApiKey);
+  if (fromProp.length >= 10) return fromProp;
+
+  const primaryStorageKey = STORAGE_KEYS?.API_KEY || 'fc_gemini_api_key';
+  const fromPrimary = cleanKey(safeReadStorage(primaryStorageKey, ''));
+  if (fromPrimary.length >= 10) return fromPrimary;
+
+  if (primaryStorageKey !== 'fc_apikey') {
+    const fromLegacy = cleanKey(safeReadStorage('fc_apikey', ''));
+    if (fromLegacy.length >= 10) return fromLegacy;
+  }
+
+  const fromPaid = cleanKey(safeReadStorage('fc_paid_apikey', ''));
+  if (fromPaid.length >= 10) return fromPaid;
+
+  const pool = Utils?.safeJsonParse
+    ? Utils.safeJsonParse('fc_apikey_pool', [])
+    : [];
+  if (Array.isArray(pool)) {
+    const firstValid = pool.find((k) => cleanKey(k).length >= 10);
+    if (firstValid) return cleanKey(firstValid);
+  }
+
+  return '';
+};
+
+/**
+ * Đọc động khoảng nghỉ giữa các thẻ từ fc_ai_config (luôn chặn sàn nhất quán ở 3000ms)
+ * @param {number} [defaultMs=4000]
+ * @returns {number}
+ */
+const getDynamicBatchDelayMs = (defaultMs = 4000) => {
+  try {
+    const aiCfg = Utils?.safeJsonParse
+      ? Utils.safeJsonParse('fc_ai_config', null)
+      : null;
+    const configured = parseInt(String(aiCfg?.delayMs ?? ''), 10);
+    if (Number.isFinite(configured) && configured >= 0) {
+      return Math.max(3000, configured);
+    }
+  } catch {
+    // Bỏ qua lỗi đọc cấu hình
+  }
+  return defaultMs;
+};
+
+/**
+ * Kiểm tra đường dẫn ảnh hợp lệ (hỗ trợ http/https/data:image và loại bỏ chuỗi rác)
+ * @param {any} val
+ * @returns {boolean}
+ */
+const checkIsValidImage = (val) => {
+  if (typeof isValidImageUrl === 'function') return isValidImageUrl(val);
+  if (typeof Utils?.isValidImageUrl === 'function') {
+    return Utils.isValidImageUrl(val);
+  }
+  if (!val || typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  return (
+    /^https?:\/\/.+/i.test(trimmed) ||
+    /^data:image\/[a-zA-Z0-9.+-]+;base64,/i.test(trimmed)
+  );
+};
+
+/**
+ * Lọc sạch ứng viên từ khóa ảnh:
+ * Chặn chuỗi rác, đường dẫn file tương đối, đuôi tệp ảnh, tiền tố URL gãy và chữ Hán
+ * @param {any} raw
+ * @returns {string}
+ */
+const sanitizeImageKeywordCandidate = (raw) => {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  const lower = trimmed.toLowerCase();
+  if (INVALID_IMAGE_KEYWORDS.has(lower)) return '';
+
+  // Chặn chữ Hán (tránh bẫy ảnh meme chữ Hán)
+  if (/[\u4e00-\u9fa5]/.test(trimmed)) return '';
+
+  // Chặn đường dẫn tương đối, đường dẫn ổ đĩa, URL hỏng hoặc tên tệp ảnh
+  if (/(^\/|^\.\.?\/|:\\|:\/\/|\bwww\.)/i.test(trimmed)) return '';
+  if (/\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)(\?.*|#.*)?$/i.test(trimmed)) {
+    return '';
+  }
+
+  // Phải chứa ít nhất 1 cụm từ Latinh có nghĩa (>= 2 ký tự chữ cái)
+  if (!/[a-zA-Z]{2,}/.test(trimmed)) return '';
+
+  return trimmed;
+};
+
+/**
+ * Dựng URL ảnh sạch qua buildSmartImageUrl, chặn tuyệt đối fallback bằng chữ Hán,
+ * đường dẫn hỏng hoặc câu văn dài
+ * @param {any} aiImage
+ * @param {any} existingImage
+ * @param {string} fallbackTerm
+ * @param {string} lang
+ * @param {string} dataMode
+ * @returns {string}
+ */
+const resolveSafeNotebookImage = (
+  aiImage,
+  existingImage,
+  fallbackTerm,
+  lang,
+  dataMode
+) => {
+  if (checkIsValidImage(aiImage)) return String(aiImage).trim();
+  if (checkIsValidImage(existingImage)) return String(existingImage).trim();
+
+  const smartBuilder =
+    typeof buildSmartImageUrl === 'function'
+      ? buildSmartImageUrl
+      : typeof Utils?.buildSmartImageUrl === 'function'
+        ? Utils.buildSmartImageUrl
+        : null;
+
+  if (!smartBuilder) return '';
+
+  // 1. Ưu tiên ứng viên từ khóa tiếng Anh sạch từ AI trước, rồi mới tới dữ liệu cũ
+  const candidateKeyword =
+    sanitizeImageKeywordCandidate(aiImage) ||
+    sanitizeImageKeywordCandidate(existingImage);
+
+  if (candidateKeyword) {
+    const builtFromKeyword = smartBuilder(candidateKeyword, '', dataMode);
+    if (builtFromKeyword) return builtFromKeyword;
+  }
+
+  // 2. Chỉ fallback bằng term ở chế độ Từ vựng Tiếng Anh (cấm tuyệt đối chữ Hán & Câu văn)
+  if (lang !== 'zh' && dataMode !== 'sentence') {
+    const safeFallbackTerm = sanitizeImageKeywordCandidate(fallbackTerm);
+    if (safeFallbackTerm) {
+      return smartBuilder('', safeFallbackTerm, dataMode) || '';
+    }
+  }
+
+  return '';
+};
+
+/**
+ * Lọc bỏ các trường nháp/metadata trước khi lưu thẻ vào Sổ tay
+ * @param {Record<string, any>} card
+ * @returns {Record<string, any>}
+ */
+const sanitizeCardForStorage = (card) => {
+  if (!card || typeof card !== 'object') return card;
+  const {
+    _tempId: _tid,
+    _tokenUsage: _tu,
+    posAnalysis: _pa,
+    image_keyword: _ik,
+    ...cleanCard
+  } = card;
+  return cleanCard;
+};
+
+/**
+ * Bộ kiểm tra trường lõi còn thiếu dùng chung cho cả điền lẻ & điền hàng loạt.
+ * Lưu ý: KHÔNG đưa điều kiện grammar_type.length === 0 vào cổng kích hoạt để tránh
+ * lặp gọi AI vô hạn trên các câu giao tiếp bình thường (vốn hợp lệ với grammar_type: []).
+ * @param {Record<string, any>} item
+ * @param {string} lang
+ * @param {string} dataMode
+ * @returns {string[]}
+ */
+const getCoreMissingFieldsForRow = (item, lang, dataMode) => {
+  const isSentenceMode = dataMode === 'sentence';
+  const coreFields = [
+    'pronunciation',
+    'definition',
+    'partOfSpeech',
+    'topic',
+    'example',
+    'analysis'
+  ];
+
+  if (!isSentenceMode) {
+    coreFields.push('image');
+    if (lang === 'zh') {
+      coreFields.push('sinoViet');
+    }
+  }
+
+  return coreFields.filter((field) => {
+    const val = item?.[field];
+    if (field === 'image') {
+      return !checkIsValidImage(val);
+    }
+    return !val || String(val).trim() === '';
+  });
+};
+
+/**
+ * Xây dựng danh sách đầy đủ các trường gửi lên AI khi đã qua cổng kích hoạt.
+ * Tự động đính kèm 'grammar_type' ở chế độ câu văn để AI điền kèm trong cùng 1 lượt gọi.
+ * @param {Record<string, any>} item
+ * @param {string} lang
+ * @param {string} dataMode
+ * @returns {string[]}
+ */
+const getMissingFieldsForRow = (item, lang, dataMode) => {
+  const missing = getCoreMissingFieldsForRow(item, lang, dataMode);
+  if (dataMode === 'sentence') {
+    const gt = item?.grammar_type;
+    if (!Array.isArray(gt) || gt.length === 0) {
+      missing.push('grammar_type');
+    }
+  }
+  return missing;
+};
+
+/**
+ * Tra cứu thẻ trong toàn bộ các kho dữ liệu cục bộ (Local-First Lookup chuẩn NFC)
+ * Sử dụng trực tiếp ES Module Utils.safeJsonParse (đọc 0ms từ RAM Mirror cho Master Data)
+ * @param {string} term
+ * @param {string} lang
+ * @param {any[]} [sourceData=[]]
+ * @returns {Record<string, any> | null}
+ */
+const findCardInLocalPools = (term, lang, sourceData = []) => {
+  const target = normalizeTermKey(term);
+  if (!target) return null;
+
+  // 1. Tìm trong sourceData (danh sách thẻ đang hiển thị) và fc_data_${lang}
+  const activeDeck = Utils.safeJsonParse('fc_data_' + lang, []);
+  const primaryList = [
+    ...(Array.isArray(sourceData) ? sourceData : []),
+    ...(Array.isArray(activeDeck) ? activeDeck : [])
+  ];
+
+  const directMatch = primaryList.find(
+    (c) =>
+      c &&
+      c.term &&
+      normalizeTermKey(c.term) === target &&
+      c.definition &&
+      String(c.definition).trim() !== ''
+  );
+  if (directMatch) return directMatch;
+
+  // 2. Quét sâu vào Kho Master Data 9 cấp độ (Từ vựng & Câu văn qua RAM Mirror 0ms)
+  const masterKeys = [
+    `fc_master_data_${lang}_vocab`,
+    `fc_master_data_${lang}_sentence`
+  ];
+  for (const key of masterKeys) {
+    const pool = Utils.safeJsonParse(key, null);
+    if (pool && typeof pool === 'object') {
+      for (const levelArr of Object.values(pool)) {
+        if (Array.isArray(levelArr)) {
+          const found = levelArr.find(
+            (c) =>
+              c &&
+              c.term &&
+              normalizeTermKey(c.term) === target &&
+              c.definition &&
+              String(c.definition).trim() !== ''
+          );
+          if (found) return found;
+        }
+      }
+    }
+  }
+
+  return null;
+};
+
+/**
+ * Tạo dòng trống mặc định ở cuối bảng Sổ tay với mã _tempId duy nhất
+ * @returns {Record<string, any>}
+ */
+const createBlankNotebookRow = () => ({
+  term: '',
+  pronunciation: '',
+  definition: '',
+  partOfSpeech: '',
+  topic: '',
+  analysis: '',
+  example: '',
+  sinoViet: '',
+  image: '',
+  grammar_type: [],
+  _tempId: `nb_${Date.now()}_${notebookRowUidCounter++}`
+});
+
+/**
+ * Component Menu Ôn Tập Vạn Năng (ReviewDropdown)
+ * Dùng chung cho cả Sổ tay từ vựng (NotebookModal) và Sổ tay cần nhớ (IncorrectModal)
+ * @param {Record<string, any>} props
+ */
+export const ReviewDropdown = ({
+  onSelect,
+  dataLength = 0,
+  mainColor = 'blue'
+}) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const theme = getColorTheme(mainColor, 'blue');
+  const iconsMap = /** @type {Record<string, any>} */ (Icons);
+
+  // Cho phép đóng menu bằng phím Escape (bảo vệ bộ gõ IME & không đóng nhầm Modal cha)
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return;
+    /** @param {KeyboardEvent} e */
+    const handleEsc = (e) => {
+      if (e.key === 'Escape' && !e.isComposing) {
+        e.stopPropagation();
+        setIsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleEsc, true);
+    return () => window.removeEventListener('keydown', handleEsc, true);
+  }, [isOpen]);
+
+  const games = [
+    { id: 'flashcard', name: 'Học Thẻ Lật', min: 1, icon: 'BookOpen' },
+    { id: 'quiz', name: 'Trắc Nghiệm', min: 2, icon: 'Layers' },
+    { id: 'match', name: 'Nối Ô', min: 2, icon: 'Link' },
+    { id: 'scramble', name: 'Ghép Câu', min: 1, icon: 'Shuffle' },
+    { id: 'fillblank', name: 'Điền Từ', min: 1, icon: 'Keyboard' },
+    { id: 'spotmistake', name: 'Tìm Lỗi Sai', min: 1, icon: 'Brain' },
+    { id: 'oddoneout', name: 'Từ Khác Loại', min: 4, icon: 'Eye' },
+    { id: 'imagequiz', name: 'Đoán Hình', min: 2, icon: 'Image' },
+    { id: 'pronunciation', name: 'Vua Ngữ Âm', min: 1, icon: 'Mic' },
+    { id: 'listening', name: 'Đôi Tai Vàng', min: 1, icon: 'Headphones' },
+    { id: 'reading', name: 'Đọc Hiểu', min: 1, icon: 'BookOpen' }
+  ];
+
+  return (
+    <div className="relative inline-block text-left">
+      <button
+        type="button"
+        onClick={() => setIsOpen((prev) => !prev)}
+        disabled={dataLength === 0}
+        aria-expanded={isOpen}
+        aria-haspopup="menu"
+        className={`px-3 sm:px-4 py-2 ${theme.btnBg} text-white font-bold rounded-lg shadow-md flex items-center justify-center gap-2 disabled:opacity-50 text-xs sm:text-base transition-all active:scale-95 h-full`}
+      >
+        <Icons.Gamepad2 size={16} className="sm:w-[18px] sm:h-[18px]" />
+        <span>Ôn tập lại</span>
+        <Icons.ChevronDown
+          size={14}
+          className={`transition-transform duration-200 ${
+            isOpen ? 'rotate-180' : ''
+          }`}
+        />
+      </button>
+
+      {isOpen && (
+        <div
+          className="fixed inset-0 z-40"
+          onClick={() => setIsOpen(false)}
+        ></div>
+      )}
+
+      {isOpen && (
+        <div
+          role="menu"
+          className="absolute bottom-full right-0 sm:left-0 sm:right-auto mb-2 w-[220px] bg-white border border-gray-100 rounded-xl shadow-2xl z-50 py-2 animate-in fade-in slide-in-from-bottom-2 max-h-[50vh] overflow-y-auto custom-scrollbar"
+        >
+          <div className="px-3 py-1.5 text-[10px] font-bold text-gray-400 uppercase tracking-widest border-b border-gray-100 mb-1 sticky top-0 bg-white/90 backdrop-blur-sm z-10">
+            Chọn chế độ ôn tập
+          </div>
+          {games.map((game) => {
+            const IconComp = iconsMap[game.icon] || Icons.Gamepad2;
+            const isDisabled = dataLength < game.min;
+            return (
+              <button
+                key={game.id}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  if (!isDisabled) {
+                    if (onSelect) onSelect(game.id);
+                    setIsOpen(false);
+                  }
+                }}
+                disabled={isDisabled}
+                className={`w-full text-left px-4 py-2.5 flex items-center gap-3 transition-colors ${
+                  isDisabled
+                    ? 'opacity-50 cursor-not-allowed bg-gray-50 text-gray-400'
+                    : `text-gray-700 ${theme.itemHover}`
+                }`}
+                title={isDisabled ? `Cần ít nhất ${game.min} từ để chơi` : ''}
+              >
+                <IconComp
+                  size={16}
+                  className={isDisabled ? 'text-gray-400' : theme.iconText}
+                />
+                <div className="flex flex-col">
+                  <span className="font-bold text-sm leading-tight">
+                    {game.name}
+                  </span>
+                  {isDisabled && (
+                    <span className="text-[9px] text-red-400 font-medium leading-tight mt-0.5">
+                      Cần {game.min} từ
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * Modal Sổ Tay Từ Vựng (NotebookModal)
+ * @param {Record<string, any>} props
+ */
+export const NotebookModal = ({
+  isOpen,
+  onClose,
+  data = [],
+  onSave,
+  onPlay,
+  t = (/** @type {string} */ k) => k,
+  mainColor = 'sky',
+  apiKey = '',
+  lang = 'en',
+  onCopy,
+  sourceData = [],
+  onOpenHanzi,
+  onReviewGame,
+  dataMode = 'vocab'
+}) => {
+  const [editingData, setEditingData] = useState(
+    /** @type {Record<string, any>[]} */ ([])
+  );
+  
+  const [fillingRowIds, setFillingRowIds] = useState(
+    () => /** @type {Set<string>} */ (new Set())
+  );
+  const [showConfirmDelete, setShowConfirmDelete] = useState(false);
+  const [pendingFillRowIds, setPendingFillRowIds] = useState(
+    /** @type {string[] | null} */ (null)
+  );
+  const [isAutoFillingAll, setIsAutoFillingAll] = useState(false);
+  const [isStoppingBatch, setIsStoppingBatch] = useState(false);
+  const [fillProgress, setFillProgress] = useState({ current: 0, total: 0 });
+
+  // Ref giữ trạng thái mới nhất chống Stale Closure & bảo vệ bản nháp chưa lưu
+  const editingDataRef = useRef(editingData);
+  editingDataRef.current = editingData;
+
+  const fillingRowIdsRef = useRef(fillingRowIds);
+  fillingRowIdsRef.current = fillingRowIds;
+
+  const dataRef = useRef(data);
+  dataRef.current = data;
+
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
+
+  const prevIsOpenRef = useRef(false);
+
+  // Khóa đồng bộ chống double-click nút "Bắt đầu" & kiểm soát Escape khi đang Batch
+  const isAutoFillingAllRef = useRef(false);
+  const isStoppingBatchRef = useRef(false);
+  isStoppingBatchRef.current = isStoppingBatch;
+
+  const isBatchCancelledRef = useRef(false);
+  const batchTimerRef = useRef(
+    /** @type {ReturnType<typeof setTimeout> | null} */ (null)
+  );
+  const batchTimerResolveRef = useRef(/** @type {(() => void) | null} */ (null));
+
+  const showConfirmDeleteRef = useRef(showConfirmDelete);
+  showConfirmDeleteRef.current = showConfirmDelete;
+
+  const pendingFillRowIdsRef = useRef(pendingFillRowIds);
+  pendingFillRowIdsRef.current = pendingFillRowIds;
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const isSentenceMode = dataMode === 'sentence';
+  const iconsRecord = /** @type {Record<string, any>} */ (Icons);
+  const ImageIcon = iconsRecord.Image || null;
+  const theme = getColorTheme(mainColor, 'sky');
+
+  /**
+   * Chỉ hiển thị Toast khi Modal vẫn đang mở (chặn Toast muộn sau khi đóng)
+   * @param {string} msg
+   * @param {string} [type='info']
+   */
+  const safeNotify = (msg, type = 'info') => {
+    if (isOpenRef.current) {
+      notify(msg, type);
+    }
+  };
+
+  // Hủy ngay bộ đếm ngủ giữa 2 thẻ trong vòng lặp Batch (khi đóng Modal hoặc bấm dừng)
+  const cancelBatchWorker = () => {
+    isBatchCancelledRef.current = true;
+    if (batchTimerRef.current) {
+      clearTimeout(batchTimerRef.current);
+      batchTimerRef.current = null;
+    }
+    if (batchTimerResolveRef.current) {
+      const resolveFn = batchTimerResolveRef.current;
+      batchTimerResolveRef.current = null;
+      resolveFn();
+    }
+  };
+
+  /**
+   * Hàm chờ có thể đánh thức lập tức khi người dùng hủy hoặc đóng Modal.
+   * Tự dọn timer/Promise cũ nếu bị gọi chồng và đạt chuẩn 0 TS2810.
+   * @param {number} ms
+   * @returns {Promise<void>}
+   */
+  const cancellableBatchDelay = (ms) =>
+    /** @type {Promise<void>} */ (
+      new Promise((resolve) => {
+        if (batchTimerRef.current) {
+          clearTimeout(batchTimerRef.current);
+          batchTimerRef.current = null;
+        }
+        if (batchTimerResolveRef.current) {
+          const prevResolve = batchTimerResolveRef.current;
+          batchTimerResolveRef.current = null;
+          prevResolve();
+        }
+        if (isBatchCancelledRef.current) {
+          resolve(undefined);
+          return;
+        }
+        const done = () => {
+          if (batchTimerRef.current) {
+            clearTimeout(batchTimerRef.current);
+            batchTimerRef.current = null;
+          }
+          if (batchTimerResolveRef.current === done) {
+            batchTimerResolveRef.current = null;
+          }
+          resolve(undefined);
+        };
+        batchTimerResolveRef.current = done;
+        batchTimerRef.current = setTimeout(done, ms);
+      })
+    );
+
+  // Dọn dẹp vòng lặp Batch và reset cờ StrictMode khi component unmount
+  useEffect(() => {
+    return () => {
+      cancelBatchWorker();
+      isAutoFillingAllRef.current = false;
+      prevIsOpenRef.current = false;
+    };
+  }, []);
+
+  // Chỉ khởi tạo bản nháp khi isOpen chuyển false -> true (chống reset khi data đổi từ nền)
+  useEffect(() => {
+    const wasOpen = prevIsOpenRef.current;
+    prevIsOpenRef.current = isOpen;
+
+    if (isOpen && !wasOpen) {
+      cancelBatchWorker();
+      isBatchCancelledRef.current = false;
+      isAutoFillingAllRef.current = false;
+
+      const loaded = cloneCardRowsSafe(dataRef.current);
+      loaded.push(createBlankNotebookRow());
+
+      editingDataRef.current = loaded;
+      setEditingData(loaded);
+      setFillingRowIds(new Set());
+      setShowConfirmDelete(false);
+      setPendingFillRowIds(null);
+      setIsAutoFillingAll(false);
+      setIsStoppingBatch(false);
+      setFillProgress({ current: 0, total: 0 });
+    } else if (!isOpen && wasOpen) {
+      cancelBatchWorker();
+      isAutoFillingAllRef.current = false;
+      setIsAutoFillingAll(false);
+      setIsStoppingBatch(false);
+      setFillProgress({ current: 0, total: 0 });
+    }
+  }, [isOpen]);
+
+  // Hỗ trợ phím Escape phân tầng an toàn:
+  // 1. Bảo vệ IME (!e.isComposing)
+  // 2. Đóng popup xác nhận con trước
+  // 3. Nếu đang chạy AI Batch -> chỉ dừng Batch an toàn (giữ nguyên Modal để không mất bản nháp)
+  // 4. Khi đã rảnh -> đóng Modal bình thường
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return;
+
+    /** @param {KeyboardEvent} e */
+    const handleKeyDown = (e) => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      if (showConfirmDeleteRef.current) {
+        setShowConfirmDelete(false);
+        return;
+      }
+      if (pendingFillRowIdsRef.current) {
+        setPendingFillRowIds(null);
+        return;
+      }
+      if (isAutoFillingAllRef.current) {
+        if (!isStoppingBatchRef.current) {
+          setIsStoppingBatch(true);
+          cancelBatchWorker();
+          safeNotify('Đang dừng tiến trình AI Tự điền hàng loạt...', 'info');
+        }
+        return;
+      }
+      cancelBatchWorker();
+      if (typeof onCloseRef.current === 'function') {
+        onCloseRef.current();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen]);
+
+  // Danh sách các thẻ hợp lệ đang có trên bảng soạn thảo
+  const validEditingItems = editingData.filter(
+    (item) => item && item.term && String(item.term).trim() !== ''
+  );
+  const validCount = validEditingItems.length;
+
+  /**
+   * @param {number} index
+   * @param {string} field
+   * @param {string} value
+   */
+  const handleChange = (index, field, value) => {
+    setEditingData((prev) => {
+      const newData = [...prev];
+      if (!newData[index]) return prev;
+      newData[index] = {
+        ...newData[index],
+        [field]: value
+      };
+      if (index === newData.length - 1 && value.trim() !== '') {
+        newData.push(createBlankNotebookRow());
+      }
+      editingDataRef.current = newData;
+      return newData;
+    });
+  };
+
+  /**
+   * Xóa 1 dòng trên bản nháp editingData (Chỉ lưu chính thức khi bấm handleSave)
+   * @param {number} index
+   */
+  const handleDelete = (index) => {
+    if (isAutoFillingAll || isAutoFillingAllRef.current) return;
+    setEditingData((prev) => {
+      const newData = [...prev];
+      newData.splice(index, 1);
+      if (newData.length === 0) {
+        newData.push(createBlankNotebookRow());
+      }
+      editingDataRef.current = newData;
+      return newData;
+    });
+  };
+
+  const handleDeleteAllClick = () => {
+    setShowConfirmDelete(true);
+  };
+
+  const confirmDeleteAll = () => {
+    const resetRows = [createBlankNotebookRow()];
+    editingDataRef.current = resetRows;
+    setEditingData(resetRows);
+    setShowConfirmDelete(false);
+  };
+
+  const handleSave = () => {
+    cancelBatchWorker();
+    const cleanData = validEditingItems.map(sanitizeCardForStorage);
+    if (onSave) {
+      onSave(cleanData);
+    }
+    if (onClose) onClose();
+  };
+
+  const handleCloseModal = () => {
+    cancelBatchWorker();
+    if (onClose) onClose();
+  };
+
+  /**
+   * Tự động điền thông minh cho 1 dòng (Hỗ trợ truyền index hoặc _tempId)
+   * Trả về { filled: boolean, apiHit: boolean } để vòng lặp Batch kiểm soát Retry & Delay chính xác
+   * @param {number | string} indexOrRowId
+   * @param {boolean} [isBatch=false]
+   * @returns {Promise<{ filled: boolean, apiHit: boolean }>}
+   */
+  const handleAiFill = async (indexOrRowId, isBatch = false) => {
+    const currentRows = editingDataRef.current;
+    let targetIndex = -1;
+    if (typeof indexOrRowId === 'string') {
+      targetIndex = currentRows.findIndex((r) => r && r._tempId === indexOrRowId);
+    } else if (typeof indexOrRowId === 'number') {
+      targetIndex = indexOrRowId;
+    }
+
+    let item = targetIndex >= 0 ? currentRows[targetIndex] : null;
+    if (!item || !item.term || String(item.term).trim() === '') {
+      if (!isBatch) {
+        safeNotify('Vui lòng nhập từ vựng trước khi gọi AI!', 'warning');
+      }
+      return { filled: false, apiHit: false };
+    }
+
+    const rowId = String(item._tempId || '');
+
+    // Chặn double-click / chạy chồng trên cùng 1 dòng
+    if (fillingRowIdsRef.current.has(rowId)) {
+      return { filled: false, apiHit: false };
+    }
+
+    /**
+     * Helper cập nhật đúng dòng theo _tempId (an toàn tuyệt đối chống lệch chỉ mục)
+     * @param {(row: Record<string, any>) => Record<string, any>} updaterFn
+     */
+    const patchRowById = (updaterFn) => {
+      if (!isOpenRef.current) return;
+      setEditingData((prev) => {
+        const idx = prev.findIndex((r) => r && r._tempId === rowId);
+        if (idx === -1) return prev;
+        const next = [...prev];
+        next[idx] = updaterFn(next[idx]);
+        editingDataRef.current = next;
+        return next;
+      });
+    };
+
+    // [GLOBAL LOCAL-FIRST LOOKUP TOÀN DIỆN CHUẨN NFC]
+    let localUpdated = false;
+    const localMatch = findCardInLocalPools(item.term, lang, sourceData);
+    if (localMatch) {
+      const nextImage =
+        !checkIsValidImage(item.image) && checkIsValidImage(localMatch.image)
+          ? String(localMatch.image).trim()
+          : item.image;
+      const nextGrammarType =
+        Array.isArray(item.grammar_type) && item.grammar_type.length > 0
+          ? item.grammar_type
+          : Array.isArray(localMatch.grammar_type)
+            ? [...localMatch.grammar_type]
+            : [];
+
+      /** @type {Record<string, any>} */
+      const mergedItem = {
+        ...item,
+        definition: item.definition || localMatch.definition || '',
+        pronunciation: item.pronunciation || localMatch.pronunciation || '',
+        partOfSpeech: item.partOfSpeech || localMatch.partOfSpeech || '',
+        topic: item.topic || localMatch.topic || '',
+        analysis: item.analysis || localMatch.analysis || '',
+        example: item.example || localMatch.example || '',
+        sinoViet: item.sinoViet || localMatch.sinoViet || '',
+        grammar_type: nextGrammarType,
+        level: item.level || localMatch.level || undefined,
+        language: item.language || localMatch.language || lang,
+        image: nextImage
+      };
+
+      const checkChangedKeys = [
+        'definition',
+        'pronunciation',
+        'partOfSpeech',
+        'topic',
+        'analysis',
+        'example',
+        'sinoViet',
+        'image'
+      ];
+      const baseItem = item;
+      localUpdated =
+        checkChangedKeys.some((k) => (mergedItem[k] || '') !== (baseItem[k] || '')) ||
+        (nextGrammarType.length > 0 &&
+          (!Array.isArray(baseItem.grammar_type) || baseItem.grammar_type.length === 0));
+
+      if (localUpdated) {
+        patchRowById(() => mergedItem);
+      }
+      item = mergedItem;
+    }
+
+    // Dùng chung 1 tiêu chí thiếu trường lõi (có hỗ trợ bổ sung ảnh cho vocab, không dính bẫy grammar_type: [])
+    const coreMissing = getCoreMissingFieldsForRow(item, lang, dataMode);
+    if (coreMissing.length === 0) {
+      if (!isBatch) {
+        safeNotify(
+          localUpdated
+            ? 'Đã tự động điền đầy đủ từ kho cục bộ (0 Token)!'
+            : 'Thông tin đã đầy đủ, không cần gọi AI!',
+          'success'
+        );
+      }
+      return { filled: true, apiHit: false };
+    }
+
+    const isOnlyImageMissing =
+      !isSentenceMode &&
+      coreMissing.length === 1 &&
+      coreMissing[0] === 'image';
+
+    // Danh sách trường thực gửi lên AI (kèm grammar_type nếu ở chế độ câu văn)
+    const missingFields = getMissingFieldsForRow(item, lang, dataMode);
+
+    const effectiveApiKey = resolveActiveApiKey(apiKey);
+    if (!effectiveApiKey) {
+      if (!isBatch) {
+        safeNotify(
+          'Vui lòng nhập API Key để AI điền nốt thông tin còn thiếu!',
+          'warning'
+        );
+      }
+      if (isBatch) {
+        throw new Error('Missing API Key');
+      }
+      return { filled: false, apiHit: false };
+    }
+
+    setFillingRowIds((prev) => {
+      const next = new Set(prev);
+      next.add(rowId);
+      fillingRowIdsRef.current = next;
+      return next;
+    });
+
+    try {
+      if (typeof fillCardWithAi !== 'function') {
+        throw new Error('Chức năng fillCardWithAi chưa sẵn sàng.');
+      }
+
+      // Xác định ngữ cảnh cấp độ (Ưu tiên level riêng của thẻ hoặc level đang chọn)
+      const levelContext = item.level
+        ? [String(item.level)]
+        : getDirectLevelContext(lang);
+
+      // Truyền đầy đủ 7 tham số (bao gồm item làm existingData) để AI vẽ ảnh sát nghĩa
+      /** @type {Record<string, any> | null} */
+      const result = await fillCardWithAi(
+        item.term,
+        lang,
+        effectiveApiKey,
+        missingFields,
+        dataMode,
+        levelContext,
+        item
+      );
+
+      if (result && typeof result === 'object') {
+        if (result._tokenUsage?.totalTokenCount) {
+          safeAddTotalTokens(result._tokenUsage.totalTokenCount);
+        }
+
+        if (!isOpenRef.current) {
+          return { filled: true, apiHit: true };
+        }
+
+        patchRowById((currentRow) => {
+          /** @type {Record<string, any>} */
+          const updatedRow = {
+            ...currentRow,
+            definition: currentRow.definition || result.definition || '',
+            pronunciation:
+              currentRow.pronunciation || result.pronunciation || '',
+            partOfSpeech: currentRow.partOfSpeech || result.partOfSpeech || '',
+            topic: currentRow.topic || result.topic || '',
+            analysis: currentRow.analysis || result.analysis || '',
+            example: currentRow.example || result.example || '',
+            sinoViet: currentRow.sinoViet || result.sinoViet || '',
+            grammar_type:
+              Array.isArray(currentRow.grammar_type) &&
+              currentRow.grammar_type.length > 0
+                ? currentRow.grammar_type
+                : Array.isArray(result.grammar_type)
+                  ? result.grammar_type
+                  : [],
+            level:
+              currentRow.level ||
+              (Array.isArray(levelContext) ? levelContext[0] : levelContext),
+            language: currentRow.language || lang
+          };
+
+          if (missingFields.includes('image')) {
+            const safeImg = resolveSafeNotebookImage(
+              result.image,
+              currentRow.image,
+              currentRow.term,
+              lang,
+              dataMode
+            );
+            if (safeImg) {
+              updatedRow.image = safeImg;
+            }
+          }
+
+          return updatedRow;
+        });
+
+        if (!isBatch && isOnlyImageMissing) {
+          safeNotify('Đã bổ sung ảnh minh họa cho thẻ!', 'success');
+        }
+        return { filled: true, apiHit: true };
+      }
+
+      return { filled: false, apiHit: true };
+    } catch (e) {
+      console.error(e);
+      if (!isBatch) {
+        safeNotify('Lỗi AI: ' + getErrorMessage(e), 'error');
+        return { filled: false, apiHit: true };
+      }
+      throw e;
+    } finally {
+      setFillingRowIds((prev) => {
+        const next = new Set(prev);
+        next.delete(rowId);
+        fillingRowIdsRef.current = next;
+        return next;
+      });
+    }
+  };
+
+  const handleAiFillAll = () => {
+    if (isAutoFillingAll || isAutoFillingAllRef.current) {
+      if (isStoppingBatch || isStoppingBatchRef.current) return;
+      setIsStoppingBatch(true);
+      cancelBatchWorker();
+      safeNotify('Đang dừng tiến trình AI Tự điền hàng loạt...', 'info');
+      return;
+    }
+
+    const effectiveApiKey = resolveActiveApiKey(apiKey);
+    if (!effectiveApiKey) {
+      safeNotify('Vui lòng nhập API Key trước!', 'warning');
+      return;
+    }
+
+    // Đồng bộ tuyệt đối với getCoreMissingFieldsForRow (bao gồm analysis, partOfSpeech, topic, sinoViet, image)
+    const rowIdsToFill = editingDataRef.current
+      .filter((item) => {
+        if (!item || !item.term || String(item.term).trim() === '') return false;
+        return getCoreMissingFieldsForRow(item, lang, dataMode).length > 0;
+      })
+      .map((item) => String(item._tempId || ''))
+      .filter(Boolean);
+
+    if (rowIdsToFill.length === 0) {
+      safeNotify(
+        'Sổ tay đã đầy đủ thông tin (hoặc chưa nhập từ vựng)!',
+        'info'
+      );
+      return;
+    }
+
+    setPendingFillRowIds(rowIdsToFill);
+  };
+
+  const executeAiFillAll = async () => {
+    // Khóa đồng bộ tức thì chống click đúp nút "Bắt đầu" phóng 2 vòng lặp song song đốt đôi Token
+    if (isAutoFillingAllRef.current) return;
+
+    const rowIdsToFill = pendingFillRowIdsRef.current || pendingFillRowIds;
+    setPendingFillRowIds(null);
+    if (!rowIdsToFill || rowIdsToFill.length === 0) return;
+
+    isAutoFillingAllRef.current = true;
+    isBatchCancelledRef.current = false;
+    setIsStoppingBatch(false);
+    setIsAutoFillingAll(true);
+    setFillProgress({ current: 0, total: rowIdsToFill.length });
+
+    let consecutiveCardFailures = 0;
+    let stoppedByOverload = false;
+
+    try {
+      for (let i = 0; i < rowIdsToFill.length; i++) {
+        if (isBatchCancelledRef.current) break;
+
+        const rowId = rowIdsToFill[i];
+        setFillProgress({ current: i + 1, total: rowIdsToFill.length });
+
+        let attempts = 0;
+        let globalPauseRetries = 0;
+        const maxAttempts = 3;
+        let success = false;
+        let apiHit = false;
+
+        while (
+          attempts < maxAttempts &&
+          !success &&
+          !isBatchCancelledRef.current
+        ) {
+          try {
+            const res = await handleAiFill(rowId, true);
+
+            // Nếu đã gọi AI nhưng kết quả trả về rỗng/không hợp lệ -> kích hoạt luồng Retry chuẩn
+            if (res && !res.filled && res.apiHit) {
+              throw new Error('AI không trả về dữ liệu hợp lệ');
+            }
+
+            success = true;
+            apiHit = Boolean(res?.apiHit);
+            consecutiveCardFailures = 0;
+          } catch (err) {
+            const errMsg = getErrorMessage(err);
+            const currentTerm =
+              editingDataRef.current.find((r) => r && r._tempId === rowId)
+                ?.term || rowId;
+
+            if (errMsg.includes('GLOBAL_PAUSE')) {
+              globalPauseRetries++;
+              if (globalPauseRetries >= MAX_GLOBAL_PAUSE_RETRIES) {
+                stoppedByOverload = true;
+                safeNotify(
+                  'Máy chủ AI đang giới hạn tần suất (429) kéo dài. Đã tạm dừng tự điền hàng loạt!',
+                  'error'
+                );
+                break;
+              }
+              console.warn(
+                `[Notebook Batch] Tạm nghỉ 15.5s né 429 (${globalPauseRetries}/${MAX_GLOBAL_PAUSE_RETRIES}) cho thẻ: ${currentTerm}`
+              );
+              await cancellableBatchDelay(15500);
+              continue;
+            }
+
+            if (errMsg === 'Missing API Key') {
+              stoppedByOverload = true;
+              safeNotify('Thiếu API Key khả dụng. Đã dừng tự điền!', 'warning');
+              break;
+            }
+
+            attempts++;
+            console.warn(
+              `Lỗi AI cho thẻ ${currentTerm}, thử lại lần ${attempts}/${maxAttempts}...`,
+              err
+            );
+            if (attempts < maxAttempts && !isBatchCancelledRef.current) {
+              const retryDelayMs = attempts === 1 ? 5000 : 10000;
+              await cancellableBatchDelay(retryDelayMs);
+            } else {
+              console.error(
+                `Bỏ qua thẻ ${currentTerm} sau ${maxAttempts} lần thử thất bại.`
+              );
+            }
+          }
+        }
+
+        if (stoppedByOverload || isBatchCancelledRef.current) break;
+
+        if (!success) {
+          consecutiveCardFailures++;
+          if (consecutiveCardFailures >= 3) {
+            stoppedByOverload = true;
+            safeNotify(
+              'Máy chủ AI quá tải liên tiếp. Đã tự động dừng điền hàng loạt!',
+              'error'
+            );
+            break;
+          }
+        }
+
+        // Chỉ nghỉ làm nguội API khi thực sự có gọi mạng (bỏ qua delay 0ms nếu điền từ Local-First)
+        if (
+          apiHit &&
+          i < rowIdsToFill.length - 1 &&
+          !isBatchCancelledRef.current
+        ) {
+          await cancellableBatchDelay(getDynamicBatchDelayMs(4000));
+        }
+      }
+    } finally {
+      isAutoFillingAllRef.current = false;
+      setIsAutoFillingAll(false);
+      setIsStoppingBatch(false);
+      setFillProgress({ current: 0, total: 0 });
+    }
+
+    if (isBatchCancelledRef.current) {
+      safeNotify('Đã dừng tiến trình AI Tự điền hàng loạt!', 'info');
+    } else if (!stoppedByOverload) {
+      safeNotify('Đã hoàn tất quá trình AI tự điền hàng loạt!', 'success');
+    }
+  };
+
+  /**
+   * Xử lý khi chọn chế độ Ôn tập lại từ Sổ tay (Tự động lấy danh sách thẻ đang soạn thảo)
+   * @param {string} type
+   */
+  const handleSelectReviewGame = (type) => {
+    cancelBatchWorker();
+    const cleanData = validEditingItems.map(sanitizeCardForStorage);
+    if (onSave) {
+      onSave(cleanData);
+    }
+    if (onReviewGame) {
+      onReviewGame(type, cleanData, 'Sổ tay từ vựng');
+    }
+  };
+
+  if (!isOpen) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="notebook-modal-title"
+      className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-in fade-in"
+    >
+      <div className="bg-white rounded-xl shadow-2xl w-full max-w-5xl h-[90vh] flex flex-col overflow-hidden relative">
+        {/* Popup xác nhận xóa toàn bộ */}
+        {showConfirmDelete && (
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="notebook-confirm-delete-title"
+            className="absolute inset-0 z-50 bg-black/60 flex items-center justify-center p-4 animate-in fade-in"
+          >
+            <div className="bg-white p-6 rounded-xl shadow-2xl max-w-sm w-full text-center border-2 border-red-100">
+              <div className="w-16 h-16 bg-red-100 text-red-500 rounded-full flex items-center justify-center mx-auto mb-4">
+                <Icons.Trash2 size={32} />
+              </div>
+              <h3
+                id="notebook-confirm-delete-title"
+                className="text-xl font-bold text-gray-800 mb-2"
+              >
+                Xóa toàn bộ sổ tay?
+              </h3>
+              <p className="text-gray-600 mb-6 text-sm">
+                Hành động này không thể hoàn tác. Bạn có chắc chắn muốn xóa tất
+                cả từ vựng đang soạn thảo không?
+              </p>
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmDelete(false)}
+                  className="flex-1 py-3 bg-gray-100 text-gray-700 font-bold rounded-xl hover:bg-gray-200 transition-colors"
+                >
+                  Hủy bỏ
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmDeleteAll}
+                  className="flex-1 py-3 bg-red-600 text-white font-bold rounded-xl hover:bg-red-700 transition-colors shadow-lg shadow-red-200"
+                >
+                  Xóa hết
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Popup xác nhận AI Tự điền hàng loạt */}
+        {pendingFillRowIds && (
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="notebook-confirm-fill-title"
+            className="absolute inset-0 z-50 bg-black/60 flex items-center justify-center p-4 animate-in fade-in"
+          >
+            <div className="bg-white p-6 rounded-xl shadow-2xl max-w-sm w-full text-center border-2 border-purple-100">
+              <div className="w-16 h-16 bg-purple-100 text-purple-600 rounded-full flex items-center justify-center mx-auto mb-4">
+                <Icons.Sparkles size={32} />
+              </div>
+              <h3
+                id="notebook-confirm-fill-title"
+                className="text-xl font-bold text-gray-800 mb-2"
+              >
+                AI Tự điền hàng loạt?
+              </h3>
+              <p className="text-gray-600 mb-6 text-sm">
+                Hệ thống sẽ tự động gọi AI điền thông tin
+                {!isSentenceMode ? ' & ảnh minh họa' : ''} cho{' '}
+                <b>{pendingFillRowIds.length}</b> thẻ còn thiếu. Việc này có thể
+                tốn nhiều Token. Bạn có muốn tiếp tục?
+              </p>
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => setPendingFillRowIds(null)}
+                  className="flex-1 py-3 bg-gray-100 text-gray-700 font-bold rounded-xl hover:bg-gray-200 transition-colors"
+                >
+                  Hủy bỏ
+                </button>
+                <button
+                  type="button"
+                  onClick={executeAiFillAll}
+                  disabled={isAutoFillingAll}
+                  className="flex-1 py-3 bg-purple-600 text-white font-bold rounded-xl hover:bg-purple-700 transition-colors shadow-lg shadow-purple-200 disabled:opacity-50"
+                >
+                  Bắt đầu
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Header */}
+        <div
+          className={`p-4 border-b ${theme.headerBg} flex justify-between items-center`}
+        >
+          <h2
+            id="notebook-modal-title"
+            className={`font-bold flex gap-2 ${theme.headerText} text-lg items-center`}
+          >
+            <Icons.BookOpen /> {t('notebookTitle')} ({validCount})
+          </h2>
+          <button
+            type="button"
+            onClick={handleCloseModal}
+            data-tooltip={t('ttClose')}
+            aria-label="Đóng sổ tay"
+            className="p-1 text-gray-500 hover:text-gray-800 rounded transition-colors"
+          >
+            <Icons.X />
+          </button>
+        </div>
+
+        {/* Danh sách từ vựng */}
+        <div className="flex-1 overflow-auto p-4 custom-scrollbar bg-gray-50">
+          <div className="min-w-[800px]">
+            <div className="grid grid-cols-12 gap-2 font-bold text-sm text-gray-500 mb-2 px-2">
+              <div className="col-span-3">{t('colTerm')}</div>
+              <div className="col-span-1">Từ loại</div>
+              <div className="col-span-2">{t('colPronun')}</div>
+              <div className="col-span-3">{t('colDef')}</div>
+              <div className="col-span-2">Chủ đề</div>
+              <div className="col-span-1 text-center"></div>
+            </div>
+            <div className="space-y-2">
+              {editingData.map((item, idx) => {
+                const isRowFilling = fillingRowIds.has(item._tempId);
+                const hasValidImg = checkIsValidImage(item.image);
+                return (
+                  <div
+                    key={item._tempId || idx}
+                    className={`grid grid-cols-12 gap-2 bg-white p-2 rounded-lg shadow-sm items-start transition-all ${
+                      !item.term
+                        ? 'opacity-70 border-2 border-dashed border-gray-200 hover:opacity-100 hover:border-blue-200'
+                        : ''
+                    }`}
+                  >
+                    <div className="col-span-3">
+                      <textarea
+                        className="w-full p-2 border rounded text-sm font-medium focus:ring-2 focus:ring-blue-200 outline-none resize-none placeholder-gray-300"
+                        rows={2}
+                        value={item.term || ''}
+                        onChange={(e) =>
+                          handleChange(idx, 'term', e.target.value)
+                        }
+                        placeholder={
+                          idx === editingData.length - 1
+                            ? '+ Thêm từ mới...'
+                            : ''
+                        }
+                      />
+                      <div className="flex items-center gap-2 mt-1">
+                        {item.term && (
+                          <button
+                            type="button"
+                            onClick={() => onPlay && onPlay(item.term)}
+                            className={`${theme.playBtn} p-1 rounded transition-colors`}
+                            title="Nghe phát âm"
+                            aria-label="Nghe phát âm"
+                          >
+                            <Icons.Volume2 size={16} />
+                          </button>
+                        )}
+                        {item.term && (
+                          <button
+                            type="button"
+                            onClick={() => handleAiFill(item._tempId)}
+                            disabled={isRowFilling || isAutoFillingAll}
+                            className={`text-purple-500 hover:bg-purple-50 p-1 rounded transition-colors ${
+                              isRowFilling ? 'animate-spin' : ''
+                            } disabled:opacity-50`}
+                            title={
+                              !isSentenceMode && !hasValidImg
+                                ? 'AI tự điền thông tin & ảnh minh họa'
+                                : 'Tự động điền thông minh (Smart Fill)'
+                            }
+                            aria-label="Tự động điền thông minh"
+                          >
+                            <Icons.Sparkles size={16} />
+                          </button>
+                        )}
+                        {item.term && lang === 'zh' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenHanzi && onOpenHanzi(item.term)
+                            }
+                            className="text-red-500 hover:bg-red-50 p-1 rounded transition-colors"
+                            title="Tập viết chữ Hán"
+                            aria-label="Tập viết chữ Hán"
+                          >
+                            <Icons.Brush size={16} />
+                          </button>
+                        )}
+                        {item.term && !isSentenceMode && ImageIcon && (
+                          <span
+                            className={`p-1 rounded inline-flex items-center ${
+                              hasValidImg
+                                ? 'text-emerald-500 bg-emerald-50'
+                                : 'text-amber-400 bg-amber-50/70'
+                            }`}
+                            title={
+                              hasValidImg
+                                ? 'Thẻ đã có ảnh minh họa hợp lệ'
+                                : 'Chưa có ảnh minh họa — bấm biểu tượng AI để bổ sung'
+                            }
+                          >
+                            <ImageIcon size={15} />
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="col-span-1">
+                      <textarea
+                        className="w-full p-2 border rounded text-sm text-gray-600 focus:ring-2 focus:ring-blue-200 outline-none resize-none placeholder-gray-300"
+                        rows={2}
+                        value={item.partOfSpeech || ''}
+                        onChange={(e) =>
+                          handleChange(idx, 'partOfSpeech', e.target.value)
+                        }
+                        placeholder="Từ loại..."
+                      />
+                    </div>
+
+                    <div className="col-span-2">
+                      <textarea
+                        className="w-full p-2 border rounded text-sm text-gray-600 focus:ring-2 focus:ring-blue-200 outline-none resize-none"
+                        rows={2}
+                        value={item.pronunciation || ''}
+                        onChange={(e) =>
+                          handleChange(idx, 'pronunciation', e.target.value)
+                        }
+                      />
+                    </div>
+
+                    <div className="col-span-3">
+                      <textarea
+                        className="w-full p-2 border rounded text-sm text-gray-700 focus:ring-2 focus:ring-blue-200 outline-none resize-none"
+                        rows={3}
+                        value={item.definition || ''}
+                        onChange={(e) =>
+                          handleChange(idx, 'definition', e.target.value)
+                        }
+                      />
+                    </div>
+
+                    <div className="col-span-2">
+                      <textarea
+                        className="w-full p-2 border rounded text-sm text-gray-600 focus:ring-2 focus:ring-blue-200 outline-none resize-none placeholder-gray-300"
+                        rows={3}
+                        value={item.topic || ''}
+                        onChange={(e) =>
+                          handleChange(idx, 'topic', e.target.value)
+                        }
+                        placeholder="Chủ đề..."
+                      />
+                    </div>
+
+                    <div className="col-span-1 flex justify-center items-center h-full">
+                      {(idx !== editingData.length - 1 || item.term) && (
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(idx)}
+                          disabled={isAutoFillingAll}
+                          className="p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-full disabled:opacity-40"
+                          title={t('removeFromNotebook')}
+                          aria-label={t('removeFromNotebook') || 'Xóa dòng'}
+                        >
+                          <Icons.Trash2 size={18} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="p-4 border-t bg-gray-50 flex flex-col sm:flex-row justify-between gap-3 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] relative z-10">
+          <div className="flex gap-2 w-full sm:w-auto">
+            <ReviewDropdown
+              onSelect={handleSelectReviewGame}
+              dataLength={validCount}
+              mainColor={mainColor}
+            />
+            <button
+              type="button"
+              onClick={handleAiFillAll}
+              disabled={(validCount === 0 && !isAutoFillingAll) || isStoppingBatch}
+              title={
+                isStoppingBatch
+                  ? 'Đang chờ thẻ hiện tại hoàn tất để dừng an toàn...'
+                  : isAutoFillingAll
+                    ? 'Bấm để dừng tiến trình AI Tự điền'
+                    : 'AI Tự điền hàng loạt'
+              }
+              className={`px-2 sm:px-4 py-2 border font-bold rounded-lg flex items-center justify-center gap-2 text-xs sm:text-base shadow-sm transition-all active:scale-95 disabled:opacity-50 ${
+                isStoppingBatch
+                  ? 'bg-amber-100 text-amber-700 border-amber-300 cursor-wait'
+                  : isAutoFillingAll
+                    ? 'bg-orange-100 text-orange-700 border-orange-300 hover:bg-orange-200'
+                    : 'bg-purple-100 text-purple-700 border-purple-200 hover:bg-purple-200'
+              }`}
+            >
+              <Icons.Sparkles
+                size={16}
+                className={`sm:w-[18px] sm:h-[18px] ${
+                  isAutoFillingAll ? 'animate-pulse' : ''
+                }`}
+              />
+              <span className="hidden sm:inline">
+                {isStoppingBatch
+                  ? 'Đang dừng...'
+                  : isAutoFillingAll
+                    ? `Dừng AI (${fillProgress.current}/${fillProgress.total})`
+                    : 'AI Tự điền'}
+              </span>
+              <span className="sm:hidden">
+                {isStoppingBatch
+                  ? 'Dừng...'
+                  : isAutoFillingAll
+                    ? `${fillProgress.current}/${fillProgress.total}`
+                    : 'AI'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteAllClick}
+              disabled={validCount === 0 || isAutoFillingAll}
+              title="Xóa toàn bộ"
+              className="px-2 sm:px-4 py-2 bg-red-100 text-red-600 border border-red-200 font-bold rounded-lg hover:bg-red-200 flex items-center justify-center gap-2 text-xs sm:text-base shadow-sm transition-all active:scale-95 disabled:opacity-50"
+            >
+              <Icons.Trash2 size={16} className="sm:w-[18px] sm:h-[18px]" /> Xóa
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:flex gap-2 w-full sm:w-auto mt-2 sm:mt-0">
+            <button
+              type="button"
+              onClick={() =>
+                onCopy &&
+                onCopy(validEditingItems.map(sanitizeCardForStorage))
+              }
+              disabled={validCount === 0}
+              title="Copy Sheet"
+              className="px-2 sm:px-4 py-2 bg-teal-50 text-teal-700 border border-teal-200 font-bold rounded-lg hover:bg-teal-100 flex items-center justify-center gap-2 text-xs sm:text-base shadow-sm active:scale-95 transition-all disabled:opacity-50"
+            >
+              <Icons.ExternalLink
+                size={16}
+                className="sm:w-[18px] sm:h-[18px]"
+              />{' '}
+              Copy
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={isAutoFillingAll}
+              className="px-2 sm:px-6 py-2 bg-green-600 text-white font-bold rounded-lg shadow-md hover:bg-green-700 flex items-center justify-center gap-2 text-xs sm:text-base active:scale-95 transition-all disabled:opacity-50"
+            >
+              <Icons.Save size={16} className="sm:w-[18px] sm:h-[18px]" />{' '}
+              {t('saveChanges')}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// Gắn vào window để tương thích ngược
+if (typeof window !== 'undefined') {
+  const win = /** @type {any} */ (window);
+  win.ReviewDropdown = ReviewDropdown;
+  win.NotebookModal = NotebookModal;
+}
+
+export default NotebookModal;
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+// END FILE: src/components/modals/NotebookModal.jsx
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// BEGIN FILE [3/3]: src/features/games/ScrambleUI.jsx (1756 lines)
+// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+// ============================================================================
+// FILE 54/85: src/features/games/ScrambleUI.jsx
+// NGUỒN GỐC: tang_5.js (Block 5.3 - Scramble UI V1.10)
+// PHIÊN BẢN: Ver 1.0
+// NGÀY GIỜ NÂNG CẤP: 27/11/2026 - 17:42 (GMT+7)
+// NHIỆM VỤ: Giao diện Cài đặt (ScrambleSetup) và Màn hình chơi chính
+//           (ScramblePlayScreen) cho trò chơi Ghép Câu (Scramble Game).
+//           Nâng cấp Ver 1.0 (Lượt 4.3 — Diệt 1H Radar & 0 Problems tsc):
+//           1. Diệt 1/1 HIGH Radar (R05): Thay localStorage.setItem trần bằng
+//              Utils.safeLocalStorageSet & Utils.safeJsonParse có kiểm duyệt
+//              whitelist cấu hình; bảo lưu 100% chữ ký onStart('scramble', config).
+//           2. Diệt C2, S1, S2 & S5: Chống Double-Submit (khóa nút Kiểm tra,
+//              phím Enter & chạm/kéo thẻ khi gameState.isCorrect !== null);
+//              thêm onDragOver chống biểu tượng cấm Desktop; tách side-effect
+//              triggerAutoSave khỏi setGameState updater; sửa Bookmark sạch
+//              không lưu nhầm từ nhiễu Hard Mode.
+//           3. Diệt S6 & F1..F5: Hủy Loading quay về Menu (không vào Tổng kết
+//              0 điểm); mở khóa nút Kiểm tra & Bỏ qua khỏi Phanh AI (aiWaitTime);
+//              bảng màu tĩnh SCRAMBLE_COLOR_THEMES chống Tailwind JIT purge;
+//              Footer Flex chống đè nút trên Mobile; phím Enter/Escape bảo vệ
+//              bộ gõ IME; Modal A11y (Backdrop 2 nhịp, role="dialog", aria-modal).
+// ============================================================================
+
+import React, { useState, useEffect, useRef } from 'react';
+import { Icons } from '@/components/common/Icons';
+import { MenuToggle } from '@/components/common/Controls';
+import { GlobalLoadingScreen } from '@/components/common/GlobalLoadingScreen';
+import { Utils } from '@/utils/helpers';
+import { getSafeLevelString } from './common/gameHelpers';
+
+// ============================================================================
+// BẢNG MÀU TĨNH CHỐNG TAILWIND JIT PURGE (10 BẢNG MÀU HỆ THỐNG)
+// ============================================================================
+const SCRAMBLE_COLOR_THEMES = {
+  orange: {
+    activeCard: 'border-orange-500 bg-orange-50 shadow-sm',
+    activeIcon: 'text-orange-600',
+    primaryBtn: 'bg-orange-600 hover:bg-orange-700',
+    chunkSelected: 'bg-orange-500 text-white',
+    pageBg: 'bg-orange-50',
+    headerTitle: 'text-orange-700',
+    defBox: 'bg-orange-50 border-orange-400',
+    spinnerBorder: 'border-orange-200 border-t-orange-600',
+    spinnerBox: 'border-orange-100',
+    spinnerText: 'text-orange-700',
+    pauseBtn: 'bg-orange-600'
+  },
+  sky: {
+    activeCard: 'border-sky-500 bg-sky-50 shadow-sm',
+    activeIcon: 'text-sky-600',
+    primaryBtn: 'bg-sky-600 hover:bg-sky-700',
+    chunkSelected: 'bg-sky-500 text-white',
+    pageBg: 'bg-sky-50',
+    headerTitle: 'text-sky-700',
+    defBox: 'bg-sky-50 border-sky-400',
+    spinnerBorder: 'border-sky-200 border-t-sky-600',
+    spinnerBox: 'border-sky-100',
+    spinnerText: 'text-sky-700',
+    pauseBtn: 'bg-sky-600'
+  },
+  red: {
+    activeCard: 'border-red-500 bg-red-50 shadow-sm',
+    activeIcon: 'text-red-600',
+    primaryBtn: 'bg-red-600 hover:bg-red-700',
+    chunkSelected: 'bg-red-500 text-white',
+    pageBg: 'bg-red-50',
+    headerTitle: 'text-red-700',
+    defBox: 'bg-red-50 border-red-400',
+    spinnerBorder: 'border-red-200 border-t-red-600',
+    spinnerBox: 'border-red-100',
+    spinnerText: 'text-red-700',
+    pauseBtn: 'bg-red-600'
+  },
+  indigo: {
+    activeCard: 'border-indigo-500 bg-indigo-50 shadow-sm',
+    activeIcon: 'text-indigo-600',
+    primaryBtn: 'bg-indigo-600 hover:bg-indigo-700',
+    chunkSelected: 'bg-indigo-500 text-white',
+    pageBg: 'bg-indigo-50',
+    headerTitle: 'text-indigo-700',
+    defBox: 'bg-indigo-50 border-indigo-400',
+    spinnerBorder: 'border-indigo-200 border-t-indigo-600',
+    spinnerBox: 'border-indigo-100',
+    spinnerText: 'text-indigo-700',
+    pauseBtn: 'bg-indigo-600'
+  },
+  emerald: {
+    activeCard: 'border-emerald-500 bg-emerald-50 shadow-sm',
+    activeIcon: 'text-emerald-600',
+    primaryBtn: 'bg-emerald-600 hover:bg-emerald-700',
+    chunkSelected: 'bg-emerald-500 text-white',
+    pageBg: 'bg-emerald-50',
+    headerTitle: 'text-emerald-700',
+    defBox: 'bg-emerald-50 border-emerald-400',
+    spinnerBorder: 'border-emerald-200 border-t-emerald-600',
+    spinnerBox: 'border-emerald-100',
+    spinnerText: 'text-emerald-700',
+    pauseBtn: 'bg-emerald-600'
+  },
+  purple: {
+    activeCard: 'border-purple-500 bg-purple-50 shadow-sm',
+    activeIcon: 'text-purple-600',
+    primaryBtn: 'bg-purple-600 hover:bg-purple-700',
+    chunkSelected: 'bg-purple-500 text-white',
+    pageBg: 'bg-purple-50',
+    headerTitle: 'text-purple-700',
+    defBox: 'bg-purple-50 border-purple-400',
+    spinnerBorder: 'border-purple-200 border-t-purple-600',
+    spinnerBox: 'border-purple-100',
+    spinnerText: 'text-purple-700',
+    pauseBtn: 'bg-purple-600'
+  },
+  pink: {
+    activeCard: 'border-pink-500 bg-pink-50 shadow-sm',
+    activeIcon: 'text-pink-600',
+    primaryBtn: 'bg-pink-600 hover:bg-pink-700',
+    chunkSelected: 'bg-pink-500 text-white',
+    pageBg: 'bg-pink-50',
+    headerTitle: 'text-pink-700',
+    defBox: 'bg-pink-50 border-pink-400',
+    spinnerBorder: 'border-pink-200 border-t-pink-600',
+    spinnerBox: 'border-pink-100',
+    spinnerText: 'text-pink-700',
+    pauseBtn: 'bg-pink-600'
+  },
+  cyan: {
+    activeCard: 'border-cyan-500 bg-cyan-50 shadow-sm',
+    activeIcon: 'text-cyan-600',
+    primaryBtn: 'bg-cyan-600 hover:bg-cyan-700',
+    chunkSelected: 'bg-cyan-500 text-white',
+    pageBg: 'bg-cyan-50',
+    headerTitle: 'text-cyan-700',
+    defBox: 'bg-cyan-50 border-cyan-400',
+    spinnerBorder: 'border-cyan-200 border-t-cyan-600',
+    spinnerBox: 'border-cyan-100',
+    spinnerText: 'text-cyan-700',
+    pauseBtn: 'bg-cyan-600'
+  },
+  blue: {
+    activeCard: 'border-blue-500 bg-blue-50 shadow-sm',
+    activeIcon: 'text-blue-600',
+    primaryBtn: 'bg-blue-600 hover:bg-blue-700',
+    chunkSelected: 'bg-blue-500 text-white',
+    pageBg: 'bg-blue-50',
+    headerTitle: 'text-blue-700',
+    defBox: 'bg-blue-50 border-blue-400',
+    spinnerBorder: 'border-blue-200 border-t-blue-600',
+    spinnerBox: 'border-blue-100',
+    spinnerText: 'text-blue-700',
+    pauseBtn: 'bg-blue-600'
+  },
+  slate: {
+    activeCard: 'border-slate-500 bg-slate-50 shadow-sm',
+    activeIcon: 'text-slate-600',
+    primaryBtn: 'bg-slate-700 hover:bg-slate-800',
+    chunkSelected: 'bg-slate-600 text-white',
+    pageBg: 'bg-slate-50',
+    headerTitle: 'text-slate-700',
+    defBox: 'bg-slate-50 border-slate-400',
+    spinnerBorder: 'border-slate-200 border-t-slate-600',
+    spinnerBox: 'border-slate-100',
+    spinnerText: 'text-slate-700',
+    pauseBtn: 'bg-slate-700'
+  }
+};
+
+const VALID_TIME_LIMITS = [20, 30, 60, 90, 120];
+const VALID_INPUT_METHODS = ['tap', 'type', 'voice'];
+
+/**
+ * Lấy bảng màu tĩnh an toàn theo mainColor
+ * @param {string} mainColor
+ */
+const getScrambleTheme = (mainColor) => {
+  return SCRAMBLE_COLOR_THEMES[mainColor] || SCRAMBLE_COLOR_THEMES.orange;
+};
+
+/**
+ * Đọc và kiểm duyệt whitelist cấu hình Ghép Câu an toàn từ LocalStorage
+ * @returns {{
+ *   sourceMode: 'card' | 'ai_pure',
+ *   timerMode: boolean,
+ *   hardMode: boolean,
+ *   aiMode: boolean,
+ *   timeLimit: number,
+ *   inputMethod: 'tap' | 'type' | 'voice',
+ *   autoReadAnswer: boolean,
+ *   suddenDeath: boolean
+ * }}
+ */
+const getSavedScrambleConfig = () => {
+  const raw =
+    Utils && typeof Utils.safeJsonParse === 'function'
+      ? Utils.safeJsonParse('fc_scramble_config', {})
+      : {};
+  const safeObj = raw && typeof raw === 'object' ? raw : {};
+
+  /** @type {'card' | 'ai_pure'} */
+  const sourceMode = safeObj.sourceMode === 'ai_pure' ? 'ai_pure' : 'card';
+  /** @type {'tap' | 'type' | 'voice'} */
+  const rawInput = VALID_INPUT_METHODS.includes(safeObj.inputMethod)
+    ? safeObj.inputMethod
+    : 'tap';
+  const inputMethod = sourceMode === 'ai_pure' ? 'tap' : rawInput;
+  const hardMode = Boolean(safeObj.hardMode);
+  const aiMode =
+    sourceMode === 'card' && hardMode && inputMethod === 'tap'
+      ? Boolean(safeObj.aiMode)
+      : false;
+  const parsedTime = Number(safeObj.timeLimit);
+  const timeLimit = VALID_TIME_LIMITS.includes(parsedTime) ? parsedTime : 60;
+
+  return {
+    sourceMode,
+    timerMode: Boolean(safeObj.timerMode),
+    hardMode,
+    aiMode,
+    timeLimit,
+    inputMethod,
+    autoReadAnswer: Boolean(safeObj.autoReadAnswer),
+    suddenDeath: Boolean(safeObj.suddenDeath)
+  };
+};
+
+/**
+ * Tính màu đồng hồ đếm ngược câu hỏi
+ * @param {number} timeLeft
+ * @param {number} totalLimit
+ * @returns {string}
+ */
+const getScrambleTimerColor = (timeLeft, totalLimit) => {
+  const safeTotal = Number(totalLimit) > 0 ? Number(totalLimit) : 60;
+  const safeTime = Number(timeLeft) >= 0 ? Number(timeLeft) : 0;
+  const ratio = safeTime / safeTotal;
+  if (ratio > 0.6) return 'text-green-600';
+  if (ratio > 0.3) return 'text-orange-500';
+  return 'text-red-600 animate-pulse';
+};
+
+// ============================================================================
+// 1. MÀN HÌNH CÀI ĐẶT (SCRAMBLE SETUP)
+// ============================================================================
+/**
+ * @param {{
+ *   t?: (key: string) => string,
+ *   mainColor?: string,
+ *   onStart?: (gameType: string, config: Record<string, any>) => void,
+ *   onBack?: () => void
+ * }} props
+ */
+export const ScrambleSetup = ({
+  t = undefined,
+  mainColor = 'orange',
+  onStart = undefined,
+  onBack = undefined
+}) => {
+  const theme = getScrambleTheme(mainColor);
+  const [initialConfig] = useState(() => getSavedScrambleConfig());
+
+  const [sourceMode, setSourceMode] = useState(() => initialConfig.sourceMode);
+  const [timerMode, setTimerMode] = useState(() => initialConfig.timerMode);
+  const [hardMode, setHardMode] = useState(() => initialConfig.hardMode);
+  const [aiMode, setAiMode] = useState(() => initialConfig.aiMode);
+  const [timeLimit, setTimeLimit] = useState(() => initialConfig.timeLimit);
+  const [inputMethod, setInputMethod] = useState(
+    () => initialConfig.inputMethod
+  );
+  const [autoReadAnswer, setAutoReadAnswer] = useState(
+    () => initialConfig.autoReadAnswer
+  );
+  const [suddenDeath, setSuddenDeath] = useState(
+    () => initialConfig.suddenDeath
+  );
+
+  const handleStart = () => {
+    const config = {
+      timerMode,
+      hardMode,
+      aiMode:
+        sourceMode === 'card' && hardMode && inputMethod === 'tap'
+          ? aiMode
+          : false,
+      timeLimit,
+      inputMethod,
+      autoReadAnswer,
+      sourceMode,
+      suddenDeath
+    };
+    if (Utils && typeof Utils.safeLocalStorageSet === 'function') {
+      Utils.safeLocalStorageSet('fc_scramble_config', config);
+    }
+    // Bảo lưu 100% hợp đồng 2 tham số với GameView.jsx (Ver 1.4)
+    if (typeof onStart === 'function') {
+      onStart('scramble', config);
+    }
+  };
+
+  /**
+   * @param {boolean} val
+   */
+  const handleHardModeChange = (val) => {
+    setHardMode(val);
+    if (!val) setAiMode(false);
+  };
+
+  const isAiChallengeDisabled =
+    !hardMode || inputMethod !== 'tap' || sourceMode === 'ai_pure';
+
+  return (
+    <div className="relative z-10 flex flex-col items-center w-full max-w-sm h-full animate-in slide-in-from-right-8">
+      <div className="w-full flex items-center justify-between mb-6 shrink-0 mt-2">
+        <button
+          type="button"
+          onClick={onBack}
+          className="p-2 rounded-full hover:bg-gray-100 text-gray-500 transition-colors"
+          title={typeof t === 'function' ? t('backMenu') : 'Quay lại'}
+          aria-label="Quay lại"
+        >
+          <Icons.ChevronLeft size={24} />
+        </button>
+        <h2 className="text-xl font-bold text-gray-800">Cấu hình Ghép Câu</h2>
+        <div className="w-10" />
+      </div>
+
+      <div className="w-full space-y-3 flex-1 overflow-y-auto custom-scrollbar p-1 pb-4">
+        {/* Bảng chọn Nguồn dữ liệu */}
+        <div className="mb-2">
+          <label className="block text-sm font-semibold text-gray-700 mb-2">
+            Nguồn câu hỏi
+          </label>
+          <div className="grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => setSourceMode('card')}
+              className={
+                'p-2 rounded-2xl border-2 flex flex-col items-center gap-1 transition-all hover:scale-105 ' +
+                (sourceMode === 'card'
+                  ? theme.activeCard
+                  : 'border-gray-100 bg-white opacity-60 hover:opacity-100')
+              }
+            >
+              <Icons.Layers
+                size={24}
+                className={
+                  sourceMode === 'card' ? theme.activeIcon : 'text-gray-400'
+                }
+              />
+              <div className="text-center">
+                <div className="font-bold text-gray-800 text-sm">
+                  Thẻ của tôi
+                </div>
+                <div className="text-[10px] text-gray-500">
+                  Ghép câu/từ có sẵn
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSourceMode('ai_pure');
+                setInputMethod('tap');
+                setAiMode(false);
+              }}
+              className={
+                'p-2 rounded-2xl border-2 flex flex-col items-center gap-1 transition-all hover:scale-105 ' +
+                (sourceMode === 'ai_pure'
+                  ? 'border-blue-500 bg-blue-50 shadow-sm'
+                  : 'border-gray-100 bg-white opacity-60 hover:opacity-100')
+              }
+            >
+              <Icons.Sparkles
+                size={24}
+                className={
+                  sourceMode === 'ai_pure' ? 'text-blue-600' : 'text-gray-400'
+                }
+              />
+              <div className="text-center">
+                <div className="font-bold text-gray-800 text-sm">
+                  AI Tự Sinh
+                </div>
+                <div className="text-[10px] text-gray-500">
+                  Tạo câu đố mới vô tận
+                </div>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        {/* Phương thức trả lời */}
+        <div>
+          <label className="block text-sm font-semibold text-gray-700 mb-2 mt-2">
+            Cách trả lời (Chốt khi bắt đầu)
+          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-2">
+            <button
+              type="button"
+              onClick={() => setInputMethod('tap')}
+              className={
+                'p-3 rounded-xl border-2 flex flex-col items-center justify-center text-center transition-all ' +
+                (inputMethod === 'tap'
+                  ? 'border-blue-500 bg-blue-50 text-blue-700 ring-2 ring-blue-200'
+                  : 'border-gray-200 hover:border-blue-300 bg-white text-gray-500')
+              }
+            >
+              <span className="text-2xl mb-1" aria-hidden="true">
+                🖱️
+              </span>
+              <span className="font-bold text-xs">Chạm thẻ</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setInputMethod('type');
+                setAiMode(false);
+              }}
+              className={
+                'p-3 rounded-xl border-2 flex flex-col items-center justify-center text-center transition-all ' +
+                (inputMethod === 'type'
+                  ? 'border-green-500 bg-green-50 text-green-700 ring-2 ring-green-200'
+                  : 'border-gray-200 hover:border-green-300 bg-white text-gray-500')
+              }
+            >
+              <span className="text-2xl mb-1" aria-hidden="true">
+                ⌨️
+              </span>
+              <span className="font-bold text-xs">Gõ phím</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setInputMethod('voice');
+                setAiMode(false);
+              }}
+              className={
+                'p-3 rounded-xl border-2 flex flex-col items-center justify-center text-center transition-all ' +
+                (inputMethod === 'voice'
+                  ? 'border-purple-500 bg-purple-50 text-purple-700 ring-2 ring-purple-200'
+                  : 'border-gray-200 hover:border-purple-300 bg-white text-gray-500')
+              }
+            >
+              <span className="text-2xl mb-1" aria-hidden="true">
+                🎙️
+              </span>
+              <span className="font-bold text-xs">Giọng nói</span>
+            </button>
+          </div>
+        </div>
+
+        <MenuToggle
+          active={autoReadAnswer}
+          setActive={setAutoReadAnswer}
+          icon={Icons.Volume2}
+          color="pink"
+          title="Đọc lại đáp án"
+          subtitle="Tự động đọc to khi ghép đúng"
+          disabled={false}
+          extra={null}
+        />
+
+        <MenuToggle
+          active={hardMode}
+          setActive={handleHardModeChange}
+          icon={Icons.Layers}
+          color="red"
+          title="Chế độ Khó (Hard Mode)"
+          subtitle={
+            hardMode
+              ? inputMethod === 'tap'
+                ? 'Có từ nhiễu & Khóa trợ giúp'
+                : 'Khóa trợ giúp (Không tự đọc)'
+              : inputMethod === 'tap'
+                ? 'Chỉ gồm từ trong câu'
+                : 'Cơ bản (Có hỗ trợ âm thanh)'
+          }
+          disabled={false}
+          extra={null}
+        />
+
+        <MenuToggle
+          active={aiMode}
+          setActive={setAiMode}
+          icon={Icons.Sparkles}
+          color="purple"
+          title="Thử thách AI"
+          subtitle={
+            sourceMode === 'ai_pure'
+              ? '(AI Tự Sinh đã bao gồm bẫy AI)'
+              : !hardMode
+                ? '(Yêu cầu bật Chế độ Khó)'
+                : inputMethod !== 'tap'
+                  ? '(Chỉ hỗ trợ Chạm thẻ)'
+                  : 'AI tạo bẫy ngữ pháp (cho câu văn)'
+          }
+          disabled={isAiChallengeDisabled}
+          extra={null}
+        />
+
+        <MenuToggle
+          active={suddenDeath}
+          setActive={setSuddenDeath}
+          icon={Icons.AlertCircle}
+          color="slate"
+          title="Chế độ Địa ngục"
+          subtitle="Sai 1 lần là mất điểm ngay lập tức"
+          disabled={false}
+          extra={null}
+        />
+
+        <MenuToggle
+          active={timerMode}
+          setActive={setTimerMode}
+          icon={Icons.Clock}
+          color="orange"
+          title="Giới hạn thời gian"
+          subtitle={
+            timerMode
+              ? String(timeLimit) + ' giây / câu'
+              : 'Thoải mái thời gian'
+          }
+          disabled={false}
+          extra={
+            <div className="mt-3 pt-2 border-t border-orange-100 flex justify-between items-center animate-in fade-in">
+              <span className="text-[10px] font-bold text-orange-400 uppercase">
+                Chọn thời gian:
+              </span>
+              <div className="flex gap-1">
+                {VALID_TIME_LIMITS.map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setTimeLimit(sec);
+                    }}
+                    className={
+                      'px-3 py-1 text-xs font-bold rounded-lg border transition-all ' +
+                      (timeLimit === sec
+                        ? 'bg-orange-500 text-white border-orange-500 shadow-md'
+                        : 'bg-white text-gray-500 border-gray-200 hover:bg-orange-50')
+                    }
+                  >
+                    {sec}s
+                  </button>
+                ))}
+              </div>
+            </div>
+          }
+        />
+      </div>
+
+      <div className="w-full mt-2 pt-4 border-t border-gray-100 space-y-3 bg-white pb-safe shrink-0">
+        <button
+          type="button"
+          onClick={handleStart}
+          className={
+            'w-full py-4 text-white rounded-xl font-bold shadow-lg flex items-center justify-center gap-2 active:scale-95 transition-transform ' +
+            theme.primaryBtn
+          }
+        >
+          <Icons.Play size={24} /> BẮT ĐẦU NGAY
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// 2. MÀN HÌNH CHƠI CHÍNH (SCRAMBLE PLAY SCREEN)
+// ============================================================================
+/**
+ * @param {{
+ *   t?: (key: string) => string,
+ *   mainColor?: string,
+ *   lang?: string,
+ *   settings?: Record<string, any>,
+ *   config?: Record<string, any>,
+ *   isPaused?: boolean,
+ *   timerMode?: boolean,
+ *   timeLimit?: number,
+ *   timeLeft?: number,
+ *   time?: number,
+ *   inputMethod?: string,
+ *   isGenerating?: boolean,
+ *   aiCountdown?: number,
+ *   gameState?: Record<string, any>,
+ *   setGameState?: (updater: any) => void,
+ *   onPickChunk?: (chunk: Record<string, any>) => void,
+ *   onUnpickChunk?: (chunk: Record<string, any>) => void,
+ *   stats?: { correct: number, wrong: number },
+ *   difficulty?: string,
+ *   inputBuffer?: string,
+ *   setInputBuffer?: (val: string) => void,
+ *   typeInputRef?: React.RefObject<HTMLInputElement>,
+ *   isListening?: boolean,
+ *   showExplainModal?: boolean,
+ *   setShowExplainModal?: (val: boolean) => void,
+ *   aiExplanation?: string | null,
+ *   isAiExplaining?: boolean,
+ *   onBack?: () => void,
+ *   onEndGame?: (stats?: Record<string, any>) => void,
+ *   onPause?: () => void,
+ *   onPlay?: (text: string) => void,
+ *   onBookmark?: (payload: Record<string, any>) => void,
+ *   triggerAutoSave?: () => void,
+ *   checkAnswer?: () => void,
+ *   toggleMic?: () => void,
+ *   handleSkip?: (isTimeout?: boolean) => void,
+ *   onDragStart?: (e: any, idx: number) => void,
+ *   onDragEnter?: (e: any, idx: number) => void,
+ *   onDragEnd?: (e: any) => void,
+ *   onTouchStart?: (e: any, idx: number) => void,
+ *   onTouchMove?: (e: any) => void,
+ *   onTouchEnd?: (e: any) => void,
+ *   handleExplain?: () => void,
+ *   nextRound?: () => void,
+ *   isBookmarked?: boolean,
+ *   handleAddPunctuation?: (punct: string) => void,
+ *   resultTimer?: number,
+ *   isResultPaused?: boolean,
+ *   toggleResultPause?: () => void,
+ *   queueLength?: number,
+ *   aiWaitTime?: number
+ * }} props
+ */
+export const ScramblePlayScreen = ({
+  t = undefined,
+  mainColor = 'orange',
+  lang = 'en',
+  settings = undefined,
+  config = undefined,
+  isPaused = false,
+  timerMode = false,
+  timeLimit = 60,
+  timeLeft = 60,
+  time = 0,
+  inputMethod = 'tap',
+  isGenerating = false,
+  aiCountdown = 0,
+  gameState = undefined,
+  setGameState = undefined,
+  onPickChunk = undefined,
+  onUnpickChunk = undefined,
+  stats = { correct: 0, wrong: 0 },
+  difficulty = 'easy',
+  inputBuffer = '',
+  setInputBuffer = undefined,
+  typeInputRef = undefined,
+  isListening = false,
+  showExplainModal = false,
+  setShowExplainModal = undefined,
+  aiExplanation = null,
+  isAiExplaining = false,
+  onBack = undefined,
+  onEndGame = undefined,
+  onPause = undefined,
+  onPlay = undefined,
+  onBookmark = undefined,
+  triggerAutoSave = undefined,
+  checkAnswer = undefined,
+  toggleMic = undefined,
+  handleSkip = undefined,
+  onDragStart = undefined,
+  onDragEnter = undefined,
+  onDragEnd = undefined,
+  onTouchStart = undefined,
+  onTouchMove = undefined,
+  onTouchEnd = undefined,
+  handleExplain = undefined,
+  nextRound = undefined,
+  isBookmarked = false,
+  handleAddPunctuation = undefined,
+  resultTimer = 0,
+  isResultPaused = false,
+  toggleResultPause = undefined,
+  queueLength = 0,
+  aiWaitTime = 0
+}) => {
+  const [showConfirmEnd, setShowConfirmEnd] = useState(false);
+  const backdropMouseDownRef = useRef(false);
+  /** @type {React.MutableRefObject<any>} */
+  const fallbackSaveTimerRef = useRef(null);
+
+  const theme = getScrambleTheme(mainColor);
+  const safeGameState = gameState || {
+    origin: null,
+    chunks: [],
+    userAnswer: [],
+    isCorrect: null,
+    attempts: 0,
+    isAiGenerated: false
+  };
+  const safeStats = {
+    correct: Number(stats?.correct) || 0,
+    wrong: Number(stats?.wrong) || 0
+  };
+  const safeTime = Number(time) || 0;
+  const safeQueueLen = Number(queueLength) || 0;
+  const safeAiWait = Number(aiWaitTime) || 0;
+  const safeBuffer = typeof inputBuffer === 'string' ? inputBuffer : '';
+  const safeUserAnswer = Array.isArray(safeGameState.userAnswer)
+    ? safeGameState.userAnswer
+    : [];
+  const safeChunks = Array.isArray(safeGameState.chunks)
+    ? safeGameState.chunks
+    : [];
+
+  const totalPlayed = safeStats.correct + safeStats.wrong;
+  const accuracy =
+    totalPlayed > 0 ? Math.round((safeStats.correct / totalPlayed) * 100) : 0;
+
+  const isRoundSettled =
+    safeGameState.isCorrect === true ||
+    (safeGameState.isCorrect === false &&
+      (Number(safeGameState.attempts) || 0) >= 3);
+  const isInteractionLocked =
+    isPaused || isGenerating || safeGameState.isCorrect !== null;
+
+  const containerWidthClass = 'max-w-5xl';
+  const safeLevelStr = getSafeLevelString(config?.level, '');
+  const formattedLevelLabel =
+    config?.sourceMode === 'ai_pure' && safeLevelStr
+      ? safeLevelStr.replace(/^(en|zh)_/i, '').replace(/level_/i, 'LEVEL ').replace(/_/g, ' ').toUpperCase()
+      : '';
+
+  // Dọn timer auto-save dự phòng khi unmount
+  useEffect(() => {
+    return () => {
+      if (fallbackSaveTimerRef.current) {
+        clearTimeout(fallbackSaveTimerRef.current);
+        fallbackSaveTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Phím Escape đóng Modal Xác nhận hoặc Modal Giải thích (bảo vệ bộ gõ IME)
+  useEffect(() => {
+    if (!showConfirmEnd && !showExplainModal) return undefined;
+    /**
+     * @param {KeyboardEvent} e
+     */
+    const handleKeyDown = (e) => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      if (showConfirmEnd) {
+        setShowConfirmEnd(false);
+      } else if (showExplainModal && typeof setShowExplainModal === 'function') {
+        setShowExplainModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showConfirmEnd, showExplainModal, setShowExplainModal]);
+
+  const scheduleFallbackSave = () => {
+    if (typeof triggerAutoSave !== 'function') return;
+    if (fallbackSaveTimerRef.current) {
+      clearTimeout(fallbackSaveTimerRef.current);
+    }
+    fallbackSaveTimerRef.current = setTimeout(() => {
+      fallbackSaveTimerRef.current = null;
+      triggerAutoSave();
+    }, 150);
+  };
+
+  /**
+   * Bấm chọn mảnh từ ở kho dưới đưa lên ô ghép (Diệt C2 — không side-effect trong updater)
+   * @param {Record<string, any>} chunk
+   */
+  const handleSelectChunkFromPool = (chunk) => {
+    if (isInteractionLocked || !chunk) return;
+    if (typeof onPickChunk === 'function') {
+      onPickChunk(chunk);
+      return;
+    }
+    if (typeof setGameState === 'function') {
+      setGameState((p) => ({
+        ...p,
+        userAnswer: [...(Array.isArray(p.userAnswer) ? p.userAnswer : []), chunk],
+        chunks: (Array.isArray(p.chunks) ? p.chunks : []).filter(
+          (c) => c.id !== chunk.id
+        )
+      }));
+      scheduleFallbackSave();
+    }
+  };
+
+  /**
+   * Bấm gỡ mảnh từ từ ô ghép trả về kho dưới (Diệt C2 — khóa khi chốt kết quả)
+   * @param {Record<string, any>} chunk
+   */
+  const handleRemoveChunkFromAnswer = (chunk) => {
+    if (isInteractionLocked || !chunk) return;
+    if (typeof onUnpickChunk === 'function') {
+      onUnpickChunk(chunk);
+      return;
+    }
+    if (typeof setGameState === 'function') {
+      setGameState((p) => ({
+        ...p,
+        userAnswer: (Array.isArray(p.userAnswer) ? p.userAnswer : []).filter(
+          (c) => c.id !== chunk.id
+        ),
+        chunks: chunk.isPunct
+          ? Array.isArray(p.chunks)
+            ? p.chunks
+            : []
+          : [...(Array.isArray(p.chunks) ? p.chunks : []), chunk]
+      }));
+      scheduleFallbackSave();
+    }
+  };
+
+  /**
+   * Lưu Sổ tay sạch: dùng đúng câu gốc thay vì nhặt từ nhiễu Hard Mode (Diệt S5)
+   * @param {React.MouseEvent} e
+   */
+  const handleCleanBookmark = (e) => {
+    e.stopPropagation();
+    if (typeof onBookmark !== 'function' || !safeGameState.origin?.term) return;
+    const cleanTerm = String(safeGameState.origin.term).trim();
+    const cleanDef = String(safeGameState.origin.definition || '').trim();
+    onBookmark({
+      isSmartTarget: true,
+      display: cleanTerm,
+      save: cleanTerm,
+      analysis: cleanDef,
+      lang: lang === 'zh' ? 'zh' : 'en'
+    });
+  };
+
+  /**
+   * Render từng mảnh từ (chống Tailwind JIT purge)
+   * @param {Record<string, any>} chunk
+   * @param {boolean} isFromPool
+   */
+  const renderChunk = (chunk, isFromPool) => {
+    const isSpace = chunk.text === ' ';
+    const isPunct = Boolean(chunk.isPunct);
+    const fontFamily =
+      Utils && typeof Utils.getFontFamily === 'function'
+        ? Utils.getFontFamily(settings)
+        : 'inherit';
+
+    return (
+      <div
+        style={{
+          touchAction: 'none',
+          fontFamily,
+          fontWeight: settings?.fontWeight || 'bold',
+          fontSize: settings?.fontSize
+            ? String(settings.fontSize) + 'rem'
+            : '1.5rem'
+        }}
+        className={
+          'px-3 py-1.5 rounded-lg shadow transition-all select-none ' +
+          (isSpace
+            ? 'bg-gray-200 border-2 border-dashed border-gray-400 text-transparent min-w-[30px] flex justify-center items-center'
+            : isFromPool
+              ? 'bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 ' +
+                (isInteractionLocked ? 'cursor-not-allowed opacity-70' : 'cursor-pointer')
+              : isPunct
+                ? 'bg-gray-700 text-white ' +
+                  (isInteractionLocked
+                    ? 'cursor-default opacity-80'
+                    : 'cursor-grab active:cursor-grabbing')
+                : theme.chunkSelected +
+                  ' ' +
+                  (isInteractionLocked
+                    ? 'cursor-default opacity-85'
+                    : 'cursor-grab active:cursor-grabbing'))
+        }
+      >
+        {isSpace ? '␣' : chunk.text}
+      </div>
+    );
+  };
+
+  // Màn hình chờ khởi tạo (Diệt S6: Bấm Hủy quay về Menu thay vì Tổng kết 0 điểm)
+  if (isGenerating && (!safeGameState.origin || aiCountdown > 0)) {
+    if (config?.sourceMode === 'card' && !config?.aiMode) {
+      return (
+        <div className="w-full h-full bg-gray-50 flex items-center justify-center pointer-events-none" />
+      );
+    }
+    return (
+      <GlobalLoadingScreen
+        duration={aiCountdown > 0 ? aiCountdown : 0}
+        onComplete={() => {}}
+        onCancel={() => {
+          if (typeof onBack === 'function') {
+            onBack();
+          } else if (typeof onEndGame === 'function') {
+            onEndGame({ ...safeStats, time: safeTime });
+          }
+        }}
+        queueLength={safeQueueLen}
+        text={
+          config?.sourceMode === 'ai_pure'
+            ? 'AI đang sáng tác câu đố...'
+            : 'Đang thiết lập trò chơi...'
+        }
+        subText=""
+        mainColor={mainColor}
+        levelStr={formattedLevelLabel}
+      />
+    );
+  }
+
+  // Fallback khẩn cấp khi không tải được dữ liệu
+  if (!isGenerating && !safeGameState.origin) {
+    return (
+      <div className="w-full h-full bg-gray-50 rounded-2xl shadow-xl flex flex-col border-2 border-gray-200 items-center justify-center animate-in fade-in p-6 text-center">
+        <Icons.AlertCircle size={48} className="text-red-500 mb-4" />
+        <h3 className="text-xl font-bold text-gray-800 mb-2">
+          Lỗi nạp dữ liệu
+        </h3>
+        <p className="text-gray-600 mb-6 text-sm max-w-sm">
+          Hệ thống không thể tải được câu hỏi. Vui lòng kiểm tra lại kết nối
+          mạng hoặc thử lại.
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            if (typeof onEndGame === 'function') {
+              onEndGame({ ...safeStats, time: safeTime });
+            } else if (typeof onBack === 'function') {
+              onBack();
+            }
+          }}
+          className="px-6 py-3 bg-red-600 text-white font-bold rounded-xl shadow-lg hover:bg-red-700 transition-colors"
+        >
+          Thoát về Menu
+        </button>
+      </div>
+    );
+  }
+
+  const fontFamily =
+    Utils && typeof Utils.getFontFamily === 'function'
+      ? Utils.getFontFamily(settings)
+      : 'inherit';
+  const canCheckAnswer =
+    !isInteractionLocked &&
+    (safeUserAnswer.length > 0 || safeBuffer.trim().length > 0);
+  const canSkipQuestion = !isInteractionLocked;
+
+  return (
+    <div
+      className={
+        'w-full h-full flex flex-col items-center rounded-2xl shadow-xl border-2 border-gray-200 overflow-hidden relative animate-in ' +
+        theme.pageBg
+      }
+    >
+      {/* POPUP Xác nhận thoát Game (A11y + Backdrop 2 nhịp) */}
+      {showConfirmEnd && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="scramble-confirm-end-title"
+          onMouseDown={(e) => {
+            backdropMouseDownRef.current =
+              e.button === 0 && e.target === e.currentTarget;
+          }}
+          onClick={(e) => {
+            if (
+              backdropMouseDownRef.current &&
+              e.target === e.currentTarget
+            ) {
+              setShowConfirmEnd(false);
+            }
+            backdropMouseDownRef.current = false;
+          }}
+          className="absolute inset-0 z-[100] bg-black/40 backdrop-blur-sm flex items-center justify-center animate-in fade-in p-4"
+        >
+          <div className="bg-white p-6 rounded-2xl shadow-2xl max-w-sm w-full text-center border-2 border-red-100 flex flex-col items-center">
+            <div className="w-16 h-16 bg-red-100 text-red-500 rounded-full flex items-center justify-center mb-4">
+              <Icons.AlertCircle size={32} />
+            </div>
+            <h3
+              id="scramble-confirm-end-title"
+              className="text-xl font-black text-gray-800 mb-2"
+            >
+              Kết thúc sớm?
+            </h3>
+            <p className="text-gray-600 text-sm mb-6">
+              Tiến trình của câu hỏi hiện tại sẽ không được lưu lại. Bạn có chắc
+              chắn muốn thoát?
+            </p>
+            <div className="flex w-full gap-3">
+              <button
+                type="button"
+                onClick={() => setShowConfirmEnd(false)}
+                className="flex-1 py-3 bg-gray-100 text-gray-700 font-bold rounded-xl hover:bg-gray-200 transition-colors"
+              >
+                Chơi tiếp
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowConfirmEnd(false);
+                  if (typeof onEndGame === 'function') {
+                    onEndGame({ ...safeStats, time: safeTime });
+                  }
+                }}
+                className="flex-1 py-3 bg-red-600 text-white font-bold rounded-xl hover:bg-red-700 transition-colors shadow-lg shadow-red-200"
+              >
+                Thoát ngay
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cơ chế JIT/Lazy Load mượt mà */}
+      {isGenerating && safeGameState.origin && (
+        <div className="absolute inset-0 z-[150] bg-white/30 backdrop-blur-[2px] flex items-center justify-center animate-in fade-in duration-300">
+          <div
+            className={
+              'px-5 py-3 bg-white rounded-2xl shadow-xl border-2 flex items-center gap-3 ' +
+              theme.spinnerBox
+            }
+          >
+            <div
+              className={
+                'w-5 h-5 border-4 rounded-full animate-spin ' +
+                theme.spinnerBorder
+              }
+            />
+            <span className={'font-bold text-sm ' + theme.spinnerText}>
+              AI đang dịch câu mới...
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Màn hình Tạm dừng */}
+      {isPaused && (
+        <div className="absolute inset-0 z-40 bg-white/60 backdrop-blur-sm flex flex-col items-center justify-center animate-in fade-in">
+          <div className="bg-white p-6 rounded-2xl shadow-2xl border-2 border-gray-100 flex flex-col items-center gap-4">
+            <h3 className="text-2xl font-black text-gray-700 tracking-widest uppercase">
+              TẠM DỪNG
+            </h3>
+            <button
+              type="button"
+              onClick={onPause}
+              aria-label="Tiếp tục chơi"
+              className={
+                'w-16 h-16 rounded-full text-white flex items-center justify-center shadow-lg hover:scale-110 transition-transform ' +
+                theme.pauseBtn
+              }
+            >
+              <Icons.Play size={32} fill="currentColor" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* HEADER */}
+      <div className="w-full bg-white border-b p-3 flex justify-between items-center z-10 shadow-sm">
+        <div className="flex items-center gap-2 w-1/4">
+          <button
+            type="button"
+            onClick={onBack}
+            className="text-gray-500 hover:text-gray-700 flex items-center gap-1 font-bold text-sm bg-gray-50 px-2 py-1.5 rounded-lg border border-gray-200 hover:bg-gray-100 transition-colors"
+            title={typeof t === 'function' ? t('backMenu') : 'Quay lại Menu'}
+          >
+            <Icons.ChevronLeft size={18} />
+            <span className="hidden sm:inline">
+              {typeof t === 'function' ? t('backMenu') : 'Menu'}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex-1 text-center flex flex-col items-center">
+          <h2
+            className={
+              'font-black text-lg tracking-tight uppercase ' + theme.headerTitle
+            }
+          >
+            {typeof t === 'function' ? t('modeScramble') : 'Ghép Câu'}
+          </h2>
+          {timerMode && (
+            <span
+              className={
+                'text-[11px] font-mono font-bold flex items-center gap-1 bg-gray-50 px-2 py-0.5 rounded-full mt-0.5 border border-gray-200 ' +
+                getScrambleTimerColor(timeLeft, timeLimit)
+              }
+            >
+              <Icons.Clock size={12} /> {timeLeft}s
+            </span>
+          )}
+        </div>
+
+        <div className="w-1/4 flex justify-end items-center gap-2">
+          {safeTime > 0 && (
+            <span className="hidden sm:inline-block text-xs font-mono font-bold text-gray-500 bg-gray-50 border border-gray-200 px-2 py-1 rounded-lg">
+              {safeTime}s
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* KHU VỰC THÔNG TIN & THỐNG KÊ */}
+      <div className="flex-1 w-full overflow-y-auto custom-scrollbar p-4 flex flex-col items-center gap-4">
+        <div
+          className={
+            'w-full flex justify-between items-center gap-2 flex-wrap transition-all duration-300 ' +
+            containerWidthClass
+          }
+        >
+          <div className="flex gap-2 text-xs font-bold items-center">
+            <span className="text-green-600 bg-green-100 px-2 py-1 rounded border border-green-200 flex items-center gap-1">
+              <Icons.CheckCircle size={14} /> {safeStats.correct}
+            </span>
+            <span className="text-red-500 bg-red-100 px-2 py-1 rounded border border-red-200 flex items-center gap-1">
+              <Icons.X size={14} /> {safeStats.wrong}
+            </span>
+            <span className="text-blue-600 bg-blue-50 px-2 py-1 rounded border border-blue-100 flex items-center gap-1">
+              🎯 {accuracy}%
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap justify-end">
+            {/* Nhãn nguồn gốc */}
+            {safeGameState.origin?._isRescued || safeGameState._isRescued ? (
+              <span
+                className="text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 shadow-sm bg-orange-100 text-orange-700 border border-orange-200"
+                title="Sử dụng dữ liệu dự phòng do mất kết nối"
+              >
+                <Icons.AlertCircle size={12} className="text-orange-500" />{' '}
+                Nguồn: Dự phòng
+              </span>
+            ) : safeGameState.isAiGenerated ? (
+              <span
+                className="text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 shadow-sm bg-indigo-100 text-indigo-700 border border-indigo-200"
+                title="Câu hỏi được tạo bởi AI"
+              >
+                <Icons.Sparkles size={12} className="text-indigo-500" /> Nguồn:
+                AI
+              </span>
+            ) : (
+              <span
+                className="text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 shadow-sm bg-slate-100 text-slate-600 border border-slate-200"
+                title="Trích xuất từ Bộ thẻ"
+              >
+                <Icons.Layers size={12} className="text-slate-400" /> Nguồn:
+                Thẻ gốc
+              </span>
+            )}
+
+            {/* Băng đạn AI */}
+            {(config?.aiMode || config?.sourceMode === 'ai_pure') &&
+              safeQueueLen > 0 && (
+                <span
+                  className="text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 shadow-sm bg-blue-50 text-blue-600 border border-blue-200"
+                  title={'Đã nạp sẵn ' + String(safeQueueLen) + ' vòng'}
+                >
+                  <Icons.Database size={12} className="text-blue-500" /> Đã nạp:{' '}
+                  {safeQueueLen}
+                </span>
+              )}
+
+            {/* Phanh AI (Hiển thị cả trên Mobile) */}
+            {safeAiWait > 0 && (
+              <span
+                className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 shadow-sm bg-indigo-50 text-indigo-600 border border-indigo-200 animate-pulse"
+                title="Thời gian chờ an toàn cho câu tiếp theo"
+              >
+                <Icons.Clock size={12} className="text-indigo-500" />{' '}
+                {safeAiWait}s
+              </span>
+            )}
+
+            {/* Huy hiệu Sudden Death */}
+            {config?.suddenDeath && (
+              <span
+                className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 shadow-sm bg-slate-100 text-slate-700 border border-slate-300"
+                title="Chế độ Địa ngục: Sai 1 lần mất điểm"
+              >
+                <Icons.AlertCircle size={12} className="text-slate-600" /> Địa
+                ngục
+              </span>
+            )}
+
+            <span
+              className={
+                'text-[10px] px-3 py-1 rounded-full font-bold uppercase tracking-wider shadow-sm cursor-default ' +
+                (inputMethod === 'tap'
+                  ? 'bg-blue-100 text-blue-700 border border-blue-200'
+                  : inputMethod === 'type'
+                    ? 'bg-green-100 text-green-700 border border-green-200'
+                    : 'bg-purple-100 text-purple-700 border border-purple-200')
+              }
+            >
+              {inputMethod === 'tap'
+                ? '🖱️ Chạm & Ghép'
+                : inputMethod === 'type'
+                  ? '⌨️ Gõ phím'
+                  : '🎙️ Giọng nói'}
+            </span>
+          </div>
+        </div>
+
+        {/* KHUNG CHÍNH */}
+        <div
+          className={
+            'w-full bg-white rounded-2xl shadow-sm border border-gray-100 p-5 md:p-6 transition-all duration-300 ' +
+            containerWidthClass
+          }
+        >
+          <div
+            className={
+              'p-4 border-l-4 mb-6 rounded-xl italic text-gray-700 text-center shadow-inner ' +
+              theme.defBox
+            }
+            style={{
+              fontSize: settings?.backFontSize
+                ? String(settings.backFontSize) + 'rem'
+                : '0.875rem',
+              fontWeight: settings?.fontWeight || 'normal',
+              fontFamily: 'inherit'
+            }}
+          >
+            &ldquo;{safeGameState.origin?.definition || ''}&rdquo;
+          </div>
+
+          {safeGameState.isCorrect === false &&
+            (Number(safeGameState.attempts) || 0) >= 3 && (
+              <div className="w-full mb-6 p-5 border-2 border-green-400 bg-green-50 rounded-2xl flex flex-col items-center justify-center animate-in zoom-in shadow-sm">
+                <span className="text-xs font-bold text-green-600 uppercase tracking-wider mb-2 flex items-center gap-1">
+                  <Icons.CheckCircle size={14} /> Đáp án chính xác
+                </span>
+                <span
+                  className="text-xl md:text-2xl font-bold text-green-900 text-center leading-relaxed"
+                  style={{ fontFamily }}
+                >
+                  {safeGameState.origin?.term}
+                </span>
+              </div>
+            )}
+
+          {/* Phương thức 1: Chạm & Kéo thả thẻ từ */}
+          {inputMethod === 'tap' && (
+            <div className="w-full flex flex-col gap-5">
+              {/* Khu vực Nhận Đáp Án */}
+              <div
+                onDragOver={(e) => {
+                  if (!isInteractionLocked) e.preventDefault();
+                }}
+                className={
+                  'min-h-[120px] border-2 border-dashed rounded-2xl p-4 flex flex-wrap items-center gap-2 transition-colors ' +
+                  (safeGameState.isCorrect === true
+                    ? 'bg-green-50 border-green-400 shadow-inner'
+                    : safeGameState.isCorrect === false
+                      ? 'bg-red-50 border-red-400 shadow-inner'
+                      : 'bg-gray-50 border-gray-300')
+                }
+              >
+                {safeUserAnswer.map((chunk, idx) => (
+                  <div
+                    key={chunk.id}
+                    data-drag-index={idx}
+                    draggable={!isInteractionLocked}
+                    onDragStart={(e) =>
+                      !isInteractionLocked &&
+                      typeof onDragStart === 'function' &&
+                      onDragStart(e, idx)
+                    }
+                    onDragOver={(e) => {
+                      if (!isInteractionLocked) e.preventDefault();
+                    }}
+                    onDragEnter={(e) =>
+                      !isInteractionLocked &&
+                      typeof onDragEnter === 'function' &&
+                      onDragEnter(e, idx)
+                    }
+                    onDragEnd={(e) =>
+                      typeof onDragEnd === 'function' && onDragEnd(e)
+                    }
+                    onTouchStart={(e) =>
+                      !isInteractionLocked &&
+                      typeof onTouchStart === 'function' &&
+                      onTouchStart(e, idx)
+                    }
+                    onTouchMove={(e) =>
+                      !isInteractionLocked &&
+                      typeof onTouchMove === 'function' &&
+                      onTouchMove(e)
+                    }
+                    onTouchEnd={(e) =>
+                      typeof onTouchEnd === 'function' && onTouchEnd(e)
+                    }
+                    onClick={() => handleRemoveChunkFromAnswer(chunk)}
+                  >
+                    {renderChunk(chunk, false)}
+                  </div>
+                ))}
+                {safeUserAnswer.length === 0 && (
+                  <span className="w-full text-center text-gray-300 font-bold uppercase tracking-widest text-sm pointer-events-none">
+                    Khu vực ghép câu
+                  </span>
+                )}
+              </div>
+
+              {/* Thanh Dấu Câu */}
+              <div className="flex justify-center items-center gap-2 bg-white border border-gray-100 p-2 rounded-xl shadow-sm">
+                <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mr-1">
+                  Dấu câu:
+                </span>
+                {['.', ',', ':', '?', '!'].map((punct) => (
+                  <button
+                    key={punct}
+                    type="button"
+                    onClick={() =>
+                      !isInteractionLocked &&
+                      typeof handleAddPunctuation === 'function' &&
+                      handleAddPunctuation(punct)
+                    }
+                    disabled={isInteractionLocked}
+                    className="w-10 h-10 flex items-center justify-center rounded-lg bg-gray-50 text-gray-700 font-bold border border-gray-200 hover:bg-gray-100 hover:border-gray-300 shadow-sm disabled:opacity-50 transition-colors"
+                    style={{
+                      fontFamily,
+                      fontSize: '1.25rem'
+                    }}
+                  >
+                    {punct}
+                  </button>
+                ))}
+              </div>
+
+              {/* Khu vực Chọn Từ */}
+              <div className="flex flex-wrap justify-center gap-2.5 min-h-[80px] p-4 bg-gray-50 rounded-2xl border border-gray-100 shadow-inner">
+                {safeChunks.map((chunk) => (
+                  <div
+                    key={chunk.id}
+                    onClick={() => handleSelectChunkFromPool(chunk)}
+                  >
+                    {renderChunk(chunk, true)}
+                  </div>
+                ))}
+                {safeChunks.length === 0 && (
+                  <span className="w-full text-center text-gray-300 font-medium italic text-sm pt-2">
+                    Đã dùng hết từ
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Phương thức 2: Gõ bàn phím (bảo vệ bộ gõ IME & chống Double-Submit S1) */}
+          {inputMethod === 'type' && (
+            <div className="w-full flex flex-col items-center gap-4 animate-in slide-in-from-bottom-4">
+              <input
+                ref={typeInputRef}
+                type="text"
+                autoFocus
+                value={safeBuffer}
+                onChange={(e) =>
+                  typeof setInputBuffer === 'function' &&
+                  setInputBuffer(e.target.value)
+                }
+                onKeyDown={(e) => {
+                  if (
+                    e.key === 'Enter' &&
+                    !e.nativeEvent?.isComposing &&
+                    canCheckAnswer &&
+                    typeof checkAnswer === 'function'
+                  ) {
+                    e.preventDefault();
+                    checkAnswer();
+                  }
+                }}
+                className={
+                  'w-full p-6 text-center border-4 rounded-2xl outline-none transition-colors shadow-inner ' +
+                  (safeGameState.isCorrect === true
+                    ? 'bg-green-50 border-green-400 text-green-700'
+                    : safeGameState.isCorrect === false
+                      ? 'bg-red-50 border-red-400 text-red-700'
+                      : 'bg-gray-50 border-blue-200 focus:border-blue-500 text-gray-800')
+                }
+                placeholder="Gõ lại câu bằng bàn phím..."
+                style={{
+                  fontFamily,
+                  fontWeight: settings?.fontWeight || 'bold',
+                  fontSize: settings?.fontSize
+                    ? String(settings.fontSize) + 'rem'
+                    : '1.875rem'
+                }}
+                disabled={isInteractionLocked}
+              />
+              <p className="text-xs text-gray-400">
+                Ấn phím{' '}
+                <kbd className="bg-gray-100 px-2 py-1 rounded border shadow-sm">
+                  Enter
+                </kbd>{' '}
+                để kiểm tra
+              </p>
+            </div>
+          )}
+
+          {/* Phương thức 3: Nhận diện giọng nói */}
+          {inputMethod === 'voice' && (
+            <div className="w-full flex flex-col items-center gap-4 animate-in zoom-in">
+              <div
+                className={
+                  'w-full min-h-[120px] border-4 rounded-2xl outline-none transition-colors shadow-inner flex flex-col items-center justify-center p-6 text-center ' +
+                  (safeGameState.isCorrect === true
+                    ? 'bg-green-50 border-green-400 text-green-700'
+                    : safeGameState.isCorrect === false
+                      ? 'bg-red-50 border-red-400 text-red-700'
+                      : 'bg-gray-50 border-purple-200 text-gray-800')
+                }
+              >
+                <span
+                  style={{
+                    fontFamily,
+                    fontWeight: settings?.fontWeight || 'bold',
+                    fontSize: settings?.fontSize
+                      ? String(settings.fontSize) + 'rem'
+                      : '1.5rem'
+                  }}
+                >
+                  {safeBuffer || (
+                    <span className="text-gray-400 italic text-base">
+                      Nhấn Micro và bắt đầu đọc...
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="flex flex-col items-center w-full mt-2">
+                <button
+                  type="button"
+                  onClick={toggleMic}
+                  disabled={isInteractionLocked}
+                  aria-label={isListening ? 'Dừng thu âm' : 'Bắt đầu thu âm'}
+                  className={
+                    'w-20 h-20 rounded-full border-4 flex items-center justify-center shadow-lg outline-none transition-all duration-300 disabled:opacity-50 ' +
+                    (isListening
+                      ? 'bg-red-50 border-red-200 text-red-500 animate-pulse scale-110 shadow-red-200'
+                      : 'bg-purple-50 border-purple-200 text-purple-600 hover:bg-purple-100 hover:scale-105 hover:shadow-purple-200')
+                  }
+                >
+                  {isListening ? (
+                    <Icons.Square size={32} fill="currentColor" />
+                  ) : (
+                    <Icons.Mic size={32} />
+                  )}
+                </button>
+                <p
+                  className={
+                    'font-bold mt-3 text-center text-sm ' +
+                    (isListening
+                      ? 'text-red-500 animate-pulse'
+                      : 'text-gray-500')
+                  }
+                >
+                  {isListening
+                    ? 'Đang lắng nghe (Chạm để Dừng)...'
+                    : 'Chạm Micro để đọc'}
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Nút nghe gợi ý sau 2 lần sai (Ở chế độ thường) */}
+        {(Number(safeGameState.attempts) || 0) >= 2 &&
+          difficulty !== 'hard' &&
+          safeGameState.origin?.term && (
+            <div
+              className={
+                'flex w-full justify-center mt-2 animate-in slide-in-from-top-2 transition-all duration-300 ' +
+                containerWidthClass
+              }
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  typeof onPlay === 'function' &&
+                  onPlay(safeGameState.origin.term)
+                }
+                className="px-6 py-2.5 flex items-center gap-2 bg-yellow-50 text-yellow-700 border border-yellow-200 rounded-full shadow-sm hover:bg-yellow-100 font-bold transition-transform hover:scale-105 disabled:opacity-50"
+                disabled={isPaused}
+              >
+                <Icons.Volume2 size={20} /> Nghe lại đáp án
+              </button>
+            </div>
+          )}
+      </div>
+
+      {/* FOOTER ĐIỀU KHIỂN (Flex chuẩn chống đè nút trên Mobile) */}
+      <div className="w-full p-3 sm:p-4 bg-white border-t border-gray-200 shrink-0 flex items-center justify-between gap-2 sm:gap-3 z-30 pb-safe shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)]">
+        {/* Nút Kết thúc */}
+        <button
+          type="button"
+          onClick={() => setShowConfirmEnd(true)}
+          className="shrink-0 text-red-500 hover:text-red-700 font-bold text-xs flex items-center gap-1 transition-colors px-2 py-2 hover:bg-red-50 rounded-lg"
+          title="Kết thúc"
+          aria-label="Kết thúc ván chơi"
+        >
+          <Icons.X size={16} />{' '}
+          <span className="hidden sm:inline">Kết thúc</span>
+        </button>
+
+        {/* Khu vực điều khiển chính */}
+        <div className="flex-1 flex justify-end max-w-xl">
+          {isRoundSettled ? (
+            <div className="w-full flex gap-1.5 sm:gap-2.5">
+              <button
+                type="button"
+                onClick={handleExplain}
+                disabled={isPaused || isGenerating}
+                className="flex-1 py-3 px-2 bg-blue-50 text-blue-700 border border-blue-200 rounded-xl font-bold text-xs sm:text-sm hover:bg-blue-100 transition-colors flex items-center justify-center gap-1 shadow-sm disabled:opacity-50"
+                title="Phân tích ngữ pháp"
+              >
+                <Icons.BookOpen size={16} className="shrink-0" />
+                <span className="hidden sm:inline">Giải thích</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  typeof toggleResultPause === 'function' && toggleResultPause()
+                }
+                className={
+                  'flex-1 py-3 px-2 font-bold text-xs sm:text-sm rounded-xl border-2 transition-all flex items-center justify-center gap-1 ' +
+                  (isResultPaused
+                    ? 'bg-yellow-50 text-yellow-700 border-yellow-300 shadow-inner'
+                    : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50')
+                }
+              >
+                {isResultPaused ? (
+                  <>
+                    <Icons.Play size={16} fill="currentColor" />{' '}
+                    <span>Dừng</span>
+                  </>
+                ) : (
+                  <>
+                    <Icons.Pause size={16} fill="currentColor" />{' '}
+                    <span>({resultTimer}s)</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCleanBookmark}
+                disabled={isPaused || isGenerating}
+                className={
+                  'flex-1 py-3 px-2 font-bold text-xs sm:text-sm rounded-xl border-2 transition-all flex items-center justify-center gap-1 disabled:opacity-50 ' +
+                  (isBookmarked
+                    ? 'bg-yellow-50 text-yellow-600 border-yellow-200'
+                    : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50')
+                }
+                title={typeof t === 'function' ? t('addToNotebook') : 'Lưu Sổ tay'}
+              >
+                <Icons.Bookmark
+                  size={16}
+                  fill={isBookmarked ? 'currentColor' : 'none'}
+                  className="shrink-0"
+                />
+                <span className="hidden sm:inline">Lưu Sổ tay</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => typeof nextRound === 'function' && nextRound()}
+                disabled={isGenerating || safeAiWait > 0}
+                className={
+                  'flex-[1.5] sm:flex-[2] py-3 px-3 text-white font-bold text-sm sm:text-lg rounded-xl shadow-lg flex justify-center items-center gap-1 transition-transform ' +
+                  theme.primaryBtn +
+                  ' ' +
+                  (isGenerating || safeAiWait > 0
+                    ? 'opacity-70 cursor-not-allowed'
+                    : 'active:scale-95')
+                }
+              >
+                {isGenerating ? (
+                  <div className="w-4 h-4 sm:w-5 sm:h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                ) : (
+                  <>
+                    Tiếp theo <Icons.ChevronRight size={20} />
+                  </>
+                )}
+              </button>
+            </div>
+          ) : (
+            <div className="w-full flex gap-2 sm:gap-3">
+              {/* Mở khóa nút Bỏ qua khỏi Phanh AI (aiWaitTime) */}
+              <button
+                type="button"
+                onClick={() =>
+                  typeof handleSkip === 'function' && handleSkip(false)
+                }
+                disabled={!canSkipQuestion}
+                className={
+                  'flex-1 py-3 bg-gray-100 text-gray-600 font-bold text-xs sm:text-sm rounded-xl hover:bg-gray-200 transition-all border border-gray-200 ' +
+                  (!canSkipQuestion
+                    ? 'opacity-50 cursor-not-allowed'
+                    : 'active:scale-95')
+                }
+              >
+                Bỏ qua
+              </button>
+
+              {/* Mở khóa Kiểm tra khỏi Phanh AI & chống Double-Submit (S1) */}
+              <button
+                type="button"
+                onClick={() =>
+                  canCheckAnswer &&
+                  typeof checkAnswer === 'function' &&
+                  checkAnswer()
+                }
+                disabled={!canCheckAnswer}
+                className={
+                  'flex-[1.5] sm:flex-[2] py-3 text-white font-bold text-sm sm:text-base rounded-xl shadow-lg transition-all ' +
+                  theme.primaryBtn +
+                  ' ' +
+                  (!canCheckAnswer
+                    ? 'opacity-50 cursor-not-allowed'
+                    : 'active:scale-95')
+                }
+              >
+                Kiểm tra
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Modal Giải thích Ngữ pháp (Chuẩn A11y) */}
+      {showExplainModal && safeGameState.origin && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="scramble-explain-title"
+          className="absolute inset-0 z-[60] bg-white flex flex-col animate-in slide-in-from-bottom-10 duration-300"
+        >
+          <div className="bg-blue-600 p-4 flex justify-between items-center text-white shadow-md shrink-0">
+            <h3
+              id="scramble-explain-title"
+              className="font-bold flex items-center gap-2 text-lg"
+            >
+              <Icons.BookOpen size={24} />{' '}
+              {typeof t === 'function' ? t('explainTitle') : 'Phân tích Ngữ pháp'}
+            </h3>
+            <button
+              type="button"
+              onClick={() =>
+                typeof setShowExplainModal === 'function' &&
+                setShowExplainModal(false)
+              }
+              aria-label="Đóng phân tích"
+              className="hover:bg-blue-700 p-2 rounded-full transition-colors"
+            >
+              <Icons.X size={24} />
+            </button>
+          </div>
+
+          <div className="p-6 overflow-y-auto custom-scrollbar flex-1 bg-gray-50">
+            <div className="bg-white p-5 rounded-xl shadow-sm border border-blue-100 mb-6 relative overflow-hidden">
+              <div className="absolute top-0 left-0 w-1 h-full bg-blue-500" />
+              <label className="text-xs font-bold text-blue-500 uppercase tracking-wider block mb-2">
+                {typeof t === 'function' ? t('sentence') : 'Câu văn'}
+              </label>
+              <p
+                className="text-xl sm:text-2xl font-medium text-gray-800 leading-relaxed"
+                style={{ fontFamily }}
+              >
+                {safeGameState.origin.term}
+              </p>
+            </div>
+
+            <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-200 mb-6 relative overflow-hidden">
+              <div className="absolute top-0 left-0 w-1 h-full bg-gray-400" />
+              <label className="text-xs font-bold text-gray-400 uppercase tracking-wider block mb-2">
+                {typeof t === 'function' ? t('meaning') : 'Ý nghĩa'}
+              </label>
+              <p className="text-lg text-gray-600 italic">
+                {safeGameState.origin.definition}
+              </p>
+            </div>
+
+            {isAiExplaining ? (
+              <div className="flex flex-col items-center justify-center py-10 bg-white rounded-xl border border-gray-100 shadow-sm">
+                <div className="w-12 h-12 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin mb-4" />
+                <span className="text-sm text-blue-600 font-bold animate-pulse">
+                  AI đang phân tích ngữ pháp...
+                </span>
+              </div>
+            ) : (
+              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 prose prose-sm max-w-none">
+                <h4 className="font-bold text-gray-700 mb-4 flex items-center gap-2 text-lg border-b pb-2">
+                  <Icons.Sparkles size={20} className="text-purple-500" /> Phân
+                  tích chi tiết:
+                </h4>
+                <div className="text-gray-700 whitespace-pre-wrap leading-relaxed text-sm sm:text-base">
+                  {aiExplanation ? (
+                    String(aiExplanation)
+                      .split('\n')
+                      .map((line, i) => (
+                        <p key={i} className="mb-2">
+                          {line}
+                        </p>
+                      ))
+                  ) : (
+                    <span className="text-gray-400 italic">
+                      Chưa có dữ liệu phân tích.
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="p-4 bg-white border-t flex gap-3 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.1)] shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                typeof onPlay === 'function' &&
+                onPlay(safeGameState.origin.term)
+              }
+              className="flex-1 py-3 bg-blue-50 text-blue-700 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-blue-100 transition-colors shadow-sm active:scale-95"
+            >
+              <Icons.Volume2 size={20} />{' '}
+              {typeof t === 'function' ? t('listenAgain') : 'Nghe lại'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                typeof setShowExplainModal === 'function' &&
+                setShowExplainModal(false)
+              }
+              className="flex-1 py-3 bg-gray-800 text-white rounded-xl font-bold hover:bg-gray-900 transition-colors shadow-md active:scale-95"
+            >
+              Đóng
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// Gắn vào window để tương thích ngược trong quá trình chuyển đổi
+if (typeof window !== 'undefined') {
+  window.ScrambleSetup = ScrambleSetup;
+  window.ScramblePlayScreen = ScramblePlayScreen;
+  window.Block5_3_ScrambleSetup = ScrambleSetup;
+  window.Block5_3_ScramblePlayScreen = ScramblePlayScreen;
+}
+
+export default ScramblePlayScreen;
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+// END FILE: src/features/games/ScrambleUI.jsx
+// <<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<

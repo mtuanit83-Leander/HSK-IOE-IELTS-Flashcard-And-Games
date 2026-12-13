@@ -3,8 +3,8 @@
 ============================================================
 🛡️  FLASHCARD-3D RADAR AUDIT HOÀN TẤT
 ============================================================
-📁 Tổng số tệp đã quét : 132 files (src/)
-⏱️  Thời gian quét      : 508 ms
+📁 Tổng số tệp đã quét : 154 files (src/)
+⏱️  Thời gian quét      : 602 ms
 🔴 CRITICAL            : 0
 🟠 HIGH                : 0
 🟡 MEDIUM              : 0
@@ -84,12 +84,12 @@
  ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 3. ExamProfiles — Sinh Blueprint cho toàn bộ bộ đề chuẩn > sinh Blueprint hợp lệ cho mọi profile (IOE, HSK, IELTS — Std & Mini) với cả chuỗi và mảng Level
  ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 4. GameAlgoEngine & FallbackDataEngine (Offline Resilience) > FallbackDataEngine có dữ liệu dự phòng hợp lệ nếu được khai báo
  ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 4. GameAlgoEngine & FallbackDataEngine (Offline Resilience) > GameAlgoEngine / GameOfflineEngine vận hành ổn định không crash trên bộ thẻ EN & ZH
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 5. QueueEngine — Khởi tạo & Hủy sạch không rò rỉ > createQueueCoordinator khởi tạo, nạp thử và destroy() an toàn 1219ms
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 5. QueueEngine — Khởi tạo & Hủy sạch không rò rỉ > createQueueCoordinator khởi tạo, nạp thử và destroy() an toàn 1206ms
 
  Test Files  4 passed (4)
       Tests  64 passed (64)
-   Start at  12:58:43
-   Duration  16.97s (transform 1.12s, setup 0ms, collect 2.48s, tests 1.76s, environment 29.72s, prepare 2.99s)
+   Start at  23:06:06
+   Duration  10.40s (transform 745ms, setup 0ms, collect 1.91s, tests 1.81s, environment 15.26s, prepare 2.70s)
 
 
 [STDERR]
@@ -118,7 +118,7 @@ Unused dependencies (1)
 lucide-react  package.json:15:6
 Unlisted binaries (1)
 eslint  package.json
-Unused exports (142)
+Unused exports (138)
 default                                            variable  src/App.jsx:745:16                                         
 TopicSelector                                                src/components/common/Controls.jsx:900:14                  
 default                                            class     src/components/common/ErrorBoundary.jsx:59:16              
@@ -139,7 +139,7 @@ default                                                      src/components/moda
 default                                            variable  src/components/modals/HelpModal.jsx:287:16                 
 default                                            variable  src/components/modals/LinkManagerModal.jsx:719:16          
 default                                            variable  src/components/modals/ManualInputModal.jsx:814:16          
-default                                            variable  src/components/modals/NotebookModal.jsx:1797:16            
+default                                            variable  src/components/modals/NotebookModal.jsx:574:16             
 default                                                      src/components/modals/ProgressModals.jsx:240:16            
 default                                            variable  src/components/modals/SaveLoadModal.jsx:144:16             
 default                                            variable  …mponents/modals/settings/PlaybackDisplaySection.jsx:266:16
@@ -159,31 +159,27 @@ mergePendingDeckFromCoordinator                              src/features/games/
 calculateGameScore                                           src/features/games/common/gameHelpers.js:787:14            
 GameHelpers                                                  src/features/games/common/gameHelpers.js:953:14            
 default                                            variable  src/features/games/common/gameHelpers.js:979:16            
-useFillBlankLogic                                            src/features/games/FillBlankGame.jsx:362:14                
-default                                            variable  src/features/games/FillBlankGame.jsx:1891:16               
+default                                            variable  src/features/games/FillBlankGame.jsx:317:16                
 default                                            variable  src/features/games/FillBlankUI.jsx:1443:16                 
 default                                            variable  src/features/games/GameMenu.jsx:977:16                     
 default                                            variable  src/features/games/GameView.jsx:1253:16                    
 default                                            variable  src/features/games/ImageQuizGame.jsx:296:16                
 default                                            variable  src/features/games/ImageQuizUI.jsx:1193:16                 
-useListeningLogic                                            src/features/games/ListeningGame.jsx:405:14                
-default                                            variable  src/features/games/ListeningGame.jsx:1908:16               
+default                                            variable  src/features/games/ListeningGame.jsx:252:16                
 default                                            variable  src/features/games/ListeningUI.jsx:1381:16                 
-default                                            variable  src/features/games/MatchGame.jsx:1958:16                   
+default                                            variable  src/features/games/MatchGame.jsx:255:16                    
 default                                            variable  src/features/games/MatchUI.jsx:1304:16                     
-useOddOneOutLogic                                            src/features/games/OddOneOutGame.jsx:433:14                
-default                                            variable  src/features/games/OddOneOutGame.jsx:2029:16               
+default                                            variable  src/features/games/OddOneOutGame.jsx:306:16                
 default                                            variable  src/features/games/OddOneOutUI.jsx:1159:16                 
 default                                            variable  src/features/games/PronunciationGame.jsx:271:16            
 stripPronunciationMarkers                                    src/features/games/PronunciationUI.jsx:189:14              
 default                                            variable  src/features/games/PronunciationUI.jsx:1252:16             
 default                                            variable  src/features/games/QuizGame.jsx:1067:16                    
 default                                            variable  src/features/games/QuizUI.jsx:1610:16                      
-useReadingLogic                                              src/features/games/ReadingGame.jsx:189:14                  
-default                                            variable  src/features/games/ReadingGame.jsx:1354:16                 
+default                                            variable  src/features/games/ReadingGame.jsx:206:16                  
 default                                                      src/features/games/ReadingUI.jsx:1096:16                   
 default                                            variable  src/features/games/ScrambleGame.jsx:1471:16                
-default                                            variable  src/features/games/ScrambleUI.jsx:1755:16                  
+default                                            variable  src/features/games/ScrambleUI.jsx:1105:16                  
 default                                            variable  src/features/games/SpotMistakeGame.jsx:271:16              
 default                                            variable  src/features/games/SpotMistakeUI.jsx:1495:16               
 normalizeSubKey                                              src/hooks/ai/cardEnrichUtils.js:129:14                     

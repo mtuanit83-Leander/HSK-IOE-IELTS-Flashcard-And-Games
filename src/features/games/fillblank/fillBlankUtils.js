@@ -1,0 +1,750 @@
+// ============================================================================
+// FILE 60a/144: src/features/games/fillblank/fillBlankUtils.js
+// NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Đợt 4C-2 (Sóng 4 — Pure JS)
+// PHIÊN BẢN: Ver 1.0
+// NGÀY GIỜ NÂNG CẤP: 13/12/2026 - 18:05 (GMT+7)
+// NHIỆM VỤ: Bộ tiện ích Pure JS chuyên biệt cho trò chơi Điền Từ (Fill in the
+//           Blank — 0 React, 0 DOM, 0 export default thừa, sạch Knip/tsc/Radar):
+//           1. Chuẩn hóa ngôn ngữ EN/ZH (`toSafeLang`), khóa NFC O(1) bỏ dấu
+//              gạch chân (`normalizeCompareKey`), cộng dồn token an toàn
+//              (`safeAddTotalTokens`, R05 = 0), thay thế mẫu đục lỗ đa độ dài
+//              (`DEFAULT_BLANK`, `replaceBlankTokens`) và nhận diện câu/từ
+//              (`isSentenceLikeTerm`).
+//           2. Kiểm duyệt & chuẩn hóa câu hỏi Điền Từ (`normalizeFillBlankQuestion`),
+//              lọc deck sạch chống ô nhiễm khi Resume (`extractCleanBaseCardsFromQueue`,
+//              `sanitizeFillBlankDeck`) và chấm điểm EN/ZH + Pinyin 1-1 chuẩn xác
+//              (`evaluateFillBlankAnswer` qua `Utils.comparePinyin`).
+//           3. Đóng gói payload Túi Nháp gắn khóa `term` top-level cho cả 3 cổng
+//              (`buildFillBlankRetryPayload` — Vá Phát hiện #9), thẻ Sổ Lỗi Sai
+//              (`buildFillBlankMistakeCard`) và dữ liệu Thu hoạch AI đủ 12 cột
+//              Excel (`buildFillBlankHarvestPayload` — Vá Phát hiện #14).
+//           4. Hợp nhất cấu hình ưu tiên `savedState.config` bảo toàn Hell Mode
+//              (`<= 15s`, `x3` điểm) + Array Armor `normalizeLevelAndTopic(..., safeLang)`
+//              (`resolveFillBlankConfig`), vá Soft-Lock `wrong_retry` giữ chuẩn
+//              `'idle' | 'correct' | 'wrong'` khớp `FillBlankUI.jsx`
+//              (`sanitizeFillBlankStatusForSave`) và khiên chống `SyntheticEvent`
+//              (`resolveFinalStatsOverride`).
+// ============================================================================
+
+import { Utils } from '../../../utils/helpers.js';
+import { toCanonicalHarvestLevelKey } from '../../../utils/aiRuntimeUtils.js';
+import { normalizeLevelAndTopic } from '../common/gameHelpers.js';
+
+/**
+ * @typedef {'idle' | 'wrong_retry' | 'correct' | 'wrong'} FillBlankCheckStatus
+ *
+ * @typedef {{
+ *   targetWord: string,
+ *   displaySentence: string,
+ *   distractors: string[],
+ *   hint: string,
+ *   explanation: string,
+ *   targetPinyin: string,
+ *   origin: Record<string, any> | null,
+ *   type?: string,
+ *   grammar_type?: string[],
+ *   isAiGenerated: boolean,
+ *   _isRescued: boolean,
+ *   [key: string]: any
+ * }} FillBlankQuestion
+ *
+ * @typedef {{
+ *   isCorrect: boolean,
+ *   matchedViaPinyin: boolean,
+ *   normTarget: string,
+ *   normInput: string
+ * }} FillBlankAnswerEvaluation
+ *
+ * @typedef {{
+ *   level: any,
+ *   topic: any,
+ *   pickedLevel: string,
+ *   pickedTopic: string,
+ *   safeLevelString: string,
+ *   canonicalHarvestLevel: string,
+ *   dataMode: 'vocab' | 'sentence',
+ *   sourceMode: 'card' | 'ai_pure',
+ *   difficulty: string,
+ *   isHellMode: boolean,
+ *   aiChallenge: boolean,
+ *   isAiMode: boolean,
+ *   aiMode: boolean,
+ *   effectiveAiMode: boolean,
+ *   timerMode: boolean,
+ *   timeLimit: number,
+ *   effectiveTimeLimit: number
+ * }} ResolvedFillBlankConfig
+ */
+
+// ============================================================================
+// 1. HẰNG SỐ ĐỤC LỖ, CHUẨN HÓA NGÔN NGỮ / NFC & CỘNG TOKEN AN TOÀN
+// ============================================================================
+
+export const DEFAULT_BLANK = '[__________]';
+
+const BLANK_TOKEN_REGEX = /\[_{2,}\]/g;
+const CJK_CHAR_REGEX = /[\u4e00-\u9fff\u3400-\u4dbf]/g;
+const LATIN_ONLY_REGEX = /^[a-zA-Z\s']+$/;
+
+/**
+ * Chuẩn hóa ngôn ngữ học chỉ chấp nhận `'en' | 'zh'` (R06A = 0).
+ *
+ * @param {any} lang
+ * @returns {'en' | 'zh'}
+ */
+export const toSafeLang = (lang) => (lang === 'zh' ? 'zh' : 'en');
+
+/**
+ * Chuẩn hóa chuỗi phục vụ so sánh khử trùng Unicode NFC (loại bỏ dấu gạch chân kết hợp `\u0332`).
+ *
+ * @param {any} value
+ * @returns {string}
+ */
+export const normalizeCompareKey = (value) => {
+  const raw = String(value ?? '').replace(/\u0332/g, '');
+  if (!raw.trim()) return '';
+  try {
+    return raw.normalize('NFC').trim().toLowerCase();
+  } catch {
+    return raw.trim().toLowerCase();
+  }
+};
+
+/**
+ * Cộng dồn token AI an toàn qua `Utils.safeLocalStorageSet` (chống NaN, 0 Radar R05).
+ *
+ * @param {any} usageOrCount
+ */
+export const safeAddTotalTokens = (usageOrCount) => {
+  const delta =
+    typeof usageOrCount === 'number'
+      ? usageOrCount
+      : Number(usageOrCount?.totalTokenCount);
+  if (!Number.isFinite(delta) || delta <= 0) return;
+
+  try {
+    const rawPrev =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem('fc_total_tokens')
+        : '0';
+    const parsedPrev = parseInt(String(rawPrev || '0'), 10);
+    const prevSafe =
+      Number.isFinite(parsedPrev) && parsedPrev >= 0 ? parsedPrev : 0;
+    if (Utils && typeof Utils.safeLocalStorageSet === 'function') {
+      Utils.safeLocalStorageSet(
+        'fc_total_tokens',
+        String(prevSafe + Math.round(delta))
+      );
+    }
+  } catch {
+    // Bỏ qua an toàn nếu trình duyệt chặn Storage
+  }
+};
+
+/**
+ * Thay thế mọi mẫu đục lỗ `[________]` / `[__________]` bằng chuỗi đích an toàn.
+ *
+ * @param {string} sentence
+ * @param {string} replacement
+ * @returns {string}
+ */
+export const replaceBlankTokens = (sentence, replacement) => {
+  const safeSentence = typeof sentence === 'string' ? sentence : '';
+  const safeReplacement = typeof replacement === 'string' ? replacement : '';
+  if (!safeSentence) return safeReplacement;
+
+  BLANK_TOKEN_REGEX.lastIndex = 0;
+  if (!BLANK_TOKEN_REGEX.test(safeSentence)) {
+    BLANK_TOKEN_REGEX.lastIndex = 0;
+    return safeSentence;
+  }
+  BLANK_TOKEN_REGEX.lastIndex = 0;
+  const replaced = safeSentence.replace(
+    BLANK_TOKEN_REGEX,
+    () => safeReplacement
+  );
+  BLANK_TOKEN_REGEX.lastIndex = 0;
+  return replaced;
+};
+
+/**
+ * Nhận diện thẻ có dạng câu/cụm dài phù hợp cho AI đục lỗ (Cloze).
+ *
+ * @param {string} term
+ * @param {'en' | 'zh' | string} safeLang
+ * @returns {boolean}
+ */
+export const isSentenceLikeTerm = (term, safeLang) => {
+  const clean = String(term || '').trim();
+  if (!clean) return false;
+  if (toSafeLang(safeLang) === 'zh') {
+    const cjkMatches = clean.match(CJK_CHAR_REGEX);
+    return Boolean((cjkMatches && cjkMatches.length >= 4) || clean.length >= 6);
+  }
+  const words = clean.split(/\s+/).filter(Boolean);
+  return words.length >= 3;
+};
+
+// ============================================================================
+// 2. CHUẨN HÓA CÂU HỎI, LỌC DECK SẠCH & CHẤM ĐIỂM EN/ZH + PINYIN 1-1
+// ============================================================================
+
+/**
+ * Chuẩn hóa đối tượng câu hỏi Điền Từ (bọc thép chống rỗng, đồng bộ lỗ trống & Pinyin mục tiêu).
+ *
+ * @param {any} raw
+ * @param {Record<string, any> | null} [baseCard=null]
+ * @param {'en' | 'zh' | string} [safeLang='en']
+ * @returns {FillBlankQuestion | null}
+ */
+export const normalizeFillBlankQuestion = (
+  raw,
+  baseCard = null,
+  safeLang = 'en'
+) => {
+  if (!raw || typeof raw !== 'object') return null;
+
+  const activeLang = toSafeLang(safeLang);
+  const origin =
+    raw.origin && typeof raw.origin === 'object' ? raw.origin : baseCard || null;
+
+  const targetWord = String(
+    raw.targetWord || raw.answer || raw.missingWord || origin?.term || ''
+  ).trim();
+  if (!targetWord) return null;
+
+  let displaySentence = String(
+    raw.displaySentence || raw.sentence || raw.question || ''
+  ).trim();
+
+  if (!displaySentence) {
+    displaySentence = DEFAULT_BLANK;
+  } else {
+    BLANK_TOKEN_REGEX.lastIndex = 0;
+    const hasBlank = BLANK_TOKEN_REGEX.test(displaySentence);
+    BLANK_TOKEN_REGEX.lastIndex = 0;
+
+    if (!hasBlank) {
+      const lowerSent = displaySentence.toLowerCase();
+      const lowerTarget = targetWord.toLowerCase();
+      const idx = lowerSent.indexOf(lowerTarget);
+      if (idx >= 0) {
+        displaySentence =
+          displaySentence.slice(0, idx) +
+          DEFAULT_BLANK +
+          displaySentence.slice(idx + targetWord.length);
+      } else {
+        displaySentence = DEFAULT_BLANK;
+      }
+    }
+  }
+
+  const rawDistractors = Array.isArray(raw.distractors)
+    ? raw.distractors
+    : Array.isArray(raw.options)
+      ? raw.options
+      : [];
+
+  /** @type {string[]} */
+  const cleanDistractors = [];
+  /** @type {Set<string>} */
+  const seen = new Set([normalizeCompareKey(targetWord)]);
+  for (let i = 0; i < rawDistractors.length; i += 1) {
+    const item = rawDistractors[i];
+    const txt =
+      typeof item === 'string'
+        ? item.trim()
+        : item && typeof item === 'object' && typeof item.text === 'string'
+          ? item.text.trim()
+          : '';
+    const key = normalizeCompareKey(txt);
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      cleanDistractors.push(txt);
+    }
+    if (cleanDistractors.length >= 3) break;
+  }
+
+  const hint = String(raw.hint || origin?.definition || '').trim();
+  const explanation = String(raw.explanation || origin?.analysis || '').trim();
+
+  // Chỉ lấy Pinyin riêng của targetWord (không lấy bừa Pinyin cả câu dài gây gian lận)
+  let targetPinyin = String(
+    raw.targetPinyin || raw.wordPinyin || raw.pinyin || ''
+  ).trim();
+  if (
+    !targetPinyin &&
+    activeLang === 'zh' &&
+    origin?.pronunciation &&
+    normalizeCompareKey(origin.term) === normalizeCompareKey(targetWord)
+  ) {
+    targetPinyin = String(origin.pronunciation).trim();
+  }
+
+  return {
+    ...raw,
+    targetWord,
+    displaySentence,
+    distractors: cleanDistractors,
+    hint,
+    explanation,
+    targetPinyin,
+    origin,
+    isAiGenerated: Boolean(raw.isAiGenerated),
+    _isRescued: Boolean(raw._isRescued || origin?._isRescued)
+  };
+};
+
+/**
+ * Rút trích duy nhất các thẻ gốc sạch từ băng đạn chưa dùng (tránh trộn câu đã đục lỗ vào deck).
+ *
+ * @param {any} coordinator
+ * @param {string} sourceMode
+ * @returns {Array<Record<string, any>>}
+ */
+export const extractCleanBaseCardsFromQueue = (coordinator, sourceMode) => {
+  if (sourceMode === 'ai_pure') return [];
+  if (!coordinator || typeof coordinator.getPendingItems !== 'function') {
+    return [];
+  }
+  const pending = coordinator.getPendingItems();
+  if (!Array.isArray(pending) || pending.length === 0) return [];
+
+  /** @type {Array<Record<string, any>>} */
+  const cleanCards = [];
+  /** @type {Set<string>} */
+  const seen = new Set();
+
+  for (let i = 0; i < pending.length; i += 1) {
+    const item = pending[i];
+    if (!item || typeof item !== 'object') continue;
+    const candidate =
+      item.origin && typeof item.origin === 'object' && item.origin.term
+        ? item.origin
+        : item.term && !item.displaySentence
+          ? item
+          : null;
+    if (!candidate || typeof candidate.term !== 'string') continue;
+    const key = normalizeCompareKey(candidate.term);
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      cleanCards.push(candidate);
+    }
+  }
+  return cleanCards;
+};
+
+/**
+ * Lọc danh sách deck sạch, loại bỏ phần tử hỏng hoặc câu đã đục lỗ bị lưu nhầm từ phiên cũ.
+ *
+ * @param {any[]} rawList
+ * @param {Array<Record<string, any>>} [fallbackCards=[]]
+ * @returns {Array<Record<string, any>>}
+ */
+export const sanitizeFillBlankDeck = (rawList, fallbackCards = []) => {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+
+  /** @type {Array<Record<string, any>>} */
+  const result = [];
+  /** @type {Set<string>} */
+  const seen = new Set();
+
+  for (let i = 0; i < rawList.length; i += 1) {
+    const entry = rawList[i];
+    /** @type {Record<string, any> | null} */
+    let card = null;
+    if (typeof entry === 'number') {
+      card = Array.isArray(fallbackCards) ? fallbackCards[entry] || null : null;
+    } else if (entry && typeof entry === 'object') {
+      card =
+        entry.origin && typeof entry.origin === 'object' && entry.origin.term
+          ? entry.origin
+          : entry.term
+            ? entry
+            : null;
+    }
+    if (!card || typeof card.term !== 'string' || !card.term.trim()) continue;
+    const key = normalizeCompareKey(card.term);
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      result.push(card);
+    }
+  }
+  return result;
+};
+
+/**
+ * Chuẩn hóa chuỗi nội bộ để đối khớp đáp án Điền Từ.
+ *
+ * @param {string} str
+ * @param {'en' | 'zh'} safeLang
+ * @returns {string}
+ */
+const normalizeFillAnswer = (str, safeLang) => {
+  let s = String(str || '').toLowerCase();
+  if (Utils && typeof Utils.advancedNormalize === 'function') {
+    s = Utils.advancedNormalize(s, safeLang);
+  } else {
+    s = s.replace(/[^a-z0-9\u4e00-\u9fa5]/g, '');
+  }
+  return s.trim();
+};
+
+/**
+ * Chấm đáp án Điền Từ thuần túy (hỗ trợ chuẩn EN/ZH & đối khớp Pinyin 1-1 qua `Utils.comparePinyin`).
+ *
+ * @param {string} inputText
+ * @param {FillBlankQuestion | Record<string, any> | null} question
+ * @param {'en' | 'zh' | string} [safeLang='en']
+ * @returns {FillBlankAnswerEvaluation}
+ */
+export const evaluateFillBlankAnswer = (
+  inputText,
+  question,
+  safeLang = 'en'
+) => {
+  const activeLang = toSafeLang(safeLang);
+  const trimmedInput = String(inputText || '').trim();
+  const targetWord = String(question?.targetWord || '').trim();
+
+  if (!trimmedInput || !targetWord) {
+    return {
+      isCorrect: false,
+      matchedViaPinyin: false,
+      normTarget: '',
+      normInput: ''
+    };
+  }
+
+  const normTarget = normalizeFillAnswer(targetWord, activeLang);
+  const normInput = normalizeFillAnswer(trimmedInput, activeLang);
+
+  if (normTarget && normTarget === normInput) {
+    return {
+      isCorrect: true,
+      matchedViaPinyin: false,
+      normTarget,
+      normInput
+    };
+  }
+
+  if (
+    activeLang === 'zh' &&
+    LATIN_ONLY_REGEX.test(trimmedInput) &&
+    question?.targetPinyin &&
+    Utils &&
+    typeof Utils.comparePinyin === 'function'
+  ) {
+    const matchedPinyin = Boolean(
+      Utils.comparePinyin(trimmedInput, String(question.targetPinyin))
+    );
+    if (matchedPinyin) {
+      return {
+        isCorrect: true,
+        matchedViaPinyin: true,
+        normTarget,
+        normInput
+      };
+    }
+  }
+
+  return {
+    isCorrect: false,
+    matchedViaPinyin: false,
+    normTarget,
+    normInput
+  };
+};
+
+// ============================================================================
+// 3. ĐÓNG GÓI TÚI NHÁP (TERM TOP-LEVEL), SỔ LỖI SAI & KHO THU HOẠCH 12 CỘT
+// ============================================================================
+
+/**
+ * Đóng gói payload chuẩn cho Túi Nháp (`addToRetryBag('fillblank', ...)`),
+ * luôn gắn khóa `term` ở top-level đồng nhất cho cả 3 cổng: sai/skip/timeout, Back & `beforeunload`
+ * (Vá Phát hiện #9).
+ *
+ * @param {FillBlankQuestion | Record<string, any> | null} questionData
+ * @returns {Record<string, any> | null}
+ */
+export const buildFillBlankRetryPayload = (questionData) => {
+  if (!questionData || typeof questionData !== 'object') return null;
+
+  const anchorTerm = String(
+    questionData.origin?.term ||
+      questionData.targetWord ||
+      questionData.displaySentence ||
+      ''
+  ).trim();
+  if (!anchorTerm) return null;
+
+  return {
+    ...questionData,
+    term: anchorTerm
+  };
+};
+
+/**
+ * Đóng gói thẻ Lỗi sai chuẩn cho Sổ tay Lỗi sai (`onLogWrong`) với từ đích được gạch chân `\u0332`.
+ *
+ * @param {FillBlankQuestion | Record<string, any> | null} question
+ * @param {{ safeLevelString?: string, sourceMode?: string }} [ctx={}]
+ * @returns {Record<string, any> | null}
+ */
+export const buildFillBlankMistakeCard = (question, ctx = {}) => {
+  if (!question || typeof question !== 'object') return null;
+
+  const baseData =
+    question.origin && typeof question.origin === 'object'
+      ? question.origin
+      : {};
+  const targetWordStr = String(question.targetWord || '').trim();
+  const underlinedTarget = targetWordStr
+    ? targetWordStr
+        .split('')
+        .map((char) => char + '\u0332')
+        .join('')
+    : '';
+  const displayStr = String(question.displaySentence || DEFAULT_BLANK);
+  const sentenceWithUnderline = replaceBlankTokens(displayStr, underlinedTarget);
+  const fullSentence = replaceBlankTokens(displayStr, targetWordStr);
+  const safeLevel = String(ctx.safeLevelString || 'en_level_4');
+  const safeSource = String(ctx.sourceMode || 'card');
+
+  return {
+    ...baseData,
+    id:
+      'mistake_' +
+      String(Date.now()) +
+      '_' +
+      Math.random().toString(36).substring(2, 11),
+    type: 'mistake',
+    term: sentenceWithUnderline || targetWordStr,
+    definition:
+      baseData.definition ||
+      question.hint ||
+      'Thử thách Điền Từ (Fill in the Blank)',
+    analysis: String(question.explanation || baseData.analysis || ''),
+    example: fullSentence,
+    tags: ['fillblank', safeLevel, safeSource],
+    timestamp: Date.now()
+  };
+};
+
+/**
+ * Đóng gói dữ liệu thu hoạch AI đủ 12 cột chuẩn Excel cho `harvestSafe`
+ * (bổ sung `pronunciation`, `sinoViet`, `image` — Vá Phát hiện #14, chặn tuyệt đối `_isRescued`).
+ *
+ * @param {FillBlankQuestion | Record<string, any> | null} question
+ * @param {{ safeLang?: 'en' | 'zh' | string, level?: any, topic?: string }} [ctx={}]
+ * @returns {Record<string, any> | null}
+ */
+export const buildFillBlankHarvestPayload = (question, ctx = {}) => {
+  if (!question || typeof question !== 'object') return null;
+  if (question._isRescued || question.isAiGenerated === false) return null;
+
+  const safeLang = toSafeLang(ctx.safeLang);
+  const canonicalLevel = toCanonicalHarvestLevelKey(ctx.level, safeLang);
+  const targetWord = String(question.targetWord || '').trim();
+  const displaySentence = String(
+    question.displaySentence || DEFAULT_BLANK
+  ).trim();
+  const fullSentence = replaceBlankTokens(displaySentence, targetWord).trim();
+  if (!fullSentence || !targetWord) return null;
+
+  const origin =
+    question.origin && typeof question.origin === 'object'
+      ? question.origin
+      : {};
+  const topicText =
+    String(ctx.topic || origin.topic || '').trim() || 'General';
+  const grammarType =
+    Array.isArray(question.grammar_type) && question.grammar_type.length > 0
+      ? question.grammar_type
+      : ['Fill in the Blank'];
+
+  return {
+    term: fullSentence,
+    definition: String(question.hint || origin.definition || '').trim(),
+    pronunciation: String(
+      question.targetPinyin || origin.pronunciation || ''
+    ).trim(),
+    analysis: String(question.explanation || origin.analysis || '').trim(),
+    sinoViet: String(origin.sinoViet || '').trim(),
+    example: displaySentence,
+    image: String(origin.image || '').trim(),
+    partOfSpeech: 'Sentence',
+    topic: topicText,
+    grammar_type: grammarType,
+    level: canonicalLevel,
+    language: safeLang,
+    displaySentence,
+    targetWord,
+    hint: String(question.hint || '').trim()
+  };
+};
+
+// ============================================================================
+// 4. HỢP NHẤT CẤU HÌNH (BẢO TOÀN HELL MODE + ARRAY ARMOR) & KHIÊN AN TOÀN
+// ============================================================================
+
+/**
+ * Hợp nhất cấu hình Điền Từ theo thứ tự ưu tiên chuẩn:
+ * `savedState.config` -> `config` -> props phẳng -> mặc định an toàn.
+ * Bảo toàn 100% chế độ Địa ngục (`difficulty === 'hell'` -> `<= 15s`, `x3` điểm)
+ * khi Resume (Vá Phát hiện #14) và chuẩn hóa Array Armor qua `normalizeLevelAndTopic(..., safeLang)`.
+ *
+ * @param {{
+ *   savedState?: Record<string, any> | null,
+ *   config?: Record<string, any> | null,
+ *   currentLevel?: any,
+ *   currentTopic?: any,
+ *   dataMode?: string,
+ *   isAiMode?: boolean,
+ *   safeLang?: 'en' | 'zh' | string
+ * }} [params={}]
+ * @returns {ResolvedFillBlankConfig}
+ */
+export const resolveFillBlankConfig = (params = {}) => {
+  const safeLang = toSafeLang(params.safeLang);
+  const resumeCfg =
+    params.savedState?.config && typeof params.savedState.config === 'object'
+      ? params.savedState.config
+      : {};
+  const incomingCfg =
+    params.config && typeof params.config === 'object' ? params.config : {};
+
+  const rawLevel =
+    resumeCfg.level ??
+    incomingCfg.level ??
+    params.currentLevel ??
+    (safeLang === 'zh' ? 'zh_level_1' : 'en_level_4');
+
+  const rawTopic =
+    resumeCfg.topic ?? incomingCfg.topic ?? params.currentTopic ?? '';
+
+  const { pickedLevel, pickedTopic, safeLevelString } = normalizeLevelAndTopic(
+    rawLevel,
+    rawTopic,
+    safeLang
+  );
+
+  const canonicalHarvestLevel = toCanonicalHarvestLevelKey(
+    pickedLevel || safeLevelString,
+    safeLang
+  );
+
+  const rawSourceMode =
+    resumeCfg.sourceMode ?? incomingCfg.sourceMode ?? 'card';
+  /** @type {'card' | 'ai_pure'} */
+  const sourceMode = rawSourceMode === 'ai_pure' ? 'ai_pure' : 'card';
+
+  const rawDataMode =
+    resumeCfg.dataMode ?? incomingCfg.dataMode ?? params.dataMode ?? 'vocab';
+  /** @type {'vocab' | 'sentence'} */
+  const dataMode = rawDataMode === 'sentence' ? 'sentence' : 'vocab';
+
+  const difficulty = String(
+    resumeCfg.difficulty ?? incomingCfg.difficulty ?? 'normal'
+  );
+  const isHellMode = difficulty === 'hell';
+
+  const aiChallenge = Boolean(
+    resumeCfg.aiChallenge ?? incomingCfg.aiChallenge ?? false
+  );
+
+  const rawExplicitAi =
+    resumeCfg.effectiveAiMode ??
+    resumeCfg.isAiMode ??
+    resumeCfg.aiMode ??
+    incomingCfg.effectiveAiMode ??
+    incomingCfg.isAiMode ??
+    incomingCfg.aiMode ??
+    params.isAiMode;
+
+  const effectiveAiMode = Boolean(
+    sourceMode === 'ai_pure' ||
+      (sourceMode === 'card' && aiChallenge) ||
+      rawExplicitAi
+  );
+
+  const timerMode = Boolean(
+    resumeCfg.timerMode ?? incomingCfg.timerMode ?? false
+  );
+
+  const rawLimit = Number(resumeCfg.timeLimit ?? incomingCfg.timeLimit);
+  const safeBaseLimit =
+    Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 30;
+  const effectiveTimeLimit = isHellMode
+    ? Math.min(15, safeBaseLimit)
+    : safeBaseLimit;
+
+  return {
+    level: rawLevel,
+    topic: rawTopic,
+    pickedLevel,
+    pickedTopic,
+    safeLevelString,
+    canonicalHarvestLevel,
+    dataMode,
+    sourceMode,
+    difficulty,
+    isHellMode,
+    aiChallenge,
+    isAiMode: effectiveAiMode,
+    aiMode: effectiveAiMode,
+    effectiveAiMode,
+    timerMode,
+    timeLimit: safeBaseLimit,
+    effectiveTimeLimit
+  };
+};
+
+/**
+ * Làm sạch `checkStatus` trước khi lưu/khôi phục phiên chơi:
+ * - Diệt Soft-Lock `wrong_retry` khi lưu giữa nhịp 1000ms rung báo sai.
+ * - Giữ nguyên bộ giá trị `'idle' | 'correct' | 'wrong'` khớp 100% `FillBlankUI.jsx`.
+ *
+ * @param {any} rawStatus
+ * @returns {'idle' | 'correct' | 'wrong'}
+ */
+export const sanitizeFillBlankStatusForSave = (rawStatus) => {
+  if (rawStatus === 'correct') return 'correct';
+  if (rawStatus === 'wrong') return 'wrong';
+  return 'idle';
+};
+
+/**
+ * Khiên chống bẫy React `SyntheticEvent` khi nút UI gọi `onClick={onEndGame}`:
+ * Chỉ chấp nhận object thống kê hợp lệ, ngược lại trả về `fallbackStats`.
+ *
+ * @param {any} statsOverride
+ * @param {{ correct?: number, score?: number, time?: number, wrong?: number }} [fallbackStats={}]
+ * @returns {{ correct: number, score: number, time: number, wrong: number }}
+ */
+export const resolveFinalStatsOverride = (
+  statsOverride,
+  fallbackStats = {}
+) => {
+  const safeFallback =
+    fallbackStats && typeof fallbackStats === 'object' ? fallbackStats : {};
+  const isPlainStatsObj = Boolean(
+    statsOverride &&
+      typeof statsOverride === 'object' &&
+      !statsOverride.nativeEvent &&
+      typeof statsOverride.preventDefault !== 'function' &&
+      (statsOverride.correct !== undefined ||
+        statsOverride.wrong !== undefined ||
+        statsOverride.score !== undefined ||
+        statsOverride.time !== undefined)
+  );
+
+  const source = isPlainStatsObj ? statsOverride : safeFallback;
+  return {
+    correct: Math.max(0, Number(source.correct) || 0),
+    score: Math.max(0, Number(source.score) || 0),
+    time: Math.max(0, Number(source.time) || 0),
+    wrong: Math.max(0, Number(source.wrong) || 0)
+  };
+};

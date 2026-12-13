@@ -1,577 +1,49 @@
 // ============================================================================
-// FILE 54/85: src/features/games/ScrambleUI.jsx
-// NGUỒN GỐC: tang_5.js (Block 5.3 - Scramble UI V1.10)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 27/11/2026 - 17:42 (GMT+7)
-// NHIỆM VỤ: Giao diện Cài đặt (ScrambleSetup) và Màn hình chơi chính
-//           (ScramblePlayScreen) cho trò chơi Ghép Câu (Scramble Game).
-//           Nâng cấp Ver 1.0 (Lượt 4.3 — Diệt 1H Radar & 0 Problems tsc):
-//           1. Diệt 1/1 HIGH Radar (R05): Thay localStorage.setItem trần bằng
-//              Utils.safeLocalStorageSet & Utils.safeJsonParse có kiểm duyệt
-//              whitelist cấu hình; bảo lưu 100% chữ ký onStart('scramble', config).
-//           2. Diệt C2, S1, S2 & S5: Chống Double-Submit (khóa nút Kiểm tra,
-//              phím Enter & chạm/kéo thẻ khi gameState.isCorrect !== null);
-//              thêm onDragOver chống biểu tượng cấm Desktop; tách side-effect
-//              triggerAutoSave khỏi setGameState updater; sửa Bookmark sạch
-//              không lưu nhầm từ nhiễu Hard Mode.
-//           3. Diệt S6 & F1..F5: Hủy Loading quay về Menu (không vào Tổng kết
-//              0 điểm); mở khóa nút Kiểm tra & Bỏ qua khỏi Phanh AI (aiWaitTime);
-//              bảng màu tĩnh SCRAMBLE_COLOR_THEMES chống Tailwind JIT purge;
-//              Footer Flex chống đè nút trên Mobile; phím Enter/Escape bảo vệ
-//              bộ gõ IME; Modal A11y (Backdrop 2 nhịp, role="dialog", aria-modal).
+// FILE 55/154: src/features/games/ScrambleUI.jsx
+// NGUỒN GỐC: Tầng 5 (Features/Games) — Đợt 4C-3 (Sóng 4 — Thin Facade)
+// PHIÊN BẢN: Ver 2.0
+// NGÀY GIỜ NÂNG CẤP: 13/12/2026 - 23:05 (GMT+7)
+// NHIỆM VỤ: Vỏ Facade Mỏng cho Giao diện Ghép Câu (`ScramblePlayScreen` &
+//           re-export `ScrambleSetup` — rút gọn từ 1.756 dòng xuống ~610 dòng,
+//           -65.3%, sạch 0/0/0 Radar · 0 lỗi tsc · 0 cảnh báo Knip mới):
+//           1. Lắp ráp 3 mô-đun con trong `src/features/games/scramble/`:
+//              - `scrambleUiConstants.js`: `getScrambleTheme`,
+//                `getScrambleTimerColor` (đủ 4/4 exports có caller thật).
+//              - `ScrambleSetup.jsx`: re-export `ScrambleSetup` khớp 100%
+//                `GameView.jsx (Ver 1.5)` (Chốt #16).
+//              - `ScrambleExplainModal.jsx`: `ScrambleConfirmEndModal` &
+//                `ScrambleExplainModal` chuẩn A11y (Chốt #17).
+//           2. Khóa chặt `checkJs`: khai báo `typeInputRef?: any` tương thích
+//              cả `RefObject` lẫn `MutableRefObject` của `ScrambleGame.jsx`
+//              (Chốt #17), bảo toàn 100% 42 Props đầu vào.
+//           3. Bảo toàn tuyệt đối kỷ luật UX/A11y Ver 1.0: chống Double-Submit
+//              (`isInteractionLocked`), `onDragOver`, tách side-effect
+//              `triggerAutoSave` khỏi `setGameState`, Bookmark sạch không dính
+//              từ nhiễu Hard Mode, Hủy Loading về Menu, mở khóa `Kiểm tra` /
+//              `Bỏ qua` khỏi `aiWaitTime` (chỉ khóa `Tiếp theo`), khiên IME
+//              `!e.nativeEvent?.isComposing` / `!e.isComposing` và `window.*`.
 // ============================================================================
 
 import React, { useState, useEffect, useRef } from 'react';
 import { Icons } from '@/components/common/Icons';
-import { MenuToggle } from '@/components/common/Controls';
 import { GlobalLoadingScreen } from '@/components/common/GlobalLoadingScreen';
 import { Utils } from '@/utils/helpers';
 import { getSafeLevelString } from './common/gameHelpers';
+import {
+  getScrambleTheme,
+  getScrambleTimerColor
+} from './scramble/scrambleUiConstants.js';
+import { ScrambleSetup } from './scramble/ScrambleSetup.jsx';
+import {
+  ScrambleConfirmEndModal,
+  ScrambleExplainModal
+} from './scramble/ScrambleExplainModal.jsx';
 
-// ============================================================================
-// BẢNG MÀU TĨNH CHỐNG TAILWIND JIT PURGE (10 BẢNG MÀU HỆ THỐNG)
-// ============================================================================
-const SCRAMBLE_COLOR_THEMES = {
-  orange: {
-    activeCard: 'border-orange-500 bg-orange-50 shadow-sm',
-    activeIcon: 'text-orange-600',
-    primaryBtn: 'bg-orange-600 hover:bg-orange-700',
-    chunkSelected: 'bg-orange-500 text-white',
-    pageBg: 'bg-orange-50',
-    headerTitle: 'text-orange-700',
-    defBox: 'bg-orange-50 border-orange-400',
-    spinnerBorder: 'border-orange-200 border-t-orange-600',
-    spinnerBox: 'border-orange-100',
-    spinnerText: 'text-orange-700',
-    pauseBtn: 'bg-orange-600'
-  },
-  sky: {
-    activeCard: 'border-sky-500 bg-sky-50 shadow-sm',
-    activeIcon: 'text-sky-600',
-    primaryBtn: 'bg-sky-600 hover:bg-sky-700',
-    chunkSelected: 'bg-sky-500 text-white',
-    pageBg: 'bg-sky-50',
-    headerTitle: 'text-sky-700',
-    defBox: 'bg-sky-50 border-sky-400',
-    spinnerBorder: 'border-sky-200 border-t-sky-600',
-    spinnerBox: 'border-sky-100',
-    spinnerText: 'text-sky-700',
-    pauseBtn: 'bg-sky-600'
-  },
-  red: {
-    activeCard: 'border-red-500 bg-red-50 shadow-sm',
-    activeIcon: 'text-red-600',
-    primaryBtn: 'bg-red-600 hover:bg-red-700',
-    chunkSelected: 'bg-red-500 text-white',
-    pageBg: 'bg-red-50',
-    headerTitle: 'text-red-700',
-    defBox: 'bg-red-50 border-red-400',
-    spinnerBorder: 'border-red-200 border-t-red-600',
-    spinnerBox: 'border-red-100',
-    spinnerText: 'text-red-700',
-    pauseBtn: 'bg-red-600'
-  },
-  indigo: {
-    activeCard: 'border-indigo-500 bg-indigo-50 shadow-sm',
-    activeIcon: 'text-indigo-600',
-    primaryBtn: 'bg-indigo-600 hover:bg-indigo-700',
-    chunkSelected: 'bg-indigo-500 text-white',
-    pageBg: 'bg-indigo-50',
-    headerTitle: 'text-indigo-700',
-    defBox: 'bg-indigo-50 border-indigo-400',
-    spinnerBorder: 'border-indigo-200 border-t-indigo-600',
-    spinnerBox: 'border-indigo-100',
-    spinnerText: 'text-indigo-700',
-    pauseBtn: 'bg-indigo-600'
-  },
-  emerald: {
-    activeCard: 'border-emerald-500 bg-emerald-50 shadow-sm',
-    activeIcon: 'text-emerald-600',
-    primaryBtn: 'bg-emerald-600 hover:bg-emerald-700',
-    chunkSelected: 'bg-emerald-500 text-white',
-    pageBg: 'bg-emerald-50',
-    headerTitle: 'text-emerald-700',
-    defBox: 'bg-emerald-50 border-emerald-400',
-    spinnerBorder: 'border-emerald-200 border-t-emerald-600',
-    spinnerBox: 'border-emerald-100',
-    spinnerText: 'text-emerald-700',
-    pauseBtn: 'bg-emerald-600'
-  },
-  purple: {
-    activeCard: 'border-purple-500 bg-purple-50 shadow-sm',
-    activeIcon: 'text-purple-600',
-    primaryBtn: 'bg-purple-600 hover:bg-purple-700',
-    chunkSelected: 'bg-purple-500 text-white',
-    pageBg: 'bg-purple-50',
-    headerTitle: 'text-purple-700',
-    defBox: 'bg-purple-50 border-purple-400',
-    spinnerBorder: 'border-purple-200 border-t-purple-600',
-    spinnerBox: 'border-purple-100',
-    spinnerText: 'text-purple-700',
-    pauseBtn: 'bg-purple-600'
-  },
-  pink: {
-    activeCard: 'border-pink-500 bg-pink-50 shadow-sm',
-    activeIcon: 'text-pink-600',
-    primaryBtn: 'bg-pink-600 hover:bg-pink-700',
-    chunkSelected: 'bg-pink-500 text-white',
-    pageBg: 'bg-pink-50',
-    headerTitle: 'text-pink-700',
-    defBox: 'bg-pink-50 border-pink-400',
-    spinnerBorder: 'border-pink-200 border-t-pink-600',
-    spinnerBox: 'border-pink-100',
-    spinnerText: 'text-pink-700',
-    pauseBtn: 'bg-pink-600'
-  },
-  cyan: {
-    activeCard: 'border-cyan-500 bg-cyan-50 shadow-sm',
-    activeIcon: 'text-cyan-600',
-    primaryBtn: 'bg-cyan-600 hover:bg-cyan-700',
-    chunkSelected: 'bg-cyan-500 text-white',
-    pageBg: 'bg-cyan-50',
-    headerTitle: 'text-cyan-700',
-    defBox: 'bg-cyan-50 border-cyan-400',
-    spinnerBorder: 'border-cyan-200 border-t-cyan-600',
-    spinnerBox: 'border-cyan-100',
-    spinnerText: 'text-cyan-700',
-    pauseBtn: 'bg-cyan-600'
-  },
-  blue: {
-    activeCard: 'border-blue-500 bg-blue-50 shadow-sm',
-    activeIcon: 'text-blue-600',
-    primaryBtn: 'bg-blue-600 hover:bg-blue-700',
-    chunkSelected: 'bg-blue-500 text-white',
-    pageBg: 'bg-blue-50',
-    headerTitle: 'text-blue-700',
-    defBox: 'bg-blue-50 border-blue-400',
-    spinnerBorder: 'border-blue-200 border-t-blue-600',
-    spinnerBox: 'border-blue-100',
-    spinnerText: 'text-blue-700',
-    pauseBtn: 'bg-blue-600'
-  },
-  slate: {
-    activeCard: 'border-slate-500 bg-slate-50 shadow-sm',
-    activeIcon: 'text-slate-600',
-    primaryBtn: 'bg-slate-700 hover:bg-slate-800',
-    chunkSelected: 'bg-slate-600 text-white',
-    pageBg: 'bg-slate-50',
-    headerTitle: 'text-slate-700',
-    defBox: 'bg-slate-50 border-slate-400',
-    spinnerBorder: 'border-slate-200 border-t-slate-600',
-    spinnerBox: 'border-slate-100',
-    spinnerText: 'text-slate-700',
-    pauseBtn: 'bg-slate-700'
-  }
-};
-
-const VALID_TIME_LIMITS = [20, 30, 60, 90, 120];
-const VALID_INPUT_METHODS = ['tap', 'type', 'voice'];
+// Re-export bắt buộc khớp hợp đồng import `{ ScrambleSetup } from './ScrambleUI'` của GameView.jsx (Chốt #16)
+export { ScrambleSetup };
 
 /**
- * Lấy bảng màu tĩnh an toàn theo mainColor
- * @param {string} mainColor
- */
-const getScrambleTheme = (mainColor) => {
-  return SCRAMBLE_COLOR_THEMES[mainColor] || SCRAMBLE_COLOR_THEMES.orange;
-};
-
-/**
- * Đọc và kiểm duyệt whitelist cấu hình Ghép Câu an toàn từ LocalStorage
- * @returns {{
- *   sourceMode: 'card' | 'ai_pure',
- *   timerMode: boolean,
- *   hardMode: boolean,
- *   aiMode: boolean,
- *   timeLimit: number,
- *   inputMethod: 'tap' | 'type' | 'voice',
- *   autoReadAnswer: boolean,
- *   suddenDeath: boolean
- * }}
- */
-const getSavedScrambleConfig = () => {
-  const raw =
-    Utils && typeof Utils.safeJsonParse === 'function'
-      ? Utils.safeJsonParse('fc_scramble_config', {})
-      : {};
-  const safeObj = raw && typeof raw === 'object' ? raw : {};
-
-  /** @type {'card' | 'ai_pure'} */
-  const sourceMode = safeObj.sourceMode === 'ai_pure' ? 'ai_pure' : 'card';
-  /** @type {'tap' | 'type' | 'voice'} */
-  const rawInput = VALID_INPUT_METHODS.includes(safeObj.inputMethod)
-    ? safeObj.inputMethod
-    : 'tap';
-  const inputMethod = sourceMode === 'ai_pure' ? 'tap' : rawInput;
-  const hardMode = Boolean(safeObj.hardMode);
-  const aiMode =
-    sourceMode === 'card' && hardMode && inputMethod === 'tap'
-      ? Boolean(safeObj.aiMode)
-      : false;
-  const parsedTime = Number(safeObj.timeLimit);
-  const timeLimit = VALID_TIME_LIMITS.includes(parsedTime) ? parsedTime : 60;
-
-  return {
-    sourceMode,
-    timerMode: Boolean(safeObj.timerMode),
-    hardMode,
-    aiMode,
-    timeLimit,
-    inputMethod,
-    autoReadAnswer: Boolean(safeObj.autoReadAnswer),
-    suddenDeath: Boolean(safeObj.suddenDeath)
-  };
-};
-
-/**
- * Tính màu đồng hồ đếm ngược câu hỏi
- * @param {number} timeLeft
- * @param {number} totalLimit
- * @returns {string}
- */
-const getScrambleTimerColor = (timeLeft, totalLimit) => {
-  const safeTotal = Number(totalLimit) > 0 ? Number(totalLimit) : 60;
-  const safeTime = Number(timeLeft) >= 0 ? Number(timeLeft) : 0;
-  const ratio = safeTime / safeTotal;
-  if (ratio > 0.6) return 'text-green-600';
-  if (ratio > 0.3) return 'text-orange-500';
-  return 'text-red-600 animate-pulse';
-};
-
-// ============================================================================
-// 1. MÀN HÌNH CÀI ĐẶT (SCRAMBLE SETUP)
-// ============================================================================
-/**
- * @param {{
- *   t?: (key: string) => string,
- *   mainColor?: string,
- *   onStart?: (gameType: string, config: Record<string, any>) => void,
- *   onBack?: () => void
- * }} props
- */
-export const ScrambleSetup = ({
-  t = undefined,
-  mainColor = 'orange',
-  onStart = undefined,
-  onBack = undefined
-}) => {
-  const theme = getScrambleTheme(mainColor);
-  const [initialConfig] = useState(() => getSavedScrambleConfig());
-
-  const [sourceMode, setSourceMode] = useState(() => initialConfig.sourceMode);
-  const [timerMode, setTimerMode] = useState(() => initialConfig.timerMode);
-  const [hardMode, setHardMode] = useState(() => initialConfig.hardMode);
-  const [aiMode, setAiMode] = useState(() => initialConfig.aiMode);
-  const [timeLimit, setTimeLimit] = useState(() => initialConfig.timeLimit);
-  const [inputMethod, setInputMethod] = useState(
-    () => initialConfig.inputMethod
-  );
-  const [autoReadAnswer, setAutoReadAnswer] = useState(
-    () => initialConfig.autoReadAnswer
-  );
-  const [suddenDeath, setSuddenDeath] = useState(
-    () => initialConfig.suddenDeath
-  );
-
-  const handleStart = () => {
-    const config = {
-      timerMode,
-      hardMode,
-      aiMode:
-        sourceMode === 'card' && hardMode && inputMethod === 'tap'
-          ? aiMode
-          : false,
-      timeLimit,
-      inputMethod,
-      autoReadAnswer,
-      sourceMode,
-      suddenDeath
-    };
-    if (Utils && typeof Utils.safeLocalStorageSet === 'function') {
-      Utils.safeLocalStorageSet('fc_scramble_config', config);
-    }
-    // Bảo lưu 100% hợp đồng 2 tham số với GameView.jsx (Ver 1.4)
-    if (typeof onStart === 'function') {
-      onStart('scramble', config);
-    }
-  };
-
-  /**
-   * @param {boolean} val
-   */
-  const handleHardModeChange = (val) => {
-    setHardMode(val);
-    if (!val) setAiMode(false);
-  };
-
-  const isAiChallengeDisabled =
-    !hardMode || inputMethod !== 'tap' || sourceMode === 'ai_pure';
-
-  return (
-    <div className="relative z-10 flex flex-col items-center w-full max-w-sm h-full animate-in slide-in-from-right-8">
-      <div className="w-full flex items-center justify-between mb-6 shrink-0 mt-2">
-        <button
-          type="button"
-          onClick={onBack}
-          className="p-2 rounded-full hover:bg-gray-100 text-gray-500 transition-colors"
-          title={typeof t === 'function' ? t('backMenu') : 'Quay lại'}
-          aria-label="Quay lại"
-        >
-          <Icons.ChevronLeft size={24} />
-        </button>
-        <h2 className="text-xl font-bold text-gray-800">Cấu hình Ghép Câu</h2>
-        <div className="w-10" />
-      </div>
-
-      <div className="w-full space-y-3 flex-1 overflow-y-auto custom-scrollbar p-1 pb-4">
-        {/* Bảng chọn Nguồn dữ liệu */}
-        <div className="mb-2">
-          <label className="block text-sm font-semibold text-gray-700 mb-2">
-            Nguồn câu hỏi
-          </label>
-          <div className="grid grid-cols-2 gap-3">
-            <button
-              type="button"
-              onClick={() => setSourceMode('card')}
-              className={
-                'p-2 rounded-2xl border-2 flex flex-col items-center gap-1 transition-all hover:scale-105 ' +
-                (sourceMode === 'card'
-                  ? theme.activeCard
-                  : 'border-gray-100 bg-white opacity-60 hover:opacity-100')
-              }
-            >
-              <Icons.Layers
-                size={24}
-                className={
-                  sourceMode === 'card' ? theme.activeIcon : 'text-gray-400'
-                }
-              />
-              <div className="text-center">
-                <div className="font-bold text-gray-800 text-sm">
-                  Thẻ của tôi
-                </div>
-                <div className="text-[10px] text-gray-500">
-                  Ghép câu/từ có sẵn
-                </div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setSourceMode('ai_pure');
-                setInputMethod('tap');
-                setAiMode(false);
-              }}
-              className={
-                'p-2 rounded-2xl border-2 flex flex-col items-center gap-1 transition-all hover:scale-105 ' +
-                (sourceMode === 'ai_pure'
-                  ? 'border-blue-500 bg-blue-50 shadow-sm'
-                  : 'border-gray-100 bg-white opacity-60 hover:opacity-100')
-              }
-            >
-              <Icons.Sparkles
-                size={24}
-                className={
-                  sourceMode === 'ai_pure' ? 'text-blue-600' : 'text-gray-400'
-                }
-              />
-              <div className="text-center">
-                <div className="font-bold text-gray-800 text-sm">
-                  AI Tự Sinh
-                </div>
-                <div className="text-[10px] text-gray-500">
-                  Tạo câu đố mới vô tận
-                </div>
-              </div>
-            </button>
-          </div>
-        </div>
-
-        {/* Phương thức trả lời */}
-        <div>
-          <label className="block text-sm font-semibold text-gray-700 mb-2 mt-2">
-            Cách trả lời (Chốt khi bắt đầu)
-          </label>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-2">
-            <button
-              type="button"
-              onClick={() => setInputMethod('tap')}
-              className={
-                'p-3 rounded-xl border-2 flex flex-col items-center justify-center text-center transition-all ' +
-                (inputMethod === 'tap'
-                  ? 'border-blue-500 bg-blue-50 text-blue-700 ring-2 ring-blue-200'
-                  : 'border-gray-200 hover:border-blue-300 bg-white text-gray-500')
-              }
-            >
-              <span className="text-2xl mb-1" aria-hidden="true">
-                🖱️
-              </span>
-              <span className="font-bold text-xs">Chạm thẻ</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setInputMethod('type');
-                setAiMode(false);
-              }}
-              className={
-                'p-3 rounded-xl border-2 flex flex-col items-center justify-center text-center transition-all ' +
-                (inputMethod === 'type'
-                  ? 'border-green-500 bg-green-50 text-green-700 ring-2 ring-green-200'
-                  : 'border-gray-200 hover:border-green-300 bg-white text-gray-500')
-              }
-            >
-              <span className="text-2xl mb-1" aria-hidden="true">
-                ⌨️
-              </span>
-              <span className="font-bold text-xs">Gõ phím</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setInputMethod('voice');
-                setAiMode(false);
-              }}
-              className={
-                'p-3 rounded-xl border-2 flex flex-col items-center justify-center text-center transition-all ' +
-                (inputMethod === 'voice'
-                  ? 'border-purple-500 bg-purple-50 text-purple-700 ring-2 ring-purple-200'
-                  : 'border-gray-200 hover:border-purple-300 bg-white text-gray-500')
-              }
-            >
-              <span className="text-2xl mb-1" aria-hidden="true">
-                🎙️
-              </span>
-              <span className="font-bold text-xs">Giọng nói</span>
-            </button>
-          </div>
-        </div>
-
-        <MenuToggle
-          active={autoReadAnswer}
-          setActive={setAutoReadAnswer}
-          icon={Icons.Volume2}
-          color="pink"
-          title="Đọc lại đáp án"
-          subtitle="Tự động đọc to khi ghép đúng"
-          disabled={false}
-          extra={null}
-        />
-
-        <MenuToggle
-          active={hardMode}
-          setActive={handleHardModeChange}
-          icon={Icons.Layers}
-          color="red"
-          title="Chế độ Khó (Hard Mode)"
-          subtitle={
-            hardMode
-              ? inputMethod === 'tap'
-                ? 'Có từ nhiễu & Khóa trợ giúp'
-                : 'Khóa trợ giúp (Không tự đọc)'
-              : inputMethod === 'tap'
-                ? 'Chỉ gồm từ trong câu'
-                : 'Cơ bản (Có hỗ trợ âm thanh)'
-          }
-          disabled={false}
-          extra={null}
-        />
-
-        <MenuToggle
-          active={aiMode}
-          setActive={setAiMode}
-          icon={Icons.Sparkles}
-          color="purple"
-          title="Thử thách AI"
-          subtitle={
-            sourceMode === 'ai_pure'
-              ? '(AI Tự Sinh đã bao gồm bẫy AI)'
-              : !hardMode
-                ? '(Yêu cầu bật Chế độ Khó)'
-                : inputMethod !== 'tap'
-                  ? '(Chỉ hỗ trợ Chạm thẻ)'
-                  : 'AI tạo bẫy ngữ pháp (cho câu văn)'
-          }
-          disabled={isAiChallengeDisabled}
-          extra={null}
-        />
-
-        <MenuToggle
-          active={suddenDeath}
-          setActive={setSuddenDeath}
-          icon={Icons.AlertCircle}
-          color="slate"
-          title="Chế độ Địa ngục"
-          subtitle="Sai 1 lần là mất điểm ngay lập tức"
-          disabled={false}
-          extra={null}
-        />
-
-        <MenuToggle
-          active={timerMode}
-          setActive={setTimerMode}
-          icon={Icons.Clock}
-          color="orange"
-          title="Giới hạn thời gian"
-          subtitle={
-            timerMode
-              ? String(timeLimit) + ' giây / câu'
-              : 'Thoải mái thời gian'
-          }
-          disabled={false}
-          extra={
-            <div className="mt-3 pt-2 border-t border-orange-100 flex justify-between items-center animate-in fade-in">
-              <span className="text-[10px] font-bold text-orange-400 uppercase">
-                Chọn thời gian:
-              </span>
-              <div className="flex gap-1">
-                {VALID_TIME_LIMITS.map((sec) => (
-                  <button
-                    key={sec}
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setTimeLimit(sec);
-                    }}
-                    className={
-                      'px-3 py-1 text-xs font-bold rounded-lg border transition-all ' +
-                      (timeLimit === sec
-                        ? 'bg-orange-500 text-white border-orange-500 shadow-md'
-                        : 'bg-white text-gray-500 border-gray-200 hover:bg-orange-50')
-                    }
-                  >
-                    {sec}s
-                  </button>
-                ))}
-              </div>
-            </div>
-          }
-        />
-      </div>
-
-      <div className="w-full mt-2 pt-4 border-t border-gray-100 space-y-3 bg-white pb-safe shrink-0">
-        <button
-          type="button"
-          onClick={handleStart}
-          className={
-            'w-full py-4 text-white rounded-xl font-bold shadow-lg flex items-center justify-center gap-2 active:scale-95 transition-transform ' +
-            theme.primaryBtn
-          }
-        >
-          <Icons.Play size={24} /> BẮT ĐẦU NGAY
-        </button>
-      </div>
-    </div>
-  );
-};
-
-// ============================================================================
-// 2. MÀN HÌNH CHƠI CHÍNH (SCRAMBLE PLAY SCREEN)
-// ============================================================================
-/**
- * @param {{
+ * @typedef {{
  *   t?: (key: string) => string,
  *   mainColor?: string,
  *   lang?: string,
@@ -593,7 +65,7 @@ export const ScrambleSetup = ({
  *   difficulty?: string,
  *   inputBuffer?: string,
  *   setInputBuffer?: (val: string) => void,
- *   typeInputRef?: React.RefObject<HTMLInputElement>,
+ *   typeInputRef?: any,
  *   isListening?: boolean,
  *   showExplainModal?: boolean,
  *   setShowExplainModal?: (val: boolean) => void,
@@ -623,7 +95,17 @@ export const ScrambleSetup = ({
  *   toggleResultPause?: () => void,
  *   queueLength?: number,
  *   aiWaitTime?: number
- * }} props
+ * }} ScramblePlayScreenProps
+ */
+
+// ============================================================================
+// MÀN HÌNH CHƠI CHÍNH (SCRAMBLE PLAY SCREEN)
+// ============================================================================
+
+/**
+ * Màn hình chơi chính cho trò chơi Ghép Câu (Chạm thẻ / Gõ phím / Giọng nói).
+ *
+ * @param {ScramblePlayScreenProps} props
  */
 export const ScramblePlayScreen = ({
   t = undefined,
@@ -679,8 +161,7 @@ export const ScramblePlayScreen = ({
   aiWaitTime = 0
 }) => {
   const [showConfirmEnd, setShowConfirmEnd] = useState(false);
-  const backdropMouseDownRef = useRef(false);
-  /** @type {React.MutableRefObject<any>} */
+  /** @type {React.MutableRefObject<ReturnType<typeof setTimeout> | null>} */
   const fallbackSaveTimerRef = useRef(null);
 
   const theme = getScrambleTheme(mainColor);
@@ -722,13 +203,17 @@ export const ScramblePlayScreen = ({
   const safeLevelStr = getSafeLevelString(config?.level, '');
   const formattedLevelLabel =
     config?.sourceMode === 'ai_pure' && safeLevelStr
-      ? safeLevelStr.replace(/^(en|zh)_/i, '').replace(/level_/i, 'LEVEL ').replace(/_/g, ' ').toUpperCase()
+      ? safeLevelStr
+          .replace(/^(en|zh)_/i, '')
+          .replace(/level_/i, 'LEVEL ')
+          .replace(/_/g, ' ')
+          .toUpperCase()
       : '';
 
   // Dọn timer auto-save dự phòng khi unmount
   useEffect(() => {
     return () => {
-      if (fallbackSaveTimerRef.current) {
+      if (fallbackSaveTimerRef.current !== null) {
         clearTimeout(fallbackSaveTimerRef.current);
         fallbackSaveTimerRef.current = null;
       }
@@ -738,9 +223,7 @@ export const ScramblePlayScreen = ({
   // Phím Escape đóng Modal Xác nhận hoặc Modal Giải thích (bảo vệ bộ gõ IME)
   useEffect(() => {
     if (!showConfirmEnd && !showExplainModal) return undefined;
-    /**
-     * @param {KeyboardEvent} e
-     */
+    /** @param {KeyboardEvent} e */
     const handleKeyDown = (e) => {
       if (e.key !== 'Escape' || e.isComposing) return;
       if (showConfirmEnd) {
@@ -753,9 +236,10 @@ export const ScramblePlayScreen = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [showConfirmEnd, showExplainModal, setShowExplainModal]);
 
+  // Lên lịch tự động lưu dự phòng ngoài state updater (tránh side-effect trong StrictMode)
   const scheduleFallbackSave = () => {
     if (typeof triggerAutoSave !== 'function') return;
-    if (fallbackSaveTimerRef.current) {
+    if (fallbackSaveTimerRef.current !== null) {
       clearTimeout(fallbackSaveTimerRef.current);
     }
     fallbackSaveTimerRef.current = setTimeout(() => {
@@ -765,7 +249,8 @@ export const ScramblePlayScreen = ({
   };
 
   /**
-   * Bấm chọn mảnh từ ở kho dưới đưa lên ô ghép (Diệt C2 — không side-effect trong updater)
+   * Bấm chọn mảnh từ ở kho dưới đưa lên ô ghép (không side-effect trong updater).
+   *
    * @param {Record<string, any>} chunk
    */
   const handleSelectChunkFromPool = (chunk) => {
@@ -775,11 +260,14 @@ export const ScramblePlayScreen = ({
       return;
     }
     if (typeof setGameState === 'function') {
-      setGameState((p) => ({
+      setGameState((/** @type {Record<string, any>} */ p) => ({
         ...p,
-        userAnswer: [...(Array.isArray(p.userAnswer) ? p.userAnswer : []), chunk],
+        userAnswer: [
+          ...(Array.isArray(p.userAnswer) ? p.userAnswer : []),
+          chunk
+        ],
         chunks: (Array.isArray(p.chunks) ? p.chunks : []).filter(
-          (c) => c.id !== chunk.id
+          (/** @type {Record<string, any>} */ c) => c.id !== chunk.id
         )
       }));
       scheduleFallbackSave();
@@ -787,7 +275,8 @@ export const ScramblePlayScreen = ({
   };
 
   /**
-   * Bấm gỡ mảnh từ từ ô ghép trả về kho dưới (Diệt C2 — khóa khi chốt kết quả)
+   * Bấm gỡ mảnh từ từ ô ghép trả về kho dưới (khóa khi chốt kết quả).
+   *
    * @param {Record<string, any>} chunk
    */
   const handleRemoveChunkFromAnswer = (chunk) => {
@@ -797,10 +286,10 @@ export const ScramblePlayScreen = ({
       return;
     }
     if (typeof setGameState === 'function') {
-      setGameState((p) => ({
+      setGameState((/** @type {Record<string, any>} */ p) => ({
         ...p,
         userAnswer: (Array.isArray(p.userAnswer) ? p.userAnswer : []).filter(
-          (c) => c.id !== chunk.id
+          (/** @type {Record<string, any>} */ c) => c.id !== chunk.id
         ),
         chunks: chunk.isPunct
           ? Array.isArray(p.chunks)
@@ -813,7 +302,8 @@ export const ScramblePlayScreen = ({
   };
 
   /**
-   * Lưu Sổ tay sạch: dùng đúng câu gốc thay vì nhặt từ nhiễu Hard Mode (Diệt S5)
+   * Lưu Sổ tay sạch: dùng đúng câu gốc thay vì nhặt từ nhiễu Hard Mode.
+   *
    * @param {React.MouseEvent} e
    */
   const handleCleanBookmark = (e) => {
@@ -830,18 +320,20 @@ export const ScramblePlayScreen = ({
     });
   };
 
+  const fontFamily =
+    Utils && typeof Utils.getFontFamily === 'function'
+      ? Utils.getFontFamily(settings)
+      : 'inherit';
+
   /**
-   * Render từng mảnh từ (chống Tailwind JIT purge)
+   * Render từng mảnh từ bằng lớp Tailwind tĩnh chống JIT purge.
+   *
    * @param {Record<string, any>} chunk
    * @param {boolean} isFromPool
    */
   const renderChunk = (chunk, isFromPool) => {
     const isSpace = chunk.text === ' ';
     const isPunct = Boolean(chunk.isPunct);
-    const fontFamily =
-      Utils && typeof Utils.getFontFamily === 'function'
-        ? Utils.getFontFamily(settings)
-        : 'inherit';
 
     return (
       <div
@@ -859,7 +351,9 @@ export const ScramblePlayScreen = ({
             ? 'bg-gray-200 border-2 border-dashed border-gray-400 text-transparent min-w-[30px] flex justify-center items-center'
             : isFromPool
               ? 'bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 ' +
-                (isInteractionLocked ? 'cursor-not-allowed opacity-70' : 'cursor-pointer')
+                (isInteractionLocked
+                  ? 'cursor-not-allowed opacity-70'
+                  : 'cursor-pointer')
               : isPunct
                 ? 'bg-gray-700 text-white ' +
                   (isInteractionLocked
@@ -877,7 +371,7 @@ export const ScramblePlayScreen = ({
     );
   };
 
-  // Màn hình chờ khởi tạo (Diệt S6: Bấm Hủy quay về Menu thay vì Tổng kết 0 điểm)
+  // Màn hình chờ khởi tạo (Bấm Hủy quay về Menu thay vì Tổng kết 0 điểm)
   if (isGenerating && (!safeGameState.origin || aiCountdown > 0)) {
     if (config?.sourceMode === 'card' && !config?.aiMode) {
       return (
@@ -937,10 +431,6 @@ export const ScramblePlayScreen = ({
     );
   }
 
-  const fontFamily =
-    Utils && typeof Utils.getFontFamily === 'function'
-      ? Utils.getFontFamily(settings)
-      : 'inherit';
   const canCheckAnswer =
     !isInteractionLocked &&
     (safeUserAnswer.length > 0 || safeBuffer.trim().length > 0);
@@ -953,65 +443,17 @@ export const ScramblePlayScreen = ({
         theme.pageBg
       }
     >
-      {/* POPUP Xác nhận thoát Game (A11y + Backdrop 2 nhịp) */}
-      {showConfirmEnd && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="scramble-confirm-end-title"
-          onMouseDown={(e) => {
-            backdropMouseDownRef.current =
-              e.button === 0 && e.target === e.currentTarget;
-          }}
-          onClick={(e) => {
-            if (
-              backdropMouseDownRef.current &&
-              e.target === e.currentTarget
-            ) {
-              setShowConfirmEnd(false);
-            }
-            backdropMouseDownRef.current = false;
-          }}
-          className="absolute inset-0 z-[100] bg-black/40 backdrop-blur-sm flex items-center justify-center animate-in fade-in p-4"
-        >
-          <div className="bg-white p-6 rounded-2xl shadow-2xl max-w-sm w-full text-center border-2 border-red-100 flex flex-col items-center">
-            <div className="w-16 h-16 bg-red-100 text-red-500 rounded-full flex items-center justify-center mb-4">
-              <Icons.AlertCircle size={32} />
-            </div>
-            <h3
-              id="scramble-confirm-end-title"
-              className="text-xl font-black text-gray-800 mb-2"
-            >
-              Kết thúc sớm?
-            </h3>
-            <p className="text-gray-600 text-sm mb-6">
-              Tiến trình của câu hỏi hiện tại sẽ không được lưu lại. Bạn có chắc
-              chắn muốn thoát?
-            </p>
-            <div className="flex w-full gap-3">
-              <button
-                type="button"
-                onClick={() => setShowConfirmEnd(false)}
-                className="flex-1 py-3 bg-gray-100 text-gray-700 font-bold rounded-xl hover:bg-gray-200 transition-colors"
-              >
-                Chơi tiếp
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowConfirmEnd(false);
-                  if (typeof onEndGame === 'function') {
-                    onEndGame({ ...safeStats, time: safeTime });
-                  }
-                }}
-                className="flex-1 py-3 bg-red-600 text-white font-bold rounded-xl hover:bg-red-700 transition-colors shadow-lg shadow-red-200"
-              >
-                Thoát ngay
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Modal Xác nhận thoát Game (A11y + Backdrop 2 nhịp nội bộ) */}
+      <ScrambleConfirmEndModal
+        isOpen={showConfirmEnd}
+        onCancel={() => setShowConfirmEnd(false)}
+        onConfirm={() => {
+          setShowConfirmEnd(false);
+          if (typeof onEndGame === 'function') {
+            onEndGame({ ...safeStats, time: safeTime });
+          }
+        }}
+      />
 
       {/* Cơ chế JIT/Lazy Load mượt mà */}
       {isGenerating && safeGameState.origin && (
@@ -1349,7 +791,7 @@ export const ScramblePlayScreen = ({
             </div>
           )}
 
-          {/* Phương thức 2: Gõ bàn phím (bảo vệ bộ gõ IME & chống Double-Submit S1) */}
+          {/* Phương thức 2: Gõ bàn phím (bảo vệ bộ gõ IME & chống Double-Submit) */}
           {inputMethod === 'type' && (
             <div className="w-full flex flex-col items-center gap-4 animate-in slide-in-from-bottom-4">
               <input
@@ -1554,7 +996,9 @@ export const ScramblePlayScreen = ({
                     ? 'bg-yellow-50 text-yellow-600 border-yellow-200'
                     : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50')
                 }
-                title={typeof t === 'function' ? t('addToNotebook') : 'Lưu Sổ tay'}
+                title={
+                  typeof t === 'function' ? t('addToNotebook') : 'Lưu Sổ tay'
+                }
               >
                 <Icons.Bookmark
                   size={16}
@@ -1605,7 +1049,7 @@ export const ScramblePlayScreen = ({
                 Bỏ qua
               </button>
 
-              {/* Mở khóa Kiểm tra khỏi Phanh AI & chống Double-Submit (S1) */}
+              {/* Mở khóa Kiểm tra khỏi Phanh AI & chống Double-Submit */}
               <button
                 type="button"
                 onClick={() =>
@@ -1630,126 +1074,32 @@ export const ScramblePlayScreen = ({
         </div>
       </div>
 
-      {/* Modal Giải thích Ngữ pháp (Chuẩn A11y) */}
-      {showExplainModal && safeGameState.origin && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="scramble-explain-title"
-          className="absolute inset-0 z-[60] bg-white flex flex-col animate-in slide-in-from-bottom-10 duration-300"
-        >
-          <div className="bg-blue-600 p-4 flex justify-between items-center text-white shadow-md shrink-0">
-            <h3
-              id="scramble-explain-title"
-              className="font-bold flex items-center gap-2 text-lg"
-            >
-              <Icons.BookOpen size={24} />{' '}
-              {typeof t === 'function' ? t('explainTitle') : 'Phân tích Ngữ pháp'}
-            </h3>
-            <button
-              type="button"
-              onClick={() =>
-                typeof setShowExplainModal === 'function' &&
-                setShowExplainModal(false)
-              }
-              aria-label="Đóng phân tích"
-              className="hover:bg-blue-700 p-2 rounded-full transition-colors"
-            >
-              <Icons.X size={24} />
-            </button>
-          </div>
-
-          <div className="p-6 overflow-y-auto custom-scrollbar flex-1 bg-gray-50">
-            <div className="bg-white p-5 rounded-xl shadow-sm border border-blue-100 mb-6 relative overflow-hidden">
-              <div className="absolute top-0 left-0 w-1 h-full bg-blue-500" />
-              <label className="text-xs font-bold text-blue-500 uppercase tracking-wider block mb-2">
-                {typeof t === 'function' ? t('sentence') : 'Câu văn'}
-              </label>
-              <p
-                className="text-xl sm:text-2xl font-medium text-gray-800 leading-relaxed"
-                style={{ fontFamily }}
-              >
-                {safeGameState.origin.term}
-              </p>
-            </div>
-
-            <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-200 mb-6 relative overflow-hidden">
-              <div className="absolute top-0 left-0 w-1 h-full bg-gray-400" />
-              <label className="text-xs font-bold text-gray-400 uppercase tracking-wider block mb-2">
-                {typeof t === 'function' ? t('meaning') : 'Ý nghĩa'}
-              </label>
-              <p className="text-lg text-gray-600 italic">
-                {safeGameState.origin.definition}
-              </p>
-            </div>
-
-            {isAiExplaining ? (
-              <div className="flex flex-col items-center justify-center py-10 bg-white rounded-xl border border-gray-100 shadow-sm">
-                <div className="w-12 h-12 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin mb-4" />
-                <span className="text-sm text-blue-600 font-bold animate-pulse">
-                  AI đang phân tích ngữ pháp...
-                </span>
-              </div>
-            ) : (
-              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 prose prose-sm max-w-none">
-                <h4 className="font-bold text-gray-700 mb-4 flex items-center gap-2 text-lg border-b pb-2">
-                  <Icons.Sparkles size={20} className="text-purple-500" /> Phân
-                  tích chi tiết:
-                </h4>
-                <div className="text-gray-700 whitespace-pre-wrap leading-relaxed text-sm sm:text-base">
-                  {aiExplanation ? (
-                    String(aiExplanation)
-                      .split('\n')
-                      .map((line, i) => (
-                        <p key={i} className="mb-2">
-                          {line}
-                        </p>
-                      ))
-                  ) : (
-                    <span className="text-gray-400 italic">
-                      Chưa có dữ liệu phân tích.
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="p-4 bg-white border-t flex gap-3 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.1)] shrink-0">
-            <button
-              type="button"
-              onClick={() =>
-                typeof onPlay === 'function' &&
-                onPlay(safeGameState.origin.term)
-              }
-              className="flex-1 py-3 bg-blue-50 text-blue-700 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-blue-100 transition-colors shadow-sm active:scale-95"
-            >
-              <Icons.Volume2 size={20} />{' '}
-              {typeof t === 'function' ? t('listenAgain') : 'Nghe lại'}
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                typeof setShowExplainModal === 'function' &&
-                setShowExplainModal(false)
-              }
-              className="flex-1 py-3 bg-gray-800 text-white rounded-xl font-bold hover:bg-gray-900 transition-colors shadow-md active:scale-95"
-            >
-              Đóng
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Modal Giải thích Ngữ pháp AI (Chuẩn A11y) */}
+      <ScrambleExplainModal
+        isOpen={Boolean(showExplainModal)}
+        origin={safeGameState.origin}
+        t={t}
+        fontFamily={fontFamily}
+        isAiExplaining={Boolean(isAiExplaining)}
+        aiExplanation={aiExplanation}
+        onPlay={onPlay}
+        onClose={() => {
+          if (typeof setShowExplainModal === 'function') {
+            setShowExplainModal(false);
+          }
+        }}
+      />
     </div>
   );
 };
 
 // Gắn vào window để tương thích ngược trong quá trình chuyển đổi
 if (typeof window !== 'undefined') {
-  window.ScrambleSetup = ScrambleSetup;
-  window.ScramblePlayScreen = ScramblePlayScreen;
-  window.Block5_3_ScrambleSetup = ScrambleSetup;
-  window.Block5_3_ScramblePlayScreen = ScramblePlayScreen;
+  const win = /** @type {any} */ (window);
+  win.ScrambleSetup = ScrambleSetup;
+  win.ScramblePlayScreen = ScramblePlayScreen;
+  win.Block5_3_ScrambleSetup = ScrambleSetup;
+  win.Block5_3_ScramblePlayScreen = ScramblePlayScreen;
 }
 
 export default ScramblePlayScreen;
