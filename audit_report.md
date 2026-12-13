@@ -1,8 +1,8 @@
 # BÁO CÁO RADAR RÀ SOÁT TOÀN ỨNG DỤNG FLASHCARD-3D
 
-* **Thời điểm quét:** 12/12/2026 - 23:05:30
-* **Phạm vi quét:** `120` tệp mã nguồn trong `src/`
-* **Thời gian thực thi:** `538 ms`
+* **Thời điểm quét:** 13/12/2026 - 12:58:32
+* **Phạm vi quét:** `132` tệp mã nguồn trong `src/`
+* **Thời gian thực thi:** `508 ms`
 
 ---
 
@@ -58,8 +58,8 @@ Các khóa dưới đây chưa có trong danh mục chuẩn `CANONICAL_FC_KEYS` 
 | `fc_pronunciation_config` | 2 | `src/features/games/PronunciationUI.jsx:270`, `src/features/games/PronunciationUI.jsx:320` |
 | `fc_quota_tracker` | 3 | `src/config/constants.js:22`, `src/services/gemini/rpdTracker.js:52`, `src/services/gemini/rpdTracker.js:76` |
 | `fc_reading_config` | 2 | `src/features/games/ReadingUI.jsx:152`, `src/features/games/ReadingUI.jsx:178` |
-| `fc_scramble_config` | 3 | `src/features/games/ScrambleGame.jsx:130`, `src/features/games/ScrambleUI.jsx:194`, `src/features/games/ScrambleUI.jsx:290` |
-| `fc_spotmistake_config` | 3 | `src/features/games/SpotMistakeGame.jsx:223`, `src/features/games/SpotMistakeUI.jsx:227`, `src/features/games/SpotMistakeUI.jsx:253` |
+| `fc_scramble_config` | 3 | `src/features/games/ScrambleUI.jsx:194`, `src/features/games/ScrambleUI.jsx:290`, `src/features/games/scramble/scrambleUtils.js:113` |
+| `fc_spotmistake_config` | 3 | `src/features/games/SpotMistakeUI.jsx:227`, `src/features/games/SpotMistakeUI.jsx:253`, `src/features/games/spotmistake/spotMistakeUtils.js:201` |
 
 ## 5. KẾT QUẢ QUÉT TĨNH OXLINT (TẦNG 1)
 

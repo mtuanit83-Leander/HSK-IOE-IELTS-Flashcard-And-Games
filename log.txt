@@ -1,0 +1,337 @@
+=== [1/4 RADAR] (node audit_app.mjs) | EXIT: 0 ===
+
+============================================================
+🛡️  FLASHCARD-3D RADAR AUDIT HOÀN TẤT
+============================================================
+📁 Tổng số tệp đã quét : 132 files (src/)
+⏱️  Thời gian quét      : 508 ms
+🔴 CRITICAL            : 0
+🟠 HIGH                : 0
+🟡 MEDIUM              : 0
+⚙️  Oxlint              : not_installed
+📄 Báo cáo chi tiết    : E:\Lap_Trinh\HocTot\audit_report.md
+============================================================
+
+
+
+=== [2/4 TSC] (npx tsc -p jsconfig.json --noEmit) | EXIT: 0 ===
+
+
+=== [3/4 VITEST] (npx vitest run) | EXIT: 0 ===
+
+ RUN  v2.1.9 E:/Lap_Trinh/HocTot
+
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 1. Kho Master Lai (safeLocalStorageSet & safeJsonParse) > định tuyến khóa fc_master_data_* vào RAM Mirror 0ms và KHÔNG ghi rác vào localStorage
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 1. Kho Master Lai (safeLocalStorageSet & safeJsonParse) > tự động parse chuỗi JSON hợp lệ cho fc_master_data_* và từ chối dữ liệu lỗi (Array, JSON gãy, Date, số)
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 1. Kho Master Lai (safeLocalStorageSet & safeJsonParse) > dọn sạch khóa thừa cũ trên localStorage khi cập nhật kho Master Data mới
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 1. Kho Master Lai (safeLocalStorageSet & safeJsonParse) > xử lý chuẩn khóa thường: giữ nguyên giá trị falsy (0, false) và xóa khóa khi ghi null
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 2. Đối sánh Pinyin (comparePinyin) > chấp nhận gõ không dấu và bỏ qua khoảng trắng / dấu thanh
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 2. Đối sánh Pinyin (comparePinyin) > chấp nhận cả v và u khi đáp án gốc chứa âm ü (lǜ, nǚrén, lǚxíng)
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 2. Đối sánh Pinyin (comparePinyin) > KHÔNG báo đúng nhầm khi gõ v cho từ gốc dùng âm u thường (lù, nǔlì)
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 2. Đối sánh Pinyin (comparePinyin) > trả về false khi đầu vào rỗng hoặc thiếu dữ liệu
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 3. parseAndMapCSV, convertRawRowsToCards & sanitizeCards > đọc chuẩn RFC-4180: BOM UTF-8, \r\n, ô đa dòng, dấu "" thoát và KHÔNG phình URL ảnh Bing
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 3. parseAndMapCSV, convertRawRowsToCards & sanitizeCards > sanitizeCards lọc bỏ thẻ rỗng, chuẩn hóa grammar_type và giữ nguyên từ khóa ảnh ngắn
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 4. Thuật toán Lặp lại Ngắt quãng (calculateSRS & parseSrsTime) > parseSrsTime quy đổi chính xác ngày, giờ và phút
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 4. Thuật toán Lặp lại Ngắt quãng (calculateSRS & parseSrsTime) > tính toán đúng cho thẻ mới ở mức good và không bao giờ rơi vào bẫy 0 ngày khi prevRep > 0
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 4. Thuật toán Lặp lại Ngắt quãng (calculateSRS & parseSrsTime) > reset repetition về 0 khi chọn again và giữ sàn srs_ease >= 1.3
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 5. parseAiJson & getPrompt > parseAiJson tự giải mã chuỗi Unicode CJK thiếu dấu gạch chéo và bảo vệ từ Tiếng Anh
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 5. parseAiJson & getPrompt > parseAiJson ném lỗi rõ ràng khi JSON thực sự gãy
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 5. parseAiJson & getPrompt > getPrompt không chèn chữ "undefined" khi thiếu tham số truyền vào
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 6. advancedNormalize, detectSentence, calculateSimilarity & jsonToTsv > chuẩn hóa số và văn bản đa ngôn ngữ chính xác
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 6. advancedNormalize, detectSentence, calculateSimilarity & jsonToTsv > nhận diện chính xác giữa từ đơn và câu văn
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 6. advancedNormalize, detectSentence, calculateSimilarity & jsonToTsv > tính toán độ tương đồng chuỗi và xuất TSV 10 cột sạch ký tự xuống dòng
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 7. OfflineDistractorEngine (src/utils/offlineDistractor.js) > sinh đáp án nhiễu hợp lệ, không trùng đáp án đúng cho cả EN và ZH
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 8. Cầu nối FcDB & Atomic Retry Puller (src/services/db.js Ver 1.1) > gắn đầy đủ cầu nối window.FcDB, window.pullRetryCardWithLock và hỗ trợ alias FcDB.del()
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 8. Cầu nối FcDB & Atomic Retry Puller (src/services/db.js Ver 1.1) > vận hành an toàn trên jsdom/Vitest (không có indexedDB) khi gọi CRUD
+ ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 8. Cầu nối FcDB & Atomic Retry Puller (src/services/db.js Ver 1.1) > pullRetryCardWithLock trả null với túi rỗng/sai kiểu và rút đúng thẻ bằng tham chiếu trực tiếp
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite A — src/services/geminiApi.js (Ver 1.3): Hàng đợi Ưu tiên, Trần 20s & Xoay 2 Key AQ.* > A1. withApiLock thực thi nghiêm ngặt priority "high" chen lên trước "background" & đảm bảo đơn luồng (maxConcurrent === 1)
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite A — src/services/geminiApi.js (Ver 1.3): Hàng đợi Ưu tiên, Trần 20s & Xoay 2 Key AQ.* > A2. withApiLock rút hàng ngay 0ms theo AbortSignal mà không chặn tác vụ khác
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite A — src/services/geminiApi.js (Ver 1.3): Hàng đợi Ưu tiên, Trần 20s & Xoay 2 Key AQ.* > A3. fillCardWithAi áp trần tổng 20s (KHÔNG cắt ở 15s), cắt cứng đúng 20s với 0 retry & hỗ trợ skipPostDelay
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite A — src/services/geminiApi.js (Ver 1.3): Hàng đợi Ưu tiên, Trần 20s & Xoay 2 Key AQ.* > A4. Xoay vòng 2 API Key mới (AQ.*) ở nhịp 1.5s liên tiếp 4 thẻ KHÔNG dính lỗi giả [API_COOLDOWN]
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB1A. Công tắc 1 (PA 1): Vừa bật công tắc là gửi làm giàu thẻ hiện tại ngay (< 900ms Dwell)
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB1B. Công tắc 1 (PA 1): Lướt nhanh liên tiếp nhiều thẻ (< 900ms/thẻ) phát sinh 0 request rác, chỉ làm giàu thẻ dừng chân
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB2. Công tắc 2 chạy ngầm độc lập với Next/Prev/Flip/Shuffle, đơn luồng 1 thẻ/lượt & nghỉ làm nguội >= 1.5s
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB3. Trần hủy cứng 20s (không cắt ở 15s), bỏ qua thẻ nghẽn ở V1 sang thẻ tiếp theo, hết vòng tự sang V2 thử lại thành công
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB4. Đủ 100% trường -> vào Standby (giữ Công tắc 2 BẬT, 0 request suốt 5 phút) & tự thức dậy khi thêm/sửa thẻ thiếu trường
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB5. Vòng trắng tay (rớt mạng) tự giãn nhịp 5s -> 15s -> 30s -> 60s và tự hồi về 1.5s ngay khi mạng thông
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB6. Bấm "AI Giải thích ngữ pháp" chen lên trước thẻ ngầm kế tiếp & Field-Level Merge bảo toàn 100% trường analysis
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB7. Mở Sổ tay (showNotebook) -> Công tắc 2 Soft-Pause nhường 100% API; đóng Sổ tay -> Auto-Resume chạy tiếp
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB8. Tự động tắt Công tắc 2 & hủy request 0ms khi đổi lang, dataMode, currentLevel, viewMode hoặc xóa sạch API Key
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > chia sẻ đúng 1 tham chiếu duy nhất hasPositionLockedOption giữa Tầng 2 và Tầng 5
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > nhận diện chính xác các đáp án khóa vị trí cuối (EN / VI / ZH) và không báo nhầm đáp án thường
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > chuẩn hóa khóa cấp độ thu hoạch toCanonicalHarvestLevelKey cho cả mảng và chuỗi
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > lọc sạch thẻ rác/rỗng với sanitizeCardDeck và đọc an toàn fc_ai_config
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > runWithTimeout hoàn thành đúng khi tác vụ nhanh và cắt timeout rõ ràng khi treo
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 2. src/engines/exam/examChoiceShuffler.js > chuẩn hóa thông điệp lỗi, chuỗi so sánh và thoát ký tự RegExp an toàn
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 2. src/engines/exam/examChoiceShuffler.js > miễn trừ tuyệt đối dạng TFNG và đáp án khóa vị trí cuối khi trộn
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 2. src/engines/exam/examChoiceShuffler.js > đồng bộ chuẩn xác correctIndex cho cả mảng options dạng chuỗi thuần lẫn dạng object
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 2. src/engines/exam/examChoiceShuffler.js > resolvePassageMcqCorrectIndex & selectUpToFourPreservingCorrect luôn bảo toàn đáp án đúng
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 3. src/engines/exam/examLanguageGuard.js > phân giải đúng ngôn ngữ mục tiêu EN/ZH và chuẩn hóa danh sách Level/Topic (Multi-select Array Armor)
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 3. src/engines/exam/examLanguageGuard.js > đục lỗ chính xác từ mục tiêu với applyClozeBlank và cộng dồn an toàn fc_total_tokens
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 4. src/features/exam/renderers/examShellUtils.jsx > định dạng đồng hồ MM:SS, làm sạch dấu * Vua Ngữ Âm và chuẩn hóa khóa NFC
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 4. src/features/exam/renderers/examShellUtils.jsx > đọc và kẹp an toàn độ trễ xem giải thích readSafeReviewDelay trong [1..5]
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 4. src/features/exam/renderers/examShellUtils.jsx > phân giải chuẩn ngôn ngữ câu hỏi & 10 dạng bài khảo thí (phân biệt ioe_match MCQ vs Match 2 cột)
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 4. src/features/exam/renderers/examShellUtils.jsx > tách và xáo trộn token Ghép câu (Scramble) cho cả Tiếng Anh lẫn Tiếng Trung (lọc dấu câu CJK)
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > chuẩn hóa sessionId, đọc chuỗi storage đa định dạng và tạo ExamSessionState mặc định đủ trường
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > quét API Key theo đúng thứ tự ưu tiên 4 tầng (State -> fc_gemini_api_key -> fc_apikey -> fc_paid_apikey -> fc_apikey_pool)
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > đọc chuẩn cấu hình loadingTime & fc_mock_delay (raw string, JSON number, JSON string, số 0)
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > applyExamOptionAntiStreak (Phương án A): bất biến, cấm tuyệt đối X-X-X, kẹp cửa sổ W=8, miễn TFNG & đáp án khóa cuối
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > gameHelpers.applyAntiStreak tôn trọng recordOnly (bảo vệ clickedWrongIndices khi Resume) và normalizeGameTermKey chuẩn NFC
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > trimQuestionContentForHistory ("Hút mỡ State") rút gọn câu đúng không lời giải và giữ nguyên câu sai / có passage
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > runPreloadRaceWithCountdown kết thúc ngay khi coordinator.maintain xong sớm và dọn sạch timer
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 1. Toàn vẹn Nạp Module (Zero Load/Import Errors) > phát hiện được các tệp trong src/engines/ và nạp thành công 100% không lỗi
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 2. IoeDataEngine / Pedagogy Matrix (Multi-select Array Armor) > xử lý an toàn Mảng nhiều cấp độ, Mảng rỗng, Chuỗi đơn và null/undefined
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 3. ExamProfiles — Sinh Blueprint cho toàn bộ bộ đề chuẩn > sinh Blueprint hợp lệ cho mọi profile (IOE, HSK, IELTS — Std & Mini) với cả chuỗi và mảng Level
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 4. GameAlgoEngine & FallbackDataEngine (Offline Resilience) > FallbackDataEngine có dữ liệu dự phòng hợp lệ nếu được khai báo
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 4. GameAlgoEngine & FallbackDataEngine (Offline Resilience) > GameAlgoEngine / GameOfflineEngine vận hành ổn định không crash trên bộ thẻ EN & ZH
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 5. QueueEngine — Khởi tạo & Hủy sạch không rò rỉ > createQueueCoordinator khởi tạo, nạp thử và destroy() an toàn 1219ms
+
+ Test Files  4 passed (4)
+      Tests  64 passed (64)
+   Start at  12:58:43
+   Duration  16.97s (transform 1.12s, setup 0ms, collect 2.48s, tests 1.76s, environment 29.72s, prepare 2.99s)
+
+
+[STDERR]
+stderr | tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB3. Trần hủy cứng 20s (không cắt ở 15s), bỏ qua thẻ nghẽn ở V1 sang thẻ tiếp theo, hết vòng tự sang V2 thử lại thành công
+[Enrich All V1] Bỏ qua tạm thẻ "hang2" (Timeout > 20s) — sẽ thử lại ở vòng sau.
+
+stderr | tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB5. Vòng trắng tay (rớt mạng) tự giãn nhịp 5s -> 15s -> 30s -> 60s và tự hồi về 1.5s ngay khi mạng thông
+[Enrich All V1] Bỏ qua tạm thẻ "flaky_a" (503 Network Unavailable) — sẽ thử lại ở vòng sau.
+
+stderr | tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB5. Vòng trắng tay (rớt mạng) tự giãn nhịp 5s -> 15s -> 30s -> 60s và tự hồi về 1.5s ngay khi mạng thông
+[Enrich All V2] Bỏ qua tạm thẻ "flaky_a" (503 Network Unavailable) — sẽ thử lại ở vòng sau.
+
+stderr | tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB5. Vòng trắng tay (rớt mạng) tự giãn nhịp 5s -> 15s -> 30s -> 60s và tự hồi về 1.5s ngay khi mạng thông
+[Enrich All V3] Bỏ qua tạm thẻ "flaky_a" (503 Network Unavailable) — sẽ thử lại ở vòng sau.
+
+stderr | tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB5. Vòng trắng tay (rớt mạng) tự giãn nhịp 5s -> 15s -> 30s -> 60s và tự hồi về 1.5s ngay khi mạng thông
+[Enrich All V4] Bỏ qua tạm thẻ "flaky_a" (503 Network Unavailable) — sẽ thử lại ở vòng sau.
+
+
+
+=== [4/4 KNIP] (npx knip) | EXIT: 1 ===
+Unused files (2)
+src/App.css                               
+src/features/games/common/GameSharedUI.jsx
+Unused dependencies (1)
+lucide-react  package.json:15:6
+Unlisted binaries (1)
+eslint  package.json
+Unused exports (142)
+default                                            variable  src/App.jsx:745:16                                         
+TopicSelector                                                src/components/common/Controls.jsx:900:14                  
+default                                            class     src/components/common/ErrorBoundary.jsx:59:16              
+default                                            variable  src/components/common/GlobalLoadingScreen.jsx:100:16       
+createIcon                                                   src/components/common/Icons.jsx:7:14                       
+default                                            variable  src/components/common/Icons.jsx:405:16                     
+default                                            variable  src/components/layout/AppHeader.jsx:218:16                 
+LayoutAlignWidget                                            src/components/layout/BottomNav.jsx:8:14                   
+default                                            variable  src/components/layout/BottomNav.jsx:179:16                 
+default                                            variable  src/components/layout/ControlBar.jsx:333:16                
+default                                            variable  src/components/layout/FlashcardDisplay.jsx:1256:16         
+default                                            variable  src/components/modals/AiChatModal.jsx:1145:16              
+default                                            variable  src/components/modals/AiConfigModal.jsx:238:16             
+default                                            variable  src/components/modals/ApiKeyModal.jsx:1028:16              
+default                                            variable  src/components/modals/ExamPoolManagerModal.jsx:397:16      
+default                                            variable  src/components/modals/HanziWriterModal.jsx:330:16          
+default                                                      src/components/modals/HelperModals.jsx:279:16              
+default                                            variable  src/components/modals/HelpModal.jsx:287:16                 
+default                                            variable  src/components/modals/LinkManagerModal.jsx:719:16          
+default                                            variable  src/components/modals/ManualInputModal.jsx:814:16          
+default                                            variable  src/components/modals/NotebookModal.jsx:1797:16            
+default                                                      src/components/modals/ProgressModals.jsx:240:16            
+default                                            variable  src/components/modals/SaveLoadModal.jsx:144:16             
+default                                            variable  …mponents/modals/settings/PlaybackDisplaySection.jsx:266:16
+default                                            variable  src/components/modals/settings/SystemLogsSection.jsx:384:16
+default                                            variable  src/components/modals/SettingsModal.jsx:564:16             
+isIOS                                                        src/config/constants.js:1:14                               
+default                                            variable  src/config/i18n.js:270:16                                  
+default                                            variable  src/config/prompts.js:48:16                                
+default                                            variable  src/context/AppContext.jsx:573:16                          
+SkillRadarChart                                              src/features/exam/ExamReportUI.jsx:156:14                  
+default                                            variable  src/features/exam/ExamReportUI.jsx:801:16                  
+default                                            variable  src/features/exam/ExamReviewModal.jsx:573:16               
+default                                            variable  src/features/exam/ExamUIShell.jsx:535:16                   
+applyAntiStreakShuffle                                       src/features/games/common/gameHelpers.js:259:14            
+extractPendingCardsFromCoordinator                           src/features/games/common/gameHelpers.js:692:14            
+mergePendingDeckFromCoordinator                              src/features/games/common/gameHelpers.js:702:14            
+calculateGameScore                                           src/features/games/common/gameHelpers.js:787:14            
+GameHelpers                                                  src/features/games/common/gameHelpers.js:953:14            
+default                                            variable  src/features/games/common/gameHelpers.js:979:16            
+useFillBlankLogic                                            src/features/games/FillBlankGame.jsx:362:14                
+default                                            variable  src/features/games/FillBlankGame.jsx:1891:16               
+default                                            variable  src/features/games/FillBlankUI.jsx:1443:16                 
+default                                            variable  src/features/games/GameMenu.jsx:977:16                     
+default                                            variable  src/features/games/GameView.jsx:1253:16                    
+default                                            variable  src/features/games/ImageQuizGame.jsx:296:16                
+default                                            variable  src/features/games/ImageQuizUI.jsx:1193:16                 
+useListeningLogic                                            src/features/games/ListeningGame.jsx:405:14                
+default                                            variable  src/features/games/ListeningGame.jsx:1908:16               
+default                                            variable  src/features/games/ListeningUI.jsx:1381:16                 
+default                                            variable  src/features/games/MatchGame.jsx:1958:16                   
+default                                            variable  src/features/games/MatchUI.jsx:1304:16                     
+useOddOneOutLogic                                            src/features/games/OddOneOutGame.jsx:433:14                
+default                                            variable  src/features/games/OddOneOutGame.jsx:2029:16               
+default                                            variable  src/features/games/OddOneOutUI.jsx:1159:16                 
+default                                            variable  src/features/games/PronunciationGame.jsx:271:16            
+stripPronunciationMarkers                                    src/features/games/PronunciationUI.jsx:189:14              
+default                                            variable  src/features/games/PronunciationUI.jsx:1252:16             
+default                                            variable  src/features/games/QuizGame.jsx:1067:16                    
+default                                            variable  src/features/games/QuizUI.jsx:1610:16                      
+useReadingLogic                                              src/features/games/ReadingGame.jsx:189:14                  
+default                                            variable  src/features/games/ReadingGame.jsx:1354:16                 
+default                                                      src/features/games/ReadingUI.jsx:1096:16                   
+default                                            variable  src/features/games/ScrambleGame.jsx:1471:16                
+default                                            variable  src/features/games/ScrambleUI.jsx:1755:16                  
+default                                            variable  src/features/games/SpotMistakeGame.jsx:271:16              
+default                                            variable  src/features/games/SpotMistakeUI.jsx:1495:16               
+normalizeSubKey                                              src/hooks/ai/cardEnrichUtils.js:129:14                     
+safeStorageGet                                               src/hooks/ai/cardEnrichUtils.js:294:14                     
+buildRequiredFields                                          src/hooks/ai/cardEnrichUtils.js:443:14                     
+default                                            variable  src/hooks/ai/useAutoPlayEngine.js:671:16                   
+default                                            variable  src/hooks/ai/useCardPoolSync.js:372:16                     
+default                                            variable  src/hooks/ai/useEnrichWorker.js:1146:16                    
+default                                            variable  src/hooks/app/useLearnNavigation.js:719:16                 
+normalizeKey                                                 src/hooks/app/useRetryBagManager.js:44:14                  
+normalizeWordSignature                                       src/hooks/app/useRetryBagManager.js:55:14                  
+extractRetryKey                                              src/hooks/app/useRetryBagManager.js:80:14                  
+getRetryCandidateKeys                                        src/hooks/app/useRetryBagManager.js:150:14                 
+normalizeRetryItem                                           src/hooks/app/useRetryBagManager.js:180:14                 
+default                                            variable  src/hooks/app/useRetryBagManager.js:398:16                 
+resolveBgVoiceIdFromSettings                                 src/hooks/app/useSpeechController.js:40:14                 
+resolveSystemVoiceNameFromSettings                           src/hooks/app/useSpeechController.js:57:14                 
+isVoiceMatchingLang                                          src/hooks/app/useSpeechController.js:74:14                 
+resolveLocalFallbackVoice                                    src/hooks/app/useSpeechController.js:90:14                 
+createTingAudio                                              src/hooks/app/useSpeechController.js:123:14                
+releaseShieldDebounced                                       src/hooks/app/useSpeechController.js:217:14                
+default                                            variable  src/hooks/app/useSpeechController.js:603:16                
+default                                            variable  src/hooks/useAiCurator.js:238:16                           
+Block6_2_useAiLogic                                          src/hooks/useAiLogic.js:908:14                             
+default                                            variable  src/hooks/useAiLogic.js:917:16                             
+Block6_4_useAppLogic                                         src/hooks/useAppLogic.js:682:14                            
+default                                            variable  src/hooks/useAppLogic.js:689:16                            
+MASTER_DATA_KEYS                                             src/hooks/useCoreState.js:41:14                            
+DEFAULT_SETTINGS                                             src/hooks/useCoreState.js:248:14                           
+DEFAULT_AI_CONFIG                                            src/hooks/useCoreState.js:268:14                           
+Block6_1_useCoreState                                        src/hooks/useCoreState.js:1246:14                          
+default                                            variable  src/hooks/useCoreState.js:1254:16                          
+useDataLogic                                                 src/hooks/useDataIO.js:880:14                              
+Block6_3_useDataIO                                           src/hooks/useDataIO.js:881:14                              
+default                                            variable  src/hooks/useDataIO.js:891:16                              
+Block6_7_useExamLogic                                        src/hooks/useExamLogic.js:1018:14                          
+default                                            variable  src/hooks/useExamLogic.js:1026:16                          
+Block6_8_useExamPoolLogic                                    src/hooks/useExamPoolLogic.js:735:14                       
+default                                            variable  src/hooks/useExamPoolLogic.js:742:16                       
+Block6_5_useStudyProgress                                    src/hooks/useStudyProgress.js:1482:14                      
+default                                            variable  src/hooks/useStudyProgress.js:1490:16                      
+resolveBgVoicePreset                                         src/services/backgroundAudioEngine.js:59:3                 
+resolveForeignAudioLang                                      src/services/backgroundAudioEngine.js:60:3                 
+sanitizeTtsText                                              src/services/backgroundAudioEngine.js:61:3                 
+extractForeignExampleText                                    src/services/backgroundAudioEngine.js:62:3                 
+splitTextIntoChunks                                          src/services/backgroundAudioEngine.js:63:3                 
+default                                            variable  src/services/backgroundAudioEngine.js:1139:16              
+default                                            variable  src/services/db.js:589:16                                  
+setKeyCooldown                                               src/services/geminiApi.js:60:3                             
+cleanExpiredCooldowns                                        src/services/geminiApi.js:61:3                             
+isGlobalPaused                                               src/services/geminiApi.js:62:3                             
+triggerGlobalPause                                           src/services/geminiApi.js:63:3                             
+getCooldown429Ms                                             src/services/geminiApi.js:64:3                             
+fetchAiDistractors                                           src/services/geminiApi.js:648:14                           
+fetchAiDistractorsBatch                                      src/services/geminiApi.js:657:14                           
+GeminiApiService                                             src/services/geminiApi.js:685:14                           
+default                                            variable  src/services/geminiApi.js:709:16                           
+MASTER_DATA_KEY_PREFIX              HelpersModule            src/utils/helpers.js:19:14                                 
+isMasterDataKey                     HelpersModule            src/utils/helpers.js:72:14                                 
+normalizeStoredImageValue           HelpersModule            src/utils/helpers.js:144:14                                
+resolveSmartImageUrl                HelpersModule            src/utils/helpers.js:229:14                                
+advancedNormalize                   HelpersModule            src/utils/helpers.js:366:14                                
+cleanText                           HelpersModule            src/utils/helpers.js:486:14                                
+getPrompt                           HelpersModule            src/utils/helpers.js:527:14                                
+getStorageConfig                    HelpersModule            src/utils/helpers.js:540:14                                
+requestWakeLock                     HelpersModule            src/utils/helpers.js:547:14                                
+releaseWakeLock                     HelpersModule            src/utils/helpers.js:562:14                                
+convertRawRowsToCards               HelpersModule            src/utils/helpers.js:579:14                                
+parseAndMapCSV                      HelpersModule            src/utils/helpers.js:668:14                                
+sanitizeCards                       HelpersModule            src/utils/helpers.js:677:14                                
+jsonToTsv                           HelpersModule            src/utils/helpers.js:719:14                                
+removePinyinTones                   HelpersModule            src/utils/helpers.js:778:14                                
+comparePinyin                       HelpersModule            src/utils/helpers.js:795:14                                
+generateQuizQuestion                HelpersModule            src/utils/helpers.js:829:14                                
+parseSrsTime                        HelpersModule            src/utils/helpers.js:857:14                                
+generateTrickyVariant               HelpersModule            src/utils/helpers.js:942:14                                
+default                                            variable  src/utils/memoryManager.js:134:16                          
+Duplicate exports (73)
+App|default                                                    src/App.jsx                                              
+TopicSelectorDropdown|TopicSelector                            src/components/common/Controls.jsx                       
+ErrorBoundary|default                                          src/components/common/ErrorBoundary.jsx                  
+GlobalLoadingScreen|default                                    src/components/common/GlobalLoadingScreen.jsx            
+Icons|default                                                  src/components/common/Icons.jsx                          
+AppHeader|default                                              src/components/layout/AppHeader.jsx                      
+BottomNav|default                                              src/components/layout/BottomNav.jsx                      
+ControlBar|default                                             src/components/layout/ControlBar.jsx                     
+FlashcardDisplay|default                                       src/components/layout/FlashcardDisplay.jsx               
+AiChatModal|default                                            src/components/modals/AiChatModal.jsx                    
+AiConfigModal|default                                          src/components/modals/AiConfigModal.jsx                  
+ApiKeyModal|default                                            src/components/modals/ApiKeyModal.jsx                    
+ExamPoolManagerModal|default                                   src/components/modals/ExamPoolManagerModal.jsx           
+HanziWriterModal|default                                       src/components/modals/HanziWriterModal.jsx               
+HelpModal|default                                              src/components/modals/HelpModal.jsx                      
+LinkManagerModal|default                                       src/components/modals/LinkManagerModal.jsx               
+ManualInputModal|default                                       src/components/modals/ManualInputModal.jsx               
+NotebookModal|default                                          src/components/modals/NotebookModal.jsx                  
+SaveLoadModal|default                                          src/components/modals/SaveLoadModal.jsx                  
+PlaybackDisplaySection|default                                 src/components/modals/settings/PlaybackDisplaySection.jsx
+SystemLogsSection|default                                      src/components/modals/settings/SystemLogsSection.jsx     
+SettingsModal|default                                          src/components/modals/SettingsModal.jsx                  
+UI_TEXT|default                                                src/config/i18n.js                                       
+DEFAULT_PROMPTS|default                                        src/config/prompts.js                                    
+AppContext|default                                             src/context/AppContext.jsx                               
+ExamReportUI|default                                           src/features/exam/ExamReportUI.jsx                       
+ExamReviewModal|default                                        src/features/exam/ExamReviewModal.jsx                    
+ExamUIShell|default                                            src/features/exam/ExamUIShell.jsx                        
+extractPendingCardsFromQueue|extractPendingCardsFromCoordina…  src/features/games/common/gameHelpers.js                 
+mergePendingDeckFromCoordinator|mergePendingAmmoToDeck         src/features/games/common/gameHelpers.js                 
+GameHelpers|default                                            src/features/games/common/gameHelpers.js                 
+FillBlankGame|default                                          src/features/games/FillBlankGame.jsx                     
+FillBlankPlayScreen|default                                    src/features/games/FillBlankUI.jsx                       
+GameMenu|default                                               src/features/games/GameMenu.jsx                          
+GameView|default                                               src/features/games/GameView.jsx                          
+ImageQuizGame|default                                          src/features/games/ImageQuizGame.jsx                     
+ImageQuizPlayScreen|default                                    src/features/games/ImageQuizUI.jsx                       
+ListeningGame|default                                          src/features/games/ListeningGame.jsx                     
+ListeningPlayScreen|default                                    src/features/games/ListeningUI.jsx                       
+MatchGame|default                                              src/features/games/MatchGame.jsx                         
+MatchPlayScreen|default                                        src/features/games/MatchUI.jsx                           
+OddOneOutGame|default                                          src/features/games/OddOneOutGame.jsx                     
+OddOneOutPlayScreen|default                                    src/features/games/OddOneOutUI.jsx                       
+PronunciationGame|default                                      src/features/games/PronunciationGame.jsx                 
+PronunciationPlayScreen|default                                src/features/games/PronunciationUI.jsx                   
+QuizGame|default                                               src/features/games/QuizGame.jsx                          
+GamePlayScreen|default                                         src/features/games/QuizUI.jsx                            
+ReadingGame|default                                            src/features/games/ReadingGame.jsx                       
+ScrambleGame|default                                           src/features/games/ScrambleGame.jsx                      
+ScramblePlayScreen|default                                     src/features/games/ScrambleUI.jsx                        
+SpotMistakeGame|default                                        src/features/games/SpotMistakeGame.jsx                   
+SpotMistakePlayScreen|default                                  src/features/games/SpotMistakeUI.jsx                     
+useAutoPlayEngine|default                                      src/hooks/ai/useAutoPlayEngine.js                        
+useCardPoolSync|default                                        src/hooks/ai/useCardPoolSync.js                          
+useEnrichWorker|default                                        src/hooks/ai/useEnrichWorker.js                          
+useLearnNavigation|default                                     src/hooks/app/useLearnNavigation.js                      
+useRetryBagManager|default                                     src/hooks/app/useRetryBagManager.js                      
+useSpeechController|default                                    src/hooks/app/useSpeechController.js                     
+useAiCurator|default                                           src/hooks/useAiCurator.js                                
+useAiLogic|Block6_2_useAiLogic|default                         src/hooks/useAiLogic.js                                  
+useAppLogic|Block6_4_useAppLogic|default                       src/hooks/useAppLogic.js                                 
+useCoreState|Block6_1_useCoreState|default                     src/hooks/useCoreState.js                                
+useDataIO|useDataLogic|Block6_3_useDataIO|default              src/hooks/useDataIO.js                                   
+useExamLogic|Block6_7_useExamLogic|default                     src/hooks/useExamLogic.js                                
+useExamPoolLogic|Block6_8_useExamPoolLogic|default             src/hooks/useExamPoolLogic.js                            
+useStudyProgress|Block6_5_useStudyProgress|default             src/hooks/useStudyProgress.js                            
+BackgroundAudioEngine|default                                  src/services/backgroundAudioEngine.js                    
+FcDB|default                                                   src/services/db.js                                       
+GeminiApiService|default                                       src/services/geminiApi.js                                
+buildSmartImageUrl|resolveSmartImageUrl                        src/utils/helpers.js                                     
+Utils|default                                                  src/utils/helpers.js                                     
+AiMemoryManager|default                                        src/utils/memoryManager.js                               
+OfflineDistractorEngine|default                                src/utils/offlineDistractor.js                           
