@@ -1,20 +1,20 @@
 // ============================================================================
-// FILE 58a/109: src/features/games/quiz/quizPayloadNormalizer.js
-// NGUỒN GỐC: Tầng 5 (Features/Games/Quiz) — Đợt 4A (Sóng 4 — Giải phẫu QuizGame)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 11/12/2026 - 23:12 (GMT+7)
+// FILE: src/features/games/quiz/quizPayloadNormalizer.js
+// NGUỒN GỐC: Tầng 5 (Features/Games/Quiz) — Đợt 4A + Cải tạo Bộ đếm Vòng Thẻ & Chống Gian lận
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 16/12/2026 - 22:02 (GMT+7)
 // NHIỆM VỤ: Mô-đun Pure JS (0 React, 0 DOM, 0 Side-Effect) chuyên trách cho QuizGame:
-//           1. Hằng số nhịp đếm décigiây (1.5s / 1.0s / 0.3s), cửa sổ lịch sử 8 câu
-//              và kho chốt chặn cứng song ngữ EN/ZH bất tử (HARD_FALLBACK_CARDS).
-//           2. Bộ kiểm định 3 tín hiệu ngôn ngữ (isSentenceText, hasEnglishMorphology,
-//              isNormalModeWrongLanguage, looksLikeForeignOption) chống 4 đáp án
-//              ngoại ngữ lọt vào chiều Normal & bảo vệ Tiếng Việt không dấu.
-//           3. Bộ chuẩn hóa payload ExamEngine/RetryBag (normalizeExamQuizPayload),
-//              trích xuất chuỗi ngoại ngữ chuẩn câu văn (getQuestionForeignSpeechText),
-//              đóng gói thẻ lỗi sai (buildNormalizedMistakeTarget), Túi nháp
-//              (buildRetryBagPayload) và kiểm tra né câu vừa thoát (matchesSkippedTerm).
-//           4. Hợp nhất cấu hình phiên chơi (resolveQuizConfig) theo thứ tự ưu tiên
-//              chuẩn: savedState.config > propConfig > props > fc_quiz_config.
+//           Nâng cấp Ver 1.1 (Đồng bộ Bộ đếm Vòng Thẻ & Chống Gian lận Thoát ngang):
+//           1. Bảo toàn tường minh cờ `_fromRetryBag` trong `normalizeExamQuizPayload`
+//              giúp Bộ đếm Vòng Thẻ nhận diện chính xác 100% lượt lặp 30% từ Túi Nháp
+//              kể cả khi qua tầng chuẩn hóa hoặc khôi phục phiên chơi.
+//           2. Bổ sung hàm Pure JS bất biến `appendCardToDeckEndSafe(deck, card, dataMode)`
+//              đẩy thẻ gốc bị thoát ngang xuống cuối bộ bài (không trùng lặp theo khóa
+//              Unicode NFC, tự loại trừ thẻ cứu hộ `_isRescued` và thẻ lặp `_fromRetryBag`)
+//              để vòng chơi không bao giờ kẹt ở (N-1)/N mà vẫn nhảy sang câu mới khi Resume.
+//           3. Bảo toàn 100% 17 named exports hiện hữu của Ver 1.0 (hằng số décigiây,
+//              HARD_FALLBACK_CARDS, kiểm định 3 tín hiệu ngôn ngữ, resolveQuizConfig,
+//              buildNormalizedMistakeTarget, buildRetryBagPayload, matchesSkippedTerm).
 // ============================================================================
 
 import { Utils } from '../../../utils/helpers.js';
@@ -200,7 +200,7 @@ export const looksLikeForeignOption = (text, targetLang) => {
 };
 
 // ============================================================================
-// 3. CHUẨN HÓA VĂN BẢN, LỖI SAI, TÚI NHÁP & CẤU HÌNH PHIÊN QUIZ
+// 3. CHUẨN HÓA VĂN BẢN, LỖI SAI, TÚI NHÁP, ĐẨY CUỐI DECK & CẤU HÌNH PHIÊN QUIZ
 // ============================================================================
 
 /**
@@ -294,6 +294,68 @@ export const matchesSkippedTerm = (candidate, skipKeyNormalized, dataMode) => {
     (Boolean(rawTermKey) && rawTermKey === skipKeyNormalized) ||
     (Boolean(rawDisplayKey) && rawDisplayKey === skipKeyNormalized)
   );
+};
+
+/**
+ * Đẩy an toàn 1 thẻ gốc (thường là câu vừa thoát ngang bị phạt) xuống cuối `deck` (bất biến):
+ * - Tự loại trừ thẻ cứu hộ (`_isRescued`) và lượt lặp từ Túi Nháp (`_fromRetryBag`) để không làm bẩn bộ thẻ.
+ * - Khử trùng lặp theo khóa Unicode NFC (`term` & `displaySentence`) trên toàn bộ `deck`.
+ * - Giúp khi Resume vừa né ngay thẻ vừa thoát ở lượt kế tiếp, vừa đảm bảo cuối vòng vẫn hoàn thành đủ N/N thẻ.
+ *
+ * @param {any[]} deck
+ * @param {any} cardOrQuestion
+ * @param {string} [dataMode='vocab']
+ * @returns {any[]}
+ */
+export const appendCardToDeckEndSafe = (deck, cardOrQuestion, dataMode = 'vocab') => {
+  const safeDeck = Array.isArray(deck) ? [...deck] : [];
+  if (!cardOrQuestion || typeof cardOrQuestion !== 'object') {
+    return safeDeck;
+  }
+
+  // Không đẩy thẻ dự phòng hoặc lượt lặp 30% từ Túi Nháp vào deck gốc của vòng chơi
+  if (cardOrQuestion._isRescued || cardOrQuestion._fromRetryBag) {
+    return safeDeck;
+  }
+
+  const rawCard =
+    cardOrQuestion.question && typeof cardOrQuestion.question === 'object'
+      ? cardOrQuestion.question
+      : cardOrQuestion.origin && typeof cardOrQuestion.origin === 'object'
+      ? cardOrQuestion.origin
+      : cardOrQuestion;
+
+  if (!rawCard || typeof rawCard !== 'object' || rawCard._isRescued || rawCard._fromRetryBag) {
+    return safeDeck;
+  }
+
+  const targetPrimaryKey = normalizeKey(getQuestionForeignSpeechText(rawCard, dataMode));
+  const targetTermKey = normalizeKey(rawCard.term);
+  /** @type {Set<string>} */
+  const targetKeys = new Set([targetPrimaryKey, targetTermKey].filter(Boolean));
+  if (targetKeys.size === 0) {
+    return safeDeck;
+  }
+
+  const alreadyInDeck = safeDeck.some((item) => {
+    if (!item || typeof item !== 'object') return false;
+    const itemPrimaryKey = normalizeKey(getQuestionForeignSpeechText(item, dataMode));
+    const itemTermKey = normalizeKey(item.term);
+    return (
+      (Boolean(itemPrimaryKey) && targetKeys.has(itemPrimaryKey)) ||
+      (Boolean(itemTermKey) && targetKeys.has(itemTermKey))
+    );
+  });
+
+  if (alreadyInDeck) {
+    return safeDeck;
+  }
+
+  /** @type {Record<string, any>} */
+  const cleanCard = { ...rawCard };
+  delete cleanCard._fromRetryBag;
+
+  return [...safeDeck, cleanCard];
 };
 
 /**
@@ -424,11 +486,12 @@ export const resolveQuizConfig = ({
 };
 
 // ============================================================================
-// 4. CHUẨN HÓA PAYLOAD EXAM ENGINE (CHỐNG LỒNG 2 LỚP question.question)
+// 4. CHUẨN HÓA PAYLOAD EXAM ENGINE (CHỐNG LỒNG 2 LỚP & BẢO TOÀN _fromRetryBag)
 // ============================================================================
 
 /**
  * Chuẩn hóa cấu trúc dữ liệu câu hỏi từ ExamEngine / RetryBag thành định dạng Quiz thống nhất.
+ * [Ver 1.1] Bảo toàn tường minh cờ `_fromRetryBag` để Bộ đếm Vòng Thẻ loại trừ tuyệt đối lượt lặp 30%.
  *
  * @param {any} rawPayload
  * @param {{ isReverse?: boolean, isRescued?: boolean }} [opts={}]
@@ -514,6 +577,10 @@ export const normalizeExamQuizPayload = (
     }
   }
 
+  const isFromRetryBag = Boolean(
+    rawPayload._fromRetryBag || content._fromRetryBag || safeQuestionObj._fromRetryBag
+  );
+
   return {
     question: {
       ...safeQuestionObj,
@@ -522,6 +589,7 @@ export const normalizeExamQuizPayload = (
     options: normalizedOptions,
     isAiGenerated: Boolean(rawPayload.isAiGenerated ?? content.isAiGenerated ?? !isRescued),
     _isRescued: Boolean(isRescued || content._isRescued || rawPayload._isRescued),
+    _fromRetryBag: isFromRetryBag,
     _rawExamId: rawPayload.id || content.id || null
   };
 };

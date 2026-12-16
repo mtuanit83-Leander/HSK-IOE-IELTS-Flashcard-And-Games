@@ -1,20 +1,20 @@
 // ============================================================================
-// FILE 56/85: src/features/games/QuizUI.jsx
-// NGUỒN GỐC: tang_5.js (Block 5.5 - Quiz UI V1.35)
-// PHIÊN BẢN: Ver 1.4
-// NGÀY GIỜ NÂNG CẤP: 01/12/2026 - 22:50 (GMT+7)
+// FILE: src/features/games/QuizUI.jsx
+// NGUỒN GỐC: tang_5.js (Block 5.5 - Quiz UI V1.35) + Cải tạo Bộ đếm Vòng Thẻ
+// PHIÊN BẢN: Ver 1.5
+// NGÀY GIỜ NÂNG CẤP: 16/12/2026 - 22:15 (GMT+7)
 // NHIỆM VỤ: Giao diện Cài đặt (QuizSetup), Màn hình chơi (GamePlayScreen) và
 //           Màn hình kết quả (GameResult) cho trò chơi Trắc Nghiệm (Multiple Choice).
-//           Nâng cấp Ver 1.4 (Đồng bộ Kỷ luật Thoát ngang với QuizGame.jsx Ver 1.5):
-//           1. Bảo toàn ván đang dở khi Hủy Loading/Lỗi nạp lúc Resume:
-//              handleExitOrAbort luôn gọi onBack() thay vì ép onEndGame() xóa phiên.
-//           2. Gỡ ghi đè statsOverride ở nút "Kết thúc" (handleConfirmExit gọi
-//              onEndGame() không tham số) để giữ nguyên án phạt +1 sai từ QuizGame.
-//           3. Cập nhật Popup "Kết thúc sớm?" cảnh báo rõ ràng án phạt (+1 sai)
-//              khi câu hiện tại đã lộ đề và chưa hoàn thành.
-//           4. Giữ trọn Ver 1.3: formatLevelBadge chuẩn, khóa 0.3s isSkipGuardActive,
-//              đếm ngược thập phân 1.5s/1.0s + Space, chặn cày điểm khi isGenerating,
-//              đồng bộ Bookmark NFC displaySentence, 0 Radar & 0 lỗi tsc/checkJs.
+//           Nâng cấp Ver 1.5 (Tích hợp Đồng hồ Tiến độ Vòng Thẻ — 1 Dòng Tinh gọn):
+//           1. Khai báo & tiếp nhận prop `deckCycleInfo` (khớp 1:1 với `QuizGame.jsx Ver 2.2`),
+//              đấu nối trực tiếp component dùng chung `<DeckCycleBadge />` từ
+//              `./common/GameSharedUI` vào vế trái thanh huy hiệu phía trên Khung Câu hỏi.
+//           2. Hiển thị gọn 1 dòng `Vòng X • Y/N thẻ` + thanh tiến độ siêu mảnh + nhãn
+//              `Ôn lại` cho câu lặp 30% từ Túi Nháp; tự ẩn hoàn toàn khi ở chế độ `AI Tự Sinh`
+//              và không làm chật Header trên Mobile.
+//           3. Giữ nguyên 100% màn hình `QuizSetup` (không thêm công tắc rườm rà),
+//              `GameResult` và toàn bộ hợp đồng Ver 1.4 (kỷ luật thoát ngang, khóa 0.3s,
+//              đếm ngược 1.5s/1.0s + Space, chặn cày điểm, Bookmark NFC, 0 Radar & 0 tsc).
 // ============================================================================
 
 import React, { useState, useEffect, useMemo } from 'react';
@@ -24,6 +24,7 @@ import { GlobalLoadingScreen } from '@/components/common/GlobalLoadingScreen';
 import { Utils } from '@/utils/helpers';
 import { getGrammarTopics } from '@/engines/microPrompts';
 import { getSafeLevelString, getTimerColor } from './common/gameHelpers';
+import { DeckCycleBadge } from './common/GameSharedUI';
 
 const VALID_TIME_LIMITS = [15, 30, 45, 60];
 
@@ -226,7 +227,7 @@ const formatLevelBadge = (rawLevel) => {
 };
 
 // ============================================================================
-// 1. MÀN HÌNH CÀI ĐẶT (QUIZ SETUP)
+// 1. MÀN HÌNH CÀI ĐẶT (QUIZ SETUP — GIỮ NGUYÊN 100% TINH GỌN)
 // ============================================================================
 export const QuizSetup = ({
   mainColor = 'blue',
@@ -661,7 +662,7 @@ export const GameResult = ({
 };
 
 // ============================================================================
-// 3. MÀN HÌNH CHƠI (GAME PLAY SCREEN)
+// 3. MÀN HÌNH CHƠI (GAME PLAY SCREEN — ĐỦ 49 PROPS KÈM deckCycleInfo)
 // ============================================================================
 export const GamePlayScreen = ({
   t = undefined,
@@ -712,7 +713,16 @@ export const GamePlayScreen = ({
   isSkipGuardActive = false,
   onNext = undefined,
   aiAmmoCount = 0,
-  notebook = /** @type {any[]} */ ([])
+  notebook = /** @type {any[]} */ ([]),
+  deckCycleInfo = /** @type {{
+    enabled?: boolean,
+    round?: number,
+    completedCount?: number,
+    totalCards?: number,
+    percent?: number,
+    isRetryCard?: boolean,
+    isRescuedCard?: boolean
+  } | null} */ (null)
 }) => {
   const theme = getThemeStyle(mainColor);
   const [showConfirmEnd, setShowConfirmEnd] = useState(false);
@@ -769,7 +779,7 @@ export const GamePlayScreen = ({
     }
   };
 
-  // [Ver 1.4] Xác nhận kết thúc ván chơi: KHÔNG truyền statsOverride cũ để QuizGame.jsx Ver 1.5
+  // [Ver 1.4] Xác nhận kết thúc ván chơi: KHÔNG truyền statsOverride cũ để QuizGame.jsx
   // tự tính chuẩn án phạt thoát ngang (+1 sai nếu câu hiện tại đã lộ đề và chưa trả lời).
   const handleConfirmExit = () => {
     setShowConfirmEnd(false);
@@ -834,7 +844,7 @@ export const GamePlayScreen = ({
   const isReverseListen = gameMode === 'listen' && isReverse;
   const isSentenceMode = config?.dataMode === 'sentence';
 
-  // [Ver 1.4] Xác định câu hiện tại đã lộ đề và chưa trả lời (để cảnh báo rõ án phạt +1 sai)
+  // Xác định câu hiện tại đã lộ đề và chưa trả lời (để cảnh báo rõ án phạt +1 sai)
   const isCurrentExposedUnanswered = Boolean(
     currentQuestionData && (!timerMode || isRoundStarted) && !isChecking
   );
@@ -1140,58 +1150,65 @@ export const GamePlayScreen = ({
           </div>
         )}
 
-        <div className="w-full flex flex-wrap justify-end items-center mb-1 gap-2">
-          {/* Nhãn nhận diện nguồn gốc AI và Đồng hồ Throttling KÈM AMMO COUNTER */}
-          {currentQuestionData?.question?._isRescued || currentQuestionData?._isRescued ? (
-            <span
-              className="text-[9px] px-2.5 py-1 rounded-full font-bold uppercase tracking-wider flex items-center gap-1.5 bg-orange-100 text-orange-700 border border-orange-200 shadow-sm"
-              title="Sử dụng dữ liệu dự phòng do mất kết nối"
-            >
-              <Icons.AlertCircle size={12} className="text-orange-500" /> Nguồn: Dự phòng
-            </span>
-          ) : currentQuestionData?.isAiGenerated ? (
-            <span
-              className="text-[9px] px-2.5 py-1 rounded-full font-bold uppercase tracking-wider flex items-center gap-1.5 bg-indigo-100 text-indigo-700 border border-indigo-200 shadow-sm"
-              title="Câu hỏi hoặc đáp án được tạo bởi AI"
-            >
-              <Icons.Sparkles size={12} className="text-indigo-500" /> Nguồn: AI
-            </span>
-          ) : (
-            <span
-              className="text-[9px] px-2.5 py-1 rounded-full font-bold uppercase tracking-wider flex items-center gap-1.5 bg-slate-100 text-slate-600 border border-slate-200 shadow-sm"
-              title="Trích xuất từ Bộ thẻ của bạn"
-            >
-              <Icons.Layers size={12} className="text-slate-400" /> Nguồn: Thẻ gốc
-            </span>
-          )}
+        {/* THANH TIẾN ĐỘ VÒNG THẺ (TRÁI) & HUY HIỆU NGUỒN / ĐỘ KHÓ (PHẢI) */}
+        <div className="w-full flex flex-wrap justify-between items-center mb-1 gap-2">
+          <div className="flex items-center">
+            <DeckCycleBadge cycleInfo={deckCycleInfo} mainColor={mainColor} />
+          </div>
 
-          {(isAiMode || effectiveSourceMode === 'ai_pure') && aiAmmoCount > 0 && (
-            <span
-              className="text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 shadow-sm bg-blue-50 text-blue-600 border border-blue-200"
-              title={`Đã nạp sẵn ${aiAmmoCount} câu AI`}
-            >
-              <Icons.Database size={12} className="text-blue-500" /> Đã nạp: {aiAmmoCount}
-            </span>
-          )}
+          <div className="flex flex-wrap justify-end items-center gap-2 ml-auto">
+            {/* Nhãn nhận diện nguồn gốc AI và Đồng hồ Throttling KÈM AMMO COUNTER */}
+            {currentQuestionData?.question?._isRescued || currentQuestionData?._isRescued ? (
+              <span
+                className="text-[9px] px-2.5 py-1 rounded-full font-bold uppercase tracking-wider flex items-center gap-1.5 bg-orange-100 text-orange-700 border border-orange-200 shadow-sm"
+                title="Sử dụng dữ liệu dự phòng do mất kết nối"
+              >
+                <Icons.AlertCircle size={12} className="text-orange-500" /> Nguồn: Dự phòng
+              </span>
+            ) : currentQuestionData?.isAiGenerated ? (
+              <span
+                className="text-[9px] px-2.5 py-1 rounded-full font-bold uppercase tracking-wider flex items-center gap-1.5 bg-indigo-100 text-indigo-700 border border-indigo-200 shadow-sm"
+                title="Câu hỏi hoặc đáp án được tạo bởi AI"
+              >
+                <Icons.Sparkles size={12} className="text-indigo-500" /> Nguồn: AI
+              </span>
+            ) : (
+              <span
+                className="text-[9px] px-2.5 py-1 rounded-full font-bold uppercase tracking-wider flex items-center gap-1.5 bg-slate-100 text-slate-600 border border-slate-200 shadow-sm"
+                title="Trích xuất từ Bộ thẻ của bạn"
+              >
+                <Icons.Layers size={12} className="text-slate-400" /> Nguồn: Thẻ gốc
+              </span>
+            )}
 
-          {aiWaitTime > 0 && (
-            <span
-              className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 shadow-sm bg-indigo-50 text-indigo-600 border border-indigo-200 animate-pulse tabular-nums"
-              title="Thời gian chờ an toàn theo cài đặt lõi AI"
-            >
-              <Icons.Clock size={12} className="text-indigo-500" /> {aiWaitTime}s
-            </span>
-          )}
+            {(isAiMode || effectiveSourceMode === 'ai_pure') && aiAmmoCount > 0 && (
+              <span
+                className="text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 shadow-sm bg-blue-50 text-blue-600 border border-blue-200"
+                title={`Đã nạp sẵn ${aiAmmoCount} câu AI`}
+              >
+                <Icons.Database size={12} className="text-blue-500" /> Đã nạp: {aiAmmoCount}
+              </span>
+            )}
 
-          <span
-            className={`text-[10px] px-3 py-1 rounded-full font-bold uppercase tracking-wider cursor-default ${
-              hardMode
-                ? 'bg-red-100 text-red-700 border border-red-200'
-                : 'bg-green-100 text-green-700 border border-green-200'
-            }`}
-          >
-            {hardMode ? 'Khó' : 'Cơ bản'}
-          </span>
+            {aiWaitTime > 0 && (
+              <span
+                className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 shadow-sm bg-indigo-50 text-indigo-600 border border-indigo-200 animate-pulse tabular-nums"
+                title="Thời gian chờ an toàn theo cài đặt lõi AI"
+              >
+                <Icons.Clock size={12} className="text-indigo-500" /> {aiWaitTime}s
+              </span>
+            )}
+
+            <span
+              className={`text-[10px] px-3 py-1 rounded-full font-bold uppercase tracking-wider cursor-default ${
+                hardMode
+                  ? 'bg-red-100 text-red-700 border border-red-200'
+                  : 'bg-green-100 text-green-700 border border-green-200'
+              }`}
+            >
+              {hardMode ? 'Khó' : 'Cơ bản'}
+            </span>
+          </div>
         </div>
 
         {/* KHUNG CÂU HỎI CHÍNH */}

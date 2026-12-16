@@ -1,20 +1,21 @@
 // ============================================================================
-// FILE TEST: tests/unit/wave4Pure.test.js
-// NGUỒN GỐC: Tầng 3 Kiểm thử Tự động — Mốc Nghiệm Thu 2 (Sóng 4A + 4B)
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 12/12/2026 - 23:28 (GMT+7)
-// NHIỆM VỤ: Kiểm định tự động 0ms / 0 Token cho cụm mô-đun Pure JS mới tách
-//           trong Đợt 4A & Đợt 4B:
+// FILE: tests/unit/wave4Pure.test.js
+// NGUỒN GỐC: Tầng 3 Kiểm thử Tự động — Sóng 4A + 4B + Bộ đếm Vòng Thẻ & Chống Gian lận Quiz
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 16/12/2026 - 22:45 (GMT+7)
+// NHIỆM VỤ: Kiểm định tự động 0ms / 0 Token cho cụm mô-đun Pure JS:
 //           1. src/utils/aiRuntimeUtils.js (Tầng 2 Single Source of Truth)
 //           2. src/features/games/common/gameHelpers.js (Phương án A + SSoT)
 //           3. src/engines/exam/examChoiceShuffler.js (Trộn câu + TFNG + Chuỗi)
 //           4. src/engines/exam/examLanguageGuard.js (Ngôn ngữ + Cloze + Token)
 //           5. src/features/exam/renderers/examShellUtils.jsx (Đồng hồ + Dạng bài + Scramble)
 //           6. src/hooks/exam/examSessionHelpers.js (API Key 4 tầng + Anti-Streak PA-A + Hút mỡ)
-//           Cập nhật Ver 1.1: Đồng bộ 1:1 chữ ký & kỳ vọng cho 5 ca test
-//           (selectUpToFourPreservingCorrect 2 tham số, normalizeLevelList fallback
-//           an toàn EN/ZH, safeAddTotalTokens nhận { totalTokenCount }, thứ tự
-//           UTF-16 của Scramble ZH và khoảng trắng đơn của normalizeGameTermKey).
+//           Cập nhật Ver 1.2 (Bổ sung Suite 6 — 5 ca kiểm định Bộ đếm Vòng Thẻ & Quiz):
+//           - Kiểm định `buildDeckTermSet`, `createInitialCycleProgress`,
+//             `advanceDeckCycleState` (NFC, chạm mốc N/N lên Vòng 2, chặn 3 lớp
+//             RetryBag 30% / _isRescued / ai_pure, hỗ trợ đa cặp Match, Resume bộ thẻ thu gọn).
+//           - Kiểm định `normalizeExamQuizPayload` bảo toàn `_fromRetryBag` và
+//             `appendCardToDeckEndSafe` bất biến cho kịch bản thoát ngang -> tiếp tục.
 // ============================================================================
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -30,6 +31,15 @@ import {
   applyAntiStreak,
   normalizeGameTermKey
 } from '../../src/features/games/common/gameHelpers';
+import {
+  buildDeckTermSet,
+  createInitialCycleProgress,
+  advanceDeckCycleState
+} from '../../src/features/games/common/useDeckCycleTracker';
+import {
+  normalizeExamQuizPayload,
+  appendCardToDeckEndSafe
+} from '../../src/features/games/quiz/quizPayloadNormalizer';
 import {
   getErrorMessage,
   normalizeCompare,
@@ -67,7 +77,7 @@ import {
   runPreloadRaceWithCountdown
 } from '../../src/hooks/exam/examSessionHelpers';
 
-describe('Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token)', () => {
+describe('Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token)', () => {
   beforeEach(() => {
     if (typeof localStorage !== 'undefined') {
       localStorage.clear();
@@ -592,6 +602,181 @@ describe('Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token)', () =>
 
       expect(coordinator.maintain).toHaveBeenCalledWith(true, 5000);
       expect(ticks[0]).toBe(5);
+    });
+  });
+
+  // ==========================================================================
+  // SUITE 6: BỘ ĐẾM VÒNG THẺ & CHỐNG GIAN LẬN QUIZ (0ms · 0 TOKEN)
+  // ==========================================================================
+  describe('6. useDeckCycleTracker.js & quizPayloadNormalizer.js (Deck Cycle & Anti-Cheat)', () => {
+    it('buildDeckTermSet lọc thẻ rác/trùng lặp chuẩn NFC cho cả chế độ Từ vựng lẫn Câu văn', () => {
+      const vocabSet = buildDeckTermSet(
+        [
+          null,
+          { term: '   ' },
+          { term: 'Apple', definition: 'Quả táo' },
+          { term: ' apple ', definition: 'Quả táo trùng' },
+          { term: 'Ho\u0323c tâ\u0323p', definition: 'Học tập (NFD)' },
+          { term: 'Học tập', definition: 'Học tập (NFC)' }
+        ],
+        { dataMode: 'vocab' }
+      );
+      expect(vocabSet.size).toBe(2);
+      expect(vocabSet.has('apple')).toBe(true);
+      expect(vocabSet.has('học tập')).toBe(true);
+
+      const sentenceSet = buildDeckTermSet(
+        [
+          { term: 'go', displaySentence: 'I go to school every day.' },
+          { term: 'eat', displaySentence: 'She eats an apple.' }
+        ],
+        { dataMode: 'sentence' }
+      );
+      expect(sentenceSet.size).toBe(2);
+      expect(sentenceSet.has('i go to school every day.')).toBe(true);
+      expect(sentenceSet.has('she eats an apple.')).toBe(true);
+    });
+
+    it('advanceDeckCycleState đếm chính xác 1/3 -> 2/3 -> 3/3, tự lên Vòng 2 và không đếm trùng thẻ trong vòng', () => {
+      const deckSet = buildDeckTermSet([
+        { term: 'Apple' },
+        { term: 'Book' },
+        { term: 'Water' }
+      ]);
+
+      const init = createInitialCycleProgress(null, deckSet);
+      expect(init).toEqual({ round: 1, seenTerms: [] });
+
+      // Thẻ 1 -> 1/3
+      const step1 = advanceDeckCycleState(init, 'Apple', deckSet);
+      expect(step1.advanced).toBe(true);
+      expect(step1.completedRound).toBeNull();
+      expect(step1.progress).toEqual({ round: 1, seenTerms: ['apple'] });
+
+      // Trùng thẻ 1 trong cùng vòng -> không tăng tiến độ
+      const dupStep = advanceDeckCycleState(step1.progress, '  APPLE ', deckSet);
+      expect(dupStep.advanced).toBe(false);
+      expect(dupStep.completedRound).toBeNull();
+      expect(dupStep.progress.seenTerms).toEqual(['apple']);
+
+      // Thẻ 2 -> 2/3
+      const step2 = advanceDeckCycleState(step1.progress, 'Book', deckSet);
+      expect(step2.advanced).toBe(true);
+      expect(step2.completedRound).toBeNull();
+      expect(step2.progress.seenTerms).toEqual(['apple', 'book']);
+
+      // Thẻ 3 -> chạm mốc 3/3, khép Vòng 1 và tự mở Vòng 2
+      const step3 = advanceDeckCycleState(step2.progress, 'Water', deckSet);
+      expect(step3.advanced).toBe(true);
+      expect(step3.completedRound).toBe(1);
+      expect(step3.totalCards).toBe(3);
+      expect(step3.progress).toEqual({ round: 2, seenTerms: [] });
+    });
+
+    it('advanceDeckCycleState chặn tuyệt đối 3 lớp (RetryBag 30% · _isRescued · ai_pure) và hỗ trợ đa cặp Match', () => {
+      const deckSet = buildDeckTermSet([
+        { term: 'Cat' },
+        { term: 'Dog' },
+        { term: 'Bird' }
+      ]);
+      const base = { round: 1, seenTerms: ['cat'] };
+
+      // Lớp 1: Chặn lượt lặp 30% từ Túi Nháp
+      const fromRetry = advanceDeckCycleState(base, 'Dog', deckSet, {
+        isFromRetryBag: true
+      });
+      expect(fromRetry.advanced).toBe(false);
+      expect(fromRetry.progress).toEqual(base);
+
+      // Lớp 2: Chặn thẻ dự phòng cứu hộ
+      const fromRescue = advanceDeckCycleState(base, 'Dog', deckSet, {
+        isRescued: true
+      });
+      expect(fromRescue.advanced).toBe(false);
+      expect(fromRescue.progress).toEqual(base);
+
+      // Lớp 3: Chặn chế độ thuần AI Tự Sinh
+      const fromAiPure = advanceDeckCycleState(base, 'Dog', deckSet, {
+        sourceMode: 'ai_pure'
+      });
+      expect(fromAiPure.advanced).toBe(false);
+      expect(fromAiPure.progress).toEqual(base);
+
+      // Hỗ trợ ghi nhận đa cặp (mảng string[] dành cho MatchGame)
+      const batchComplete = advanceDeckCycleState(base, ['Dog', 'Bird'], deckSet);
+      expect(batchComplete.advanced).toBe(true);
+      expect(batchComplete.completedRound).toBe(1);
+      expect(batchComplete.progress).toEqual({ round: 2, seenTerms: [] });
+    });
+
+    it('createInitialCycleProgress khôi phục an toàn savedCycle và tự mở vòng mới khi bộ thẻ bị thu gọn', () => {
+      const deckSet = buildDeckTermSet([
+        { term: 'Apple' },
+        { term: 'Book' },
+        { term: 'Water' }
+      ]);
+
+      // Lọc bỏ thẻ 'orphan' không còn trong bộ thẻ hiện tại
+      const resumed = createInitialCycleProgress(
+        { round: 2, seenTerms: ['Apple', 'orphan', 'BOOK'] },
+        deckSet
+      );
+      expect(resumed).toEqual({ round: 2, seenTerms: ['apple', 'book'] });
+
+      // Bộ thẻ bị thu gọn còn đúng 2 thẻ đã hoàn thành -> tự chuyển sang Vòng 3
+      const shrunkSet = buildDeckTermSet([{ term: 'Apple' }, { term: 'Book' }]);
+      const autoRolled = createInitialCycleProgress(
+        { round: 2, seenTerms: ['apple', 'book'] },
+        shrunkSet
+      );
+      expect(autoRolled).toEqual({ round: 3, seenTerms: [] });
+    });
+
+    it('normalizeExamQuizPayload bảo toàn _fromRetryBag và appendCardToDeckEndSafe đẩy thẻ thoát ngang về cuối deck an toàn', () => {
+      const normalized = normalizeExamQuizPayload({
+        term: 'Apple',
+        definition: 'Quả táo',
+        _fromRetryBag: true,
+        options: [
+          { text: 'Quả táo', isCorrect: true },
+          { text: 'Quả cam', isCorrect: false }
+        ]
+      });
+      expect(normalized).not.toBeNull();
+      expect(normalized?._fromRetryBag).toBe(true);
+
+      const originalDeck = [
+        { term: 'Book', definition: 'Sách' },
+        { term: 'Water', definition: 'Nước' }
+      ];
+      const escapedQuestion = {
+        question: { term: 'Apple', definition: 'Quả táo' },
+        _fromRetryBag: false,
+        _isRescued: false
+      };
+
+      // Đẩy thẻ gốc thoát ngang xuống cuối deck (bất biến mảng cũ)
+      const nextDeck = appendCardToDeckEndSafe(originalDeck, escapedQuestion, 'vocab');
+      expect(originalDeck).toHaveLength(2);
+      expect(nextDeck.map((c) => c.term)).toEqual(['Book', 'Water', 'Apple']);
+
+      // Không đẩy trùng nếu thẻ đã có trong deck (so khớp NFC)
+      const noDupDeck = appendCardToDeckEndSafe(nextDeck, { term: '  apple ' }, 'vocab');
+      expect(noDupDeck).toHaveLength(3);
+
+      // Không đẩy thẻ lặp 30% RetryBag hoặc thẻ dự phòng cứu hộ vào deck vòng gốc
+      const skipRetry = appendCardToDeckEndSafe(
+        originalDeck,
+        { question: { term: 'School' }, _fromRetryBag: true },
+        'vocab'
+      );
+      const skipRescued = appendCardToDeckEndSafe(
+        originalDeck,
+        { question: { term: 'Friend', _isRescued: true } },
+        'vocab'
+      );
+      expect(skipRetry).toHaveLength(2);
+      expect(skipRescued).toHaveLength(2);
     });
   });
 });

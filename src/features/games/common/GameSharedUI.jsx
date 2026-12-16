@@ -1,19 +1,199 @@
 // ============================================================================
-// FILE 49/85: src/features/games/common/GameSharedUI.jsx
-// NGUỒN GỐC: tang_5.js (Rút trích từ 10 Mini-Games) + transshipment-03.js
+// FILE: src/features/games/common/GameSharedUI.jsx
+// NGUỒN GỐC: Tầng 5 (Features/Games/Common) — Thư viện UI dùng chung 10 Mini-Games
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 16/12/2026 - 21:48 (GMT+7)
 // NHIỆM VỤ: Chứa các Sub-components giao diện dùng chung cho 10 Mini-Games:
-//           Popup xác nhận thoát sớm (ConfirmExitModal), Huy hiệu nguồn câu hỏi
-//           & đếm đạn (SourceAndAmmoBadges), Footer điều khiển kết quả
-//           (GameResultFooter), Màn hình tổng kết (GameSummaryScreen),
-//           Banner khôi phục phiên (ResumeSessionBanner), Bộ chọn bẫy ngữ pháp
-//           (GrammarTrapSelector), Bộ chọn nguồn dữ liệu (SourceModeSelector)
-//           và Thanh trạng thái đỉnh (GameTopHUD).
+//           Nâng cấp Ver 1.1 (Bổ sung Bộ đếm Vòng Thẻ — Single Source of Truth):
+//           1. Thêm component `DeckCycleBadge` tinh gọn 1 dòng (`Vòng X · Y/N thẻ`
+//              + thanh tiến độ siêu mảnh + nhãn `Ôn lại` cho lượt lặp 30% RetryBag),
+//              dùng bảng màu tĩnh 9 tông chống Tailwind JIT purge và tự ẩn khi
+//              `!cycleInfo?.enabled` (chế độ `ai_pure` hoặc bộ thẻ rỗng).
+//           2. Bảo toàn 100% chữ ký & giao diện của 8 component hiện hữu
+//              (`ConfirmExitModal`, `SourceAndAmmoBadges`, `GameResultFooter`,
+//              `GameSummaryScreen`, `ResumeSessionBanner`, `GrammarTrapSelector`,
+//              `SourceModeSelector`, `GameTopHUD`) và đồng bộ `GameSharedUI`.
 // ============================================================================
 
 import React, { useMemo } from 'react';
 import { Icons } from '../../../components/common/Icons';
 import { LevelSelector, TopicSelectorDropdown } from '../../../components/common/Controls';
 import { getGrammarTopics } from '../../../engines/microPrompts';
+
+// Bảng màu tĩnh chống Tailwind JIT purge dành riêng cho DeckCycleBadge
+/** @type {Record<string, { wrapper: string, icon: string, roundText: string, countText: string, barTrack: string, barFill: string }>} */
+const DECK_CYCLE_THEMES = {
+  blue: {
+    wrapper: 'bg-blue-50/90 border-blue-200 text-blue-700',
+    icon: 'text-blue-500',
+    roundText: 'text-blue-800',
+    countText: 'text-blue-600',
+    barTrack: 'bg-blue-200/70',
+    barFill: 'bg-blue-500'
+  },
+  sky: {
+    wrapper: 'bg-sky-50/90 border-sky-200 text-sky-700',
+    icon: 'text-sky-500',
+    roundText: 'text-sky-800',
+    countText: 'text-sky-600',
+    barTrack: 'bg-sky-200/70',
+    barFill: 'bg-sky-500'
+  },
+  red: {
+    wrapper: 'bg-red-50/90 border-red-200 text-red-700',
+    icon: 'text-red-500',
+    roundText: 'text-red-800',
+    countText: 'text-red-600',
+    barTrack: 'bg-red-200/70',
+    barFill: 'bg-red-500'
+  },
+  indigo: {
+    wrapper: 'bg-indigo-50/90 border-indigo-200 text-indigo-700',
+    icon: 'text-indigo-500',
+    roundText: 'text-indigo-800',
+    countText: 'text-indigo-600',
+    barTrack: 'bg-indigo-200/70',
+    barFill: 'bg-indigo-500'
+  },
+  emerald: {
+    wrapper: 'bg-emerald-50/90 border-emerald-200 text-emerald-700',
+    icon: 'text-emerald-500',
+    roundText: 'text-emerald-800',
+    countText: 'text-emerald-600',
+    barTrack: 'bg-emerald-200/70',
+    barFill: 'bg-emerald-500'
+  },
+  purple: {
+    wrapper: 'bg-purple-50/90 border-purple-200 text-purple-700',
+    icon: 'text-purple-500',
+    roundText: 'text-purple-800',
+    countText: 'text-purple-600',
+    barTrack: 'bg-purple-200/70',
+    barFill: 'bg-purple-500'
+  },
+  orange: {
+    wrapper: 'bg-orange-50/90 border-orange-200 text-orange-700',
+    icon: 'text-orange-500',
+    roundText: 'text-orange-800',
+    countText: 'text-orange-600',
+    barTrack: 'bg-orange-200/70',
+    barFill: 'bg-orange-500'
+  },
+  cyan: {
+    wrapper: 'bg-cyan-50/90 border-cyan-200 text-cyan-700',
+    icon: 'text-cyan-500',
+    roundText: 'text-cyan-800',
+    countText: 'text-cyan-600',
+    barTrack: 'bg-cyan-200/70',
+    barFill: 'bg-cyan-500'
+  },
+  slate: {
+    wrapper: 'bg-slate-100/90 border-slate-200 text-slate-700',
+    icon: 'text-slate-500',
+    roundText: 'text-slate-800',
+    countText: 'text-slate-600',
+    barTrack: 'bg-slate-200/80',
+    barFill: 'bg-slate-500'
+  }
+};
+
+/**
+ * Lấy bảng lớp Tailwind tĩnh cho DeckCycleBadge.
+ * @param {string} color
+ */
+const getDeckCycleTheme = (color) => DECK_CYCLE_THEMES[color] || DECK_CYCLE_THEMES.blue;
+
+// ============================================================================
+// 0. ĐỒNG HỒ THEO DÕI TIẾN ĐỘ VÒNG THẺ (DECK CYCLE BADGE - 1 DÒNG TINH GỌN)
+// ============================================================================
+
+/**
+ * Hiển thị tiến độ hoàn thành vòng hiện tại trong bộ thẻ gốc:
+ * `Vòng X · Y/N thẻ` kèm thanh progress siêu mảnh và nhãn `Ôn lại` khi câu hiện tại
+ * là lượt lặp 30% từ Túi Nháp (không cộng vào tiến độ vòng).
+ * Tự ẩn hoàn toàn khi `!cycleInfo?.enabled` (chế độ `ai_pure` hoặc bộ thẻ rỗng).
+ *
+ * @param {Object} props
+ * @param {{
+ *   enabled?: boolean,
+ *   round?: number,
+ *   completedCount?: number,
+ *   totalCards?: number,
+ *   percent?: number,
+ *   isRetryCard?: boolean,
+ *   isRescuedCard?: boolean
+ * } | null | undefined} [props.cycleInfo=null]
+ * @param {string} [props.mainColor='blue']
+ * @param {boolean} [props.compact=false]
+ */
+export const DeckCycleBadge = ({
+  cycleInfo = null,
+  mainColor = 'blue',
+  compact = false
+}) => {
+  if (!cycleInfo || !cycleInfo.enabled) return null;
+
+  const safeTotal = Math.max(0, Math.floor(Number(cycleInfo.totalCards) || 0));
+  if (safeTotal <= 0) return null;
+
+  const safeRound = Math.max(1, Math.floor(Number(cycleInfo.round) || 1));
+  const safeCompleted = Math.min(
+    safeTotal,
+    Math.max(0, Math.floor(Number(cycleInfo.completedCount) || 0))
+  );
+  const safePercent =
+    typeof cycleInfo.percent === 'number' && Number.isFinite(cycleInfo.percent)
+      ? Math.min(100, Math.max(0, Math.round(cycleInfo.percent)))
+      : Math.min(100, Math.round((safeCompleted / safeTotal) * 100));
+
+  const theme = getDeckCycleTheme(mainColor);
+  const isRetry = Boolean(cycleInfo.isRetryCard);
+  const isRescued = !isRetry && Boolean(cycleInfo.isRescuedCard);
+
+  return (
+    <div
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border shadow-sm text-[10px] sm:text-[11px] font-bold leading-none select-none ${theme.wrapper}`}
+      title={`Vòng ${safeRound}: đã hoàn thành ${safeCompleted}/${safeTotal} thẻ gốc (${safePercent}%). Các câu lặp lại 30% từ Túi Nháp không tính vào tiến độ vòng.`}
+    >
+      <Icons.RefreshCw size={11} className={`shrink-0 ${theme.icon}`} />
+      <span className={`whitespace-nowrap ${theme.roundText}`}>Vòng {safeRound}</span>
+      <span className="opacity-40">•</span>
+      <span className={`whitespace-nowrap tabular-nums ${theme.countText}`}>
+        {safeCompleted}/{safeTotal} thẻ
+      </span>
+
+      {!compact && (
+        <span
+          className={`hidden sm:inline-block w-12 h-1.5 rounded-full overflow-hidden shrink-0 ${theme.barTrack}`}
+          aria-hidden="true"
+        >
+          <span
+            className={`block h-full rounded-full transition-all duration-300 ${theme.barFill}`}
+            style={{ width: `${safePercent}%` }}
+          />
+        </span>
+      )}
+
+      {isRetry && (
+        <span
+          className="ml-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wide bg-amber-100 text-amber-700 border border-amber-200 whitespace-nowrap"
+          title="Câu lặp lại từ Túi Nháp (không cộng vào tiến độ vòng)"
+        >
+          Ôn lại
+        </span>
+      )}
+
+      {isRescued && (
+        <span
+          className="ml-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wide bg-orange-100 text-orange-700 border border-orange-200 whitespace-nowrap"
+          title="Thẻ dự phòng (không cộng vào tiến độ vòng)"
+        >
+          Dự phòng
+        </span>
+      )}
+    </div>
+  );
+};
 
 // ============================================================================
 // 1. POPUP XÁC NHẬN THOÁT SỚM (CONFIRM EXIT MODAL - CHUẨN TANG_5.JS)
@@ -395,6 +575,7 @@ export const GrammarTrapSelector = ({
   }, [gameType, lang, currentLevel]);
 
   const groupedTopics = useMemo(() => {
+    /** @type {Record<string, any[]>} */
     const groups = {};
     topics.forEach((item) => {
       const g = item.group || 'Chuyên đề Khác';
@@ -698,6 +879,7 @@ export const GameTopHUD = ({
 };
 
 export const GameSharedUI = {
+  DeckCycleBadge,
   ConfirmExitModal,
   SourceAndAmmoBadges,
   GameResultFooter,
@@ -709,7 +891,7 @@ export const GameSharedUI = {
 };
 
 if (typeof window !== 'undefined') {
-  window.GameSharedUI = GameSharedUI;
+  /** @type {any} */ (window).GameSharedUI = GameSharedUI;
 }
 
 export default GameSharedUI;

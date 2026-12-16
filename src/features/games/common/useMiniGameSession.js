@@ -1,22 +1,23 @@
 // ============================================================================
-// FILE 49c/109: src/features/games/common/useMiniGameSession.js
-// NGUỒN GỐC: Tầng 5 (Features/Games/Common) — Đợt 4A (Sóng 4 — Đúc Lõi Mini-Games)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 11/12/2026 - 23:05 (GMT+7)
+// FILE: src/features/games/common/useMiniGameSession.js
+// NGUỒN GỐC: Tầng 5 (Features/Games/Common) — Đợt 4A + Cải tạo Chống Gian lận Thoát ngang
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 16/12/2026 - 21:44 (GMT+7)
 // NHIỆM VỤ: Hook lõi quản lý vòng đời phiên chơi & cầu nối kỷ luật cho 10/10 Mini-Games:
-//           1. Khóa cứng `isMountedRef` & `hasExitedRef` chuẩn React 18 StrictMode
-//              (luôn tự reset khi re-mount, chặn tuyệt đối ghi đè sau khi đã thoát).
-//           2. Toàn bộ options/callbacks được phản chiếu qua `optionsRef` (0ms) để mọi
-//              hàm xuất ra có tham chiếu ổn định vĩnh viễn (`[]` deps) — không khởi động
-//              lại interval 5s hay tháo/gắn `beforeunload` giữa chừng.
-//           3. Hỗ trợ đồng thời cả 2 chiến lược lưu phiên: Event-Driven (`persistNow`)
-//              và Debounced Auto-Save (`scheduleAutoSave`) + đồng hồ định kỳ `5000ms`
-//              + chốt chặn `beforeunload` ghi đồng bộ `fc_game_sessions[gameType]`.
-//           4. Kỷ luật thoát ngang `applyExitPenalty` có vị từ `isQuestionExposed` &
-//              `exitDisciplineMode` ('standard' | 'custom' | 'none') bảo vệ luật riêng
-//              của `MatchGame` & `ReadingGame`, đồng bộ ref 0ms trước `buildSnapshot()`.
-//           5. Cầu nối chuẩn hóa `recordMistakeAndRetry`, `removeRetryTerm` &
-//              `harvestSafe` khóa cứng hợp đồng 2 tham số `(canonicalLevelKey, data)`.
+//           Nâng cấp Ver 1.1 (Khôi phục 100% Chống Gian lận Thoát ngang -> Tiếp tục):
+//           1. Vá gốc rễ Thủ phạm #1: Chấp nhận cả `ctx.currentCard` lẫn `ctx.mistakeTarget`
+//              (mở rộng `@typedef ExitPenaltyContext`) để không bao giờ bỏ sót án phạt
+//              khi caller trả về khóa `mistakeTarget` như `QuizGame.jsx`.
+//           2. Vá Thủ phạm #2: Bổ sung cổng phạt `unmount_exit` khi người chơi thoát ngang
+//              bằng cách chuyển tab SPA ngoài nút Back, có Khiên React 18 StrictMode
+//              (`strictModeGuardMs = 250ms`) ngăn tuyệt đối phạt oan khi StrictMode
+//              double-unmount lúc mới vào game / Resume.
+//           3. Tách helper dùng chung `persistSessionSnapshotToStorage` ghi đồng bộ
+//              `fc_game_sessions[gameType]` qua `Utils.safeLocalStorageSet` (R05 = 0)
+//              cho cả `beforeunload` lẫn `unmount_exit`.
+//           4. Bảo toàn 100% hợp đồng Ver 1.0 với 10/10 Mini-Games (`persistNow`,
+//              `scheduleAutoSave`, `applyExitPenalty`, `recordMistakeAndRetry`,
+//              `removeRetryTerm`, `harvestSafe` 2 tham số).
 // ============================================================================
 
 import { useEffect, useRef, useCallback } from 'react';
@@ -29,10 +30,11 @@ import { createMistakePayload, handleExitDiscipline } from './gameHelpers.js';
 
 /**
  * @typedef {Object} ExitPenaltyContext
- * @property {any} [currentCard]
- * @property {any} [rawQuestionData]
- * @property {string[]} [extraTags]
- * @property {string} [skippedTerm]
+ * @property {any} [currentCard] Thẻ/câu hỏi hiện tại chuẩn hóa (ưu tiên hàng đầu)
+ * @property {any} [mistakeTarget] Alias tương thích ngược khi caller trả khóa `mistakeTarget`
+ * @property {any} [rawQuestionData] Dữ liệu gốc đẩy vào Túi Nháp (`addToRetryBag`)
+ * @property {string[]} [extraTags] Nhãn bổ sung ghi vào Sổ tay Lỗi sai
+ * @property {string} [skippedTerm] Khóa ngoại ngữ cần né ngay ở lượt đầu khi Resume
  */
 
 /**
@@ -47,6 +49,8 @@ import { createMistakePayload, handleExitDiscipline } from './gameHelpers.js';
  * @property {((levelKey: string, data: Record<string, any>) => void) | undefined} [onSaveToHarvest=undefined]
  * @property {number} [autoSaveIntervalMs=5000]
  * @property {boolean} [enableBeforeUnload=true]
+ * @property {boolean} [enableUnmountPenalty=true]
+ * @property {number} [strictModeGuardMs=250]
  * @property {'standard' | 'custom' | 'none'} [exitDisciplineMode='standard']
  * @property {(() => boolean) | undefined} [isQuestionExposed=undefined]
  * @property {(() => boolean) | undefined} [isAnswered=undefined]
@@ -56,6 +60,40 @@ import { createMistakePayload, handleExitDiscipline } from './gameHelpers.js';
  * @property {((snapshotOpts?: Record<string, any>) => Record<string, any> | null) | undefined} [buildSnapshot=undefined]
  * @property {{ current: string[] } | null} [historyRef=null]
  */
+
+/**
+ * Ghi đồng bộ trực tiếp bản chụp phiên chơi xuống `fc_game_sessions[gameType]`
+ * thông qua `Utils.safeLocalStorageSet` (sạch Radar R05), phục vụ 2 cổng thoát
+ * ngoài luồng React state (`beforeunload` & `unmount_exit`).
+ *
+ * @param {UseMiniGameSessionOptions} opts
+ * @param {Record<string, any>} snapshot
+ */
+const persistSessionSnapshotToStorage = (opts, snapshot) => {
+  if (!snapshot || typeof snapshot !== 'object') return;
+  try {
+    const safeGameType = String(opts.gameType || 'quiz');
+    const resolvedConfig =
+      typeof opts.getConfig === 'function'
+        ? opts.getConfig()
+        : opts.configRef?.current || snapshot.config || {};
+    const existing = Utils.safeJsonParse('fc_game_sessions', {});
+    const safeMap =
+      existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {};
+
+    Utils.safeLocalStorageSet('fc_game_sessions', {
+      ...safeMap,
+      [safeGameType]: {
+        type: safeGameType,
+        timestamp: Date.now(),
+        config: resolvedConfig,
+        ...snapshot
+      }
+    });
+  } catch {
+    // Không chặn luồng thoát hoặc đóng tab nếu bộ nhớ cục bộ gặp giới hạn
+  }
+};
 
 /**
  * Hook quản lý vòng đời phiên chơi, lưu trữ tự động, kỷ luật thoát ngang & thu hoạch AI.
@@ -70,12 +108,19 @@ export const useMiniGameSession = (options) => {
       ? safeOptions.autoSaveIntervalMs
       : 5000;
   const enableBeforeUnload = safeOptions.enableBeforeUnload !== false;
+  const strictModeGuardMs =
+    typeof safeOptions.strictModeGuardMs === 'number' &&
+    Number.isFinite(safeOptions.strictModeGuardMs) &&
+    safeOptions.strictModeGuardMs >= 0
+      ? safeOptions.strictModeGuardMs
+      : 250;
 
   // ==========================================================================
   // 1. REFS TRẠNG THÁI VÒNG ĐỜI & PHẢN CHIẾU OPTIONS 0ms
   // ==========================================================================
   const isMountedRef = useRef(true);
   const hasExitedRef = useRef(false);
+  const mountedAtRef = useRef(Date.now());
   const autoSaveDebounceTimerRef = useRef(
     /** @type {ReturnType<typeof setTimeout> | null} */ (null)
   );
@@ -83,20 +128,6 @@ export const useMiniGameSession = (options) => {
 
   // Đồng bộ tức thời (0ms) trong thân render để mọi callback bên dưới luôn ổn định tham chiếu
   optionsRef.current = safeOptions;
-
-  // StrictMode-safe: luôn reset cờ mount/exit khi React 18 StrictMode re-mount
-  useEffect(() => {
-    isMountedRef.current = true;
-    hasExitedRef.current = false;
-
-    return () => {
-      isMountedRef.current = false;
-      if (autoSaveDebounceTimerRef.current !== null) {
-        clearTimeout(autoSaveDebounceTimerRef.current);
-        autoSaveDebounceTimerRef.current = null;
-      }
-    };
-  }, []);
 
   // ==========================================================================
   // 2. AUTO-SAVE (EVENT-DRIVEN & DEBOUNCED) + ĐÁNH DẤU THOÁT AN TOÀN
@@ -145,7 +176,7 @@ export const useMiniGameSession = (options) => {
   );
 
   /**
-   * Lên lịch lưu phiên có debounce (phục vụ các game cập nhật state liên tục ở Đợt 4C).
+   * Lên lịch lưu phiên có debounce (phục vụ các game cập nhật state liên tục).
    */
   const scheduleAutoSave = useCallback(
     /**
@@ -170,12 +201,13 @@ export const useMiniGameSession = (options) => {
   );
 
   // ==========================================================================
-  // 3. KỶ LUẬT THOÁT NGANG ĐỒNG BỘ 0ms (BACK · END GAME · BEFOREUNLOAD)
+  // 3. KỶ LUẬT THOÁT NGANG ĐỒNG BỘ 0ms (BACK · END GAME · UNMOUNT · BEFOREUNLOAD)
   // ==========================================================================
 
   /**
    * Kiểm tra câu hiện tại đã lộ đề và chưa trả lời hay chưa; nếu có -> ghi lỗi sai,
    * đẩy Túi nháp, đẩy AiMemory và kích hoạt đồng bộ `onExitPenalized` TRƯỚC khi buildSnapshot.
+   * [Ver 1.1] Chấp nhận cả `ctx.currentCard` lẫn `ctx.mistakeTarget` để vá triệt để lỗ hổng lệch khóa.
    */
   const applyExitPenalty = useCallback(
     /**
@@ -200,7 +232,8 @@ export const useMiniGameSession = (options) => {
 
       const ctx =
         typeof opts.getExitPenaltyContext === 'function' ? opts.getExitPenaltyContext() : null;
-      if (!ctx || !ctx.currentCard) {
+      const resolvedTargetCard = ctx ? ctx.currentCard || ctx.mistakeTarget : null;
+      if (!ctx || !resolvedTargetCard) {
         return { penalized: false, skippedTerm: '' };
       }
 
@@ -213,8 +246,8 @@ export const useMiniGameSession = (options) => {
       const penalized = handleExitDiscipline({
         isPlaying: true,
         isAnswered: false,
-        currentCard: ctx.currentCard,
-        rawQuestionData: ctx.rawQuestionData || ctx.currentCard,
+        currentCard: resolvedTargetCard,
+        rawQuestionData: ctx.rawQuestionData || resolvedTargetCard,
         gameType: safeGameType,
         extraTags,
         onLogWrong: opts.onLogWrong,
@@ -225,7 +258,13 @@ export const useMiniGameSession = (options) => {
         return { penalized: false, skippedTerm: '' };
       }
 
-      const skippedTerm = String(ctx.skippedTerm || '').trim();
+      const skippedTerm = String(
+        ctx.skippedTerm ||
+          resolvedTargetCard?.question?.term ||
+          resolvedTargetCard?.term ||
+          ''
+      ).trim();
+
       if (skippedTerm && opts.historyRef) {
         pushTermToAiMemory(skippedTerm, opts.historyRef);
       }
@@ -244,7 +283,56 @@ export const useMiniGameSession = (options) => {
   );
 
   // ==========================================================================
-  // 4. CẦU NỐI GHI LỖI SAI, TÚI NHÁP & THU HOẠCH AI CHUẨN HỢP ĐỒNG 2 THAM SỐ
+  // 4. VÒNG ĐỜI MOUNT / UNMOUNT CHUẨN STRICTMODE + CỔNG PHẠT CHUYỂN TAB SPA
+  // ==========================================================================
+  useEffect(() => {
+    isMountedRef.current = true;
+    hasExitedRef.current = false;
+    mountedAtRef.current = Date.now();
+
+    return () => {
+      cancelScheduledAutoSave();
+
+      const opts = optionsRef.current;
+      const aliveMs = Date.now() - mountedAtRef.current;
+      const shouldCheckUnmountPenalty =
+        !hasExitedRef.current &&
+        opts.enableUnmountPenalty !== false &&
+        (opts.exitDisciplineMode || 'standard') !== 'none' &&
+        aliveMs >= strictModeGuardMs;
+
+      // Đặt isMountedRef = false trước khi gọi onExitPenalized để tránh setState thừa trên component đang unmount
+      isMountedRef.current = false;
+
+      if (!shouldCheckUnmountPenalty) return;
+
+      const exposed =
+        typeof opts.isQuestionExposed === 'function' ? Boolean(opts.isQuestionExposed()) : false;
+      const answered =
+        typeof opts.isAnswered === 'function' ? Boolean(opts.isAnswered()) : false;
+      if (!exposed || answered) return;
+
+      hasExitedRef.current = true;
+      const { penalized, skippedTerm } = applyExitPenalty('unmount_exit');
+      if (!penalized || typeof opts.buildSnapshot !== 'function') return;
+
+      const snapshot = opts.buildSnapshot({ penalizedOnExit: true, skippedTerm });
+      if (!snapshot || typeof snapshot !== 'object') return;
+
+      // Đồng bộ cả RAM state của GameView/AppContext (nếu còn hoạt động) lẫn localStorage dự phòng
+      if (typeof opts.onAutoSave === 'function') {
+        try {
+          opts.onAutoSave(snapshot);
+        } catch {
+          // Bỏ qua an toàn khi component cha cũng đang unmount
+        }
+      }
+      persistSessionSnapshotToStorage(opts, snapshot);
+    };
+  }, [applyExitPenalty, cancelScheduledAutoSave, strictModeGuardMs]);
+
+  // ==========================================================================
+  // 5. CẦU NỐI GHI LỖI SAI, TÚI NHÁP & THU HOẠCH AI CHUẨN HỢP ĐỒNG 2 THAM SỐ
   // ==========================================================================
   const recordMistakeAndRetry = useCallback(
     /**
@@ -335,7 +423,7 @@ export const useMiniGameSession = (options) => {
   );
 
   // ==========================================================================
-  // 5. ĐỒNG HỒ AUTO-SAVE ĐỊNH KỲ & CHỐT CHẶN F5 / ĐÓNG TAB (BEFOREUNLOAD)
+  // 6. ĐỒNG HỒ AUTO-SAVE ĐỊNH KỲ & CHỐT CHẶN F5 / ĐÓNG TAB (BEFOREUNLOAD)
   // ==========================================================================
   useEffect(() => {
     if (autoSaveIntervalMs <= 0) return undefined;
@@ -378,28 +466,7 @@ export const useMiniGameSession = (options) => {
       if (!snapshot || typeof snapshot !== 'object') return;
 
       // Ghi đồng bộ trực tiếp xuống fc_game_sessions vì React state không kịp flush khi đóng tab
-      try {
-        const safeGameType = String(opts.gameType || 'quiz');
-        const resolvedConfig =
-          typeof opts.getConfig === 'function'
-            ? opts.getConfig()
-            : opts.configRef?.current || snapshot.config || {};
-        const existing = Utils.safeJsonParse('fc_game_sessions', {});
-        const safeMap =
-          existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {};
-
-        Utils.safeLocalStorageSet('fc_game_sessions', {
-          ...safeMap,
-          [safeGameType]: {
-            type: safeGameType,
-            timestamp: Date.now(),
-            config: resolvedConfig,
-            ...snapshot
-          }
-        });
-      } catch {
-        // Không chặn trình duyệt đóng tab
-      }
+      persistSessionSnapshotToStorage(opts, snapshot);
     };
 
     window.addEventListener('beforeunload', handleBeforeUnload);

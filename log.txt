@@ -1,10 +1,10 @@
-=== [1/5 RADAR] (node audit_app.mjs) | EXIT: 0 ===
+=== [1/4 RADAR] (node audit_app.mjs) | EXIT: 0 ===
 
 ============================================================
 🛡️  FLASHCARD-3D RADAR AUDIT HOÀN TẤT
 ============================================================
-📁 Tổng số tệp đã quét : 154 files (src/)
-⏱️  Thời gian quét      : 484 ms
+📁 Tổng số tệp đã quét : 155 files (src/)
+⏱️  Thời gian quét      : 531 ms
 🔴 CRITICAL            : 0
 🟠 HIGH                : 0
 🟡 MEDIUM              : 0
@@ -14,10 +14,10 @@
 
 
 
-=== [2/5 TSC] (npx tsc -p jsconfig.json --noEmit) | EXIT: 0 ===
+=== [2/4 TSC] (npx tsc -p jsconfig.json --noEmit) | EXIT: 0 ===
 
 
-=== [3/5 VITEST] (npx vitest run) | EXIT: 0 ===
+=== [3/4 VITEST] (npx vitest run) | EXIT: 0 ===
 
  RUN  v2.1.9 E:/Lap_Trinh/HocTot
 
@@ -57,39 +57,44 @@
  ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB6. Bấm "AI Giải thích ngữ pháp" chen lên trước thẻ ngầm kế tiếp & Field-Level Merge bảo toàn 100% trường analysis
  ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB7. Mở Sổ tay (showNotebook) -> Công tắc 2 Soft-Pause nhường 100% API; đóng Sổ tay -> Auto-Resume chạy tiếp
  ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB8. Tự động tắt Công tắc 2 & hủy request 0ms khi đổi lang, dataMode, currentLevel, viewMode hoặc xóa sạch API Key
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > chia sẻ đúng 1 tham chiếu duy nhất hasPositionLockedOption giữa Tầng 2 và Tầng 5
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > nhận diện chính xác các đáp án khóa vị trí cuối (EN / VI / ZH) và không báo nhầm đáp án thường
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > chuẩn hóa khóa cấp độ thu hoạch toCanonicalHarvestLevelKey cho cả mảng và chuỗi
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > lọc sạch thẻ rác/rỗng với sanitizeCardDeck và đọc an toàn fc_ai_config
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > runWithTimeout hoàn thành đúng khi tác vụ nhanh và cắt timeout rõ ràng khi treo
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 2. src/engines/exam/examChoiceShuffler.js > chuẩn hóa thông điệp lỗi, chuỗi so sánh và thoát ký tự RegExp an toàn
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 2. src/engines/exam/examChoiceShuffler.js > miễn trừ tuyệt đối dạng TFNG và đáp án khóa vị trí cuối khi trộn
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 2. src/engines/exam/examChoiceShuffler.js > đồng bộ chuẩn xác correctIndex cho cả mảng options dạng chuỗi thuần lẫn dạng object
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 2. src/engines/exam/examChoiceShuffler.js > resolvePassageMcqCorrectIndex & selectUpToFourPreservingCorrect luôn bảo toàn đáp án đúng
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 3. src/engines/exam/examLanguageGuard.js > phân giải đúng ngôn ngữ mục tiêu EN/ZH và chuẩn hóa danh sách Level/Topic (Multi-select Array Armor)
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 3. src/engines/exam/examLanguageGuard.js > đục lỗ chính xác từ mục tiêu với applyClozeBlank và cộng dồn an toàn fc_total_tokens
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 4. src/features/exam/renderers/examShellUtils.jsx > định dạng đồng hồ MM:SS, làm sạch dấu * Vua Ngữ Âm và chuẩn hóa khóa NFC
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 4. src/features/exam/renderers/examShellUtils.jsx > đọc và kẹp an toàn độ trễ xem giải thích readSafeReviewDelay trong [1..5]
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 4. src/features/exam/renderers/examShellUtils.jsx > phân giải chuẩn ngôn ngữ câu hỏi & 10 dạng bài khảo thí (phân biệt ioe_match MCQ vs Match 2 cột)
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 4. src/features/exam/renderers/examShellUtils.jsx > tách và xáo trộn token Ghép câu (Scramble) cho cả Tiếng Anh lẫn Tiếng Trung (lọc dấu câu CJK)
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > chuẩn hóa sessionId, đọc chuỗi storage đa định dạng và tạo ExamSessionState mặc định đủ trường
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > quét API Key theo đúng thứ tự ưu tiên 4 tầng (State -> fc_gemini_api_key -> fc_apikey -> fc_paid_apikey -> fc_apikey_pool)
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > đọc chuẩn cấu hình loadingTime & fc_mock_delay (raw string, JSON number, JSON string, số 0)
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > applyExamOptionAntiStreak (Phương án A): bất biến, cấm tuyệt đối X-X-X, kẹp cửa sổ W=8, miễn TFNG & đáp án khóa cuối
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > gameHelpers.applyAntiStreak tôn trọng recordOnly (bảo vệ clickedWrongIndices khi Resume) và normalizeGameTermKey chuẩn NFC
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > trimQuestionContentForHistory ("Hút mỡ State") rút gọn câu đúng không lời giải và giữ nguyên câu sai / có passage
- ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > runPreloadRaceWithCountdown kết thúc ngay khi coordinator.maintain xong sớm và dọn sạch timer
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > chia sẻ đúng 1 tham chiếu duy nhất hasPositionLockedOption giữa Tầng 2 và Tầng 5
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > nhận diện chính xác các đáp án khóa vị trí cuối (EN / VI / ZH) và không báo nhầm đáp án thường
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > chuẩn hóa khóa cấp độ thu hoạch toCanonicalHarvestLevelKey cho cả mảng và chuỗi
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > lọc sạch thẻ rác/rỗng với sanitizeCardDeck và đọc an toàn fc_ai_config
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 1. src/utils/aiRuntimeUtils.js & Single Source of Truth > runWithTimeout hoàn thành đúng khi tác vụ nhanh và cắt timeout rõ ràng khi treo
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 2. src/engines/exam/examChoiceShuffler.js > chuẩn hóa thông điệp lỗi, chuỗi so sánh và thoát ký tự RegExp an toàn
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 2. src/engines/exam/examChoiceShuffler.js > miễn trừ tuyệt đối dạng TFNG và đáp án khóa vị trí cuối khi trộn
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 2. src/engines/exam/examChoiceShuffler.js > đồng bộ chuẩn xác correctIndex cho cả mảng options dạng chuỗi thuần lẫn dạng object
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 2. src/engines/exam/examChoiceShuffler.js > resolvePassageMcqCorrectIndex & selectUpToFourPreservingCorrect luôn bảo toàn đáp án đúng
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 3. src/engines/exam/examLanguageGuard.js > phân giải đúng ngôn ngữ mục tiêu EN/ZH và chuẩn hóa danh sách Level/Topic (Multi-select Array Armor)
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 3. src/engines/exam/examLanguageGuard.js > đục lỗ chính xác từ mục tiêu với applyClozeBlank và cộng dồn an toàn fc_total_tokens
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 4. src/features/exam/renderers/examShellUtils.jsx > định dạng đồng hồ MM:SS, làm sạch dấu * Vua Ngữ Âm và chuẩn hóa khóa NFC
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 4. src/features/exam/renderers/examShellUtils.jsx > đọc và kẹp an toàn độ trễ xem giải thích readSafeReviewDelay trong [1..5]
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 4. src/features/exam/renderers/examShellUtils.jsx > phân giải chuẩn ngôn ngữ câu hỏi & 10 dạng bài khảo thí (phân biệt ioe_match MCQ vs Match 2 cột)
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 4. src/features/exam/renderers/examShellUtils.jsx > tách và xáo trộn token Ghép câu (Scramble) cho cả Tiếng Anh lẫn Tiếng Trung (lọc dấu câu CJK)
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > chuẩn hóa sessionId, đọc chuỗi storage đa định dạng và tạo ExamSessionState mặc định đủ trường
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > quét API Key theo đúng thứ tự ưu tiên 4 tầng (State -> fc_gemini_api_key -> fc_apikey -> fc_paid_apikey -> fc_apikey_pool)
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > đọc chuẩn cấu hình loadingTime & fc_mock_delay (raw string, JSON number, JSON string, số 0)
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > applyExamOptionAntiStreak (Phương án A): bất biến, cấm tuyệt đối X-X-X, kẹp cửa sổ W=8, miễn TFNG & đáp án khóa cuối
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > gameHelpers.applyAntiStreak tôn trọng recordOnly (bảo vệ clickedWrongIndices khi Resume) và normalizeGameTermKey chuẩn NFC
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > trimQuestionContentForHistory ("Hút mỡ State") rút gọn câu đúng không lời giải và giữ nguyên câu sai / có passage
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 5. src/hooks/exam/examSessionHelpers.js & gameHelpers.js (Phương án A) > runPreloadRaceWithCountdown kết thúc ngay khi coordinator.maintain xong sớm và dọn sạch timer
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 6. useDeckCycleTracker.js & quizPayloadNormalizer.js (Deck Cycle & Anti-Cheat) > buildDeckTermSet lọc thẻ rác/trùng lặp chuẩn NFC cho cả chế độ Từ vựng lẫn Câu văn
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 6. useDeckCycleTracker.js & quizPayloadNormalizer.js (Deck Cycle & Anti-Cheat) > advanceDeckCycleState đếm chính xác 1/3 -> 2/3 -> 3/3, tự lên Vòng 2 và không đếm trùng thẻ trong vòng
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 6. useDeckCycleTracker.js & quizPayloadNormalizer.js (Deck Cycle & Anti-Cheat) > advanceDeckCycleState chặn tuyệt đối 3 lớp (RetryBag 30% · _isRescued · ai_pure) và hỗ trợ đa cặp Match
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 6. useDeckCycleTracker.js & quizPayloadNormalizer.js (Deck Cycle & Anti-Cheat) > createInitialCycleProgress khôi phục an toàn savedCycle và tự mở vòng mới khi bộ thẻ bị thu gọn
+ ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 6. useDeckCycleTracker.js & quizPayloadNormalizer.js (Deck Cycle & Anti-Cheat) > normalizeExamQuizPayload bảo toàn _fromRetryBag và appendCardToDeckEndSafe đẩy thẻ thoát ngang về cuối deck an toàn
  ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 1. Toàn vẹn Nạp Module (Zero Load/Import Errors) > phát hiện được các tệp trong src/engines/ và nạp thành công 100% không lỗi
  ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 2. IoeDataEngine / Pedagogy Matrix (Multi-select Array Armor) > xử lý an toàn Mảng nhiều cấp độ, Mảng rỗng, Chuỗi đơn và null/undefined
  ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 3. ExamProfiles — Sinh Blueprint cho toàn bộ bộ đề chuẩn > sinh Blueprint hợp lệ cho mọi profile (IOE, HSK, IELTS — Std & Mini) với cả chuỗi và mảng Level
  ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 4. GameAlgoEngine & FallbackDataEngine (Offline Resilience) > FallbackDataEngine có dữ liệu dự phòng hợp lệ nếu được khai báo
  ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 4. GameAlgoEngine & FallbackDataEngine (Offline Resilience) > GameAlgoEngine / GameOfflineEngine vận hành ổn định không crash trên bộ thẻ EN & ZH
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 5. QueueEngine — Khởi tạo & Hủy sạch không rò rỉ > createQueueCoordinator khởi tạo, nạp thử và destroy() an toàn 1212ms
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 5. QueueEngine — Khởi tạo & Hủy sạch không rò rỉ > createQueueCoordinator khởi tạo, nạp thử và destroy() an toàn 1221ms
 
  Test Files  4 passed (4)
-      Tests  64 passed (64)
-   Start at  23:20:22
-   Duration  7.99s (transform 893ms, setup 0ms, collect 2.06s, tests 1.84s, environment 9.21s, prepare 919ms)
+      Tests  69 passed (69)
+   Start at  22:56:19
+   Duration  20.65s (transform 1.28s, setup 0ms, collect 2.44s, tests 1.72s, environment 39.95s, prepare 3.23s)
 
 
 [STDERR]
@@ -110,73 +115,14 @@ stderr | tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js
 
 
 
-=== [4/5 PLAYWRIGHT E2E] (npx playwright test) | EXIT: 1 ===
-
-Running 8 tests using 1 worker
-
-  ✘  1 [chromium] › tests\e2e\ai_enrich.spec.js:452:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 1: Hiển thị 2 công tắc AI gọn đẹp trên Desktop & Mobile, không tràn viền, click không lật thẻ & 0 lỗi Runtime (1.0m)
-  ✓  2 [chromium] › tests\e2e\ai_enrich.spec.js:507:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 2: Công tắc 2 chạy ngầm độc lập khi chuyển Thẻ 1 -> Thẻ 5, đơn luồng, làm nguội >= 1.4s & Standby 0% CPU (17.8s)
-  ✓  3 [chromium] › tests\e2e\ai_enrich.spec.js:559:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 3: Mở Sổ tay (NotebookModal) -> Công tắc 2 Soft-Pause (0 request mới); đóng Sổ tay -> Auto-Resume hoàn tất 4/4 (17.0s)
-  ✓  4 [chromium] › tests\e2e\ai_enrich.spec.js:609:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 4: Vòng lặp Vô hạn (V1 -> V2) bỏ qua thẻ lỗi 500 ở V1, sang V2 thử lại đạt Đủ 3/3 & Auto-Stop 0ms khi rời tab Learn (16.3s)
-  ✓  5 [chromium] › tests\e2e\smoke.spec.js:579:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 1. Khởi động App, hiển thị thẻ học 3D, lật thẻ, chuyển thẻ và giữ 0 lỗi Runtime (9.6s)
-  ✓  6 [chromium] › tests\e2e\smoke.spec.js:633:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 2. Chuyển đổi Từ Vựng <-> Câu Văn và EN <-> ZH tách bạch 100%, giữ nguyên sau F5 & localStorage < 2MB (17.0s)
-  ✓  7 [chromium] › tests\e2e\smoke.spec.js:726:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 3. Quét mở/đóng các Modals chính (Settings, API Key, AI Chat, Link Manager, Notebook) không crash (13.8s)
-  ✓  8 [chromium] › tests\e2e\smoke.spec.js:774:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 4. Chuyển sang tab Game, kiểm tra sảnh Mini-Games & mở thử ván chơi Offline không vỡ Props (11.1s)
-
-
-  1) [chromium] › tests\e2e\ai_enrich.spec.js:452:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 1: Hiển thị 2 công tắc AI gọn đẹp trên Desktop & Mobile, không tràn viền, click không lật thẻ & 0 lỗi Runtime 
-
-    Test timeout of 60000ms exceeded.
-
-    TimeoutError: page.goto: Timeout 60000ms exceeded.
-    Call log:
-      - navigating to "http://localhost:3000/", waiting until "domcontentloaded"
-
-
-      370 |  */
-      371 | async function openAppAndWaitReady(page, firstTerm) {
-    > 372 |   await page.goto('/', { waitUntil: 'domcontentloaded', timeout: 60000 });
-          |              ^
-      373 |   await expect(page.getByText(firstTerm, { exact: false }).first()).toBeVisible({
-      374 |     timeout: 25000
-      375 |   });
-        at openAppAndWaitReady (E:\Lap_Trinh\HocTot\tests\e2e\ai_enrich.spec.js:372:14)
-        at E:\Lap_Trinh\HocTot\tests\e2e\ai_enrich.spec.js:463:11
-
-    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
-    test-results\ai_enrich-E2E-—-Chế-độ-Làm-80596-không-lật-thẻ-0-lỗi-Runtime-chromium\test-failed-1.png
-    ────────────────────────────────────────────────────────────────────────────────────────────────
-
-    Error Context: test-results\ai_enrich-E2E-—-Chế-độ-Làm-80596-không-lật-thẻ-0-lỗi-Runtime-chromium\error-context.md
-
-    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
-    test-results\ai_enrich-E2E-—-Chế-độ-Làm-80596-không-lật-thẻ-0-lỗi-Runtime-chromium\trace.zip
-    Usage:
-
-        npx playwright show-trace test-results\ai_enrich-E2E-—-Chế-độ-Làm-80596-không-lật-thẻ-0-lỗi-Runtime-chromium\trace.zip
-
-    ────────────────────────────────────────────────────────────────────────────────────────────────
-
-  1 failed
-    [chromium] › tests\e2e\ai_enrich.spec.js:452:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 1: Hiển thị 2 công tắc AI gọn đẹp trên Desktop & Mobile, không tràn viền, click không lật thẻ & 0 lỗi Runtime 
-  7 passed (3.1m)
-
-[STDERR]
-(node:21412) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
-(Use `node --trace-warnings ...` to show where the warning was created)
-(node:6696) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
-(Use `node --trace-warnings ...` to show where the warning was created)
-
-
-=== [5/5 KNIP] (npx knip) | EXIT: 1 ===
-Unused files (2)
-src/App.css                               
-src/features/games/common/GameSharedUI.jsx
+=== [4/4 KNIP] (npx knip) | EXIT: 1 ===
+Unused files (1)
+src/App.css
 Unused dependencies (1)
 lucide-react  package.json:15:6
 Unlisted binaries (1)
 eslint  package.json
-Unused exports (138)
+Unused exports (148)
 default                                            variable  src/App.jsx:745:16                                         
 TopicSelector                                                src/components/common/Controls.jsx:900:14                  
 default                                            class     src/components/common/ErrorBoundary.jsx:59:16              
@@ -217,6 +163,16 @@ mergePendingDeckFromCoordinator                              src/features/games/
 calculateGameScore                                           src/features/games/common/gameHelpers.js:787:14            
 GameHelpers                                                  src/features/games/common/gameHelpers.js:953:14            
 default                                            variable  src/features/games/common/gameHelpers.js:979:16            
+ConfirmExitModal                                             src/features/games/common/GameSharedUI.jsx:201:14          
+SourceAndAmmoBadges                                          src/features/games/common/GameSharedUI.jsx:250:14          
+GameResultFooter                                             src/features/games/common/GameSharedUI.jsx:310:14          
+GameSummaryScreen                                            src/features/games/common/GameSharedUI.jsx:420:14          
+ResumeSessionBanner                                          src/features/games/common/GameSharedUI.jsx:507:14          
+GrammarTrapSelector                                          src/features/games/common/GameSharedUI.jsx:564:14          
+SourceModeSelector                                           src/features/games/common/GameSharedUI.jsx:636:14          
+GameTopHUD                                                   src/features/games/common/GameSharedUI.jsx:780:14          
+GameSharedUI                                                 src/features/games/common/GameSharedUI.jsx:881:14          
+default                                            variable  src/features/games/common/GameSharedUI.jsx:897:16          
 default                                            variable  src/features/games/FillBlankGame.jsx:317:16                
 default                                            variable  src/features/games/FillBlankUI.jsx:1443:16                 
 default                                            variable  src/features/games/GameMenu.jsx:977:16                     
@@ -232,8 +188,8 @@ default                                            variable  src/features/games/
 default                                            variable  src/features/games/PronunciationGame.jsx:271:16            
 stripPronunciationMarkers                                    src/features/games/PronunciationUI.jsx:189:14              
 default                                            variable  src/features/games/PronunciationUI.jsx:1252:16             
-default                                            variable  src/features/games/QuizGame.jsx:1067:16                    
-default                                            variable  src/features/games/QuizUI.jsx:1610:16                      
+default                                            variable  src/features/games/QuizGame.jsx:1144:16                    
+default                                            variable  src/features/games/QuizUI.jsx:1627:16                      
 default                                            variable  src/features/games/ReadingGame.jsx:206:16                  
 default                                                      src/features/games/ReadingUI.jsx:1096:16                   
 default                                            variable  src/features/games/ScrambleGame.jsx:1471:16                
@@ -315,7 +271,7 @@ generateQuizQuestion                HelpersModule            src/utils/helpers.j
 parseSrsTime                        HelpersModule            src/utils/helpers.js:857:14                                
 generateTrickyVariant               HelpersModule            src/utils/helpers.js:942:14                                
 default                                            variable  src/utils/memoryManager.js:134:16                          
-Duplicate exports (73)
+Duplicate exports (74)
 App|default                                                    src/App.jsx                                              
 TopicSelectorDropdown|TopicSelector                            src/components/common/Controls.jsx                       
 ErrorBoundary|default                                          src/components/common/ErrorBoundary.jsx                  
@@ -347,6 +303,7 @@ ExamUIShell|default                                            src/features/exam
 extractPendingCardsFromQueue|extractPendingCardsFromCoordina…  src/features/games/common/gameHelpers.js                 
 mergePendingDeckFromCoordinator|mergePendingAmmoToDeck         src/features/games/common/gameHelpers.js                 
 GameHelpers|default                                            src/features/games/common/gameHelpers.js                 
+GameSharedUI|default                                           src/features/games/common/GameSharedUI.jsx               
 FillBlankGame|default                                          src/features/games/FillBlankGame.jsx                     
 FillBlankPlayScreen|default                                    src/features/games/FillBlankUI.jsx                       
 GameMenu|default                                               src/features/games/GameMenu.jsx                          

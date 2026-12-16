@@ -1,24 +1,25 @@
 // ============================================================================
-// FILE 58/109: src/features/games/QuizGame.jsx
-// NGUỒN GỐC: Tầng 5 (Features/Games) — Sóng 4A (Giải phẫu Super File QuizGame)
-// PHIÊN BẢN: Ver 2.1
-// NGÀY GIỜ NÂNG CẤP: 11/12/2026 - 23:25 (GMT+7)
-// NHIỆM VỤ: Vỏ Facade mỏng của trò chơi Trắc Nghiệm (Multiple Choice — rút gọn
-//           từ 2.973 dòng Ver 1.6 xuống ~550 dòng, -81.5%), lắp ráp trọn vẹn
-//           7 mô-đun chuyên trách theo đồ thị không vòng lặp (Cycle-free DAG):
-//           1. `src/utils/aiRuntimeUtils.js` (Tầng 2 — cấu hình lõi & bộ nhớ AI).
-//           2. `common/useGameTimer.js` (đồng hồ ván, décigiây 100ms, phanh AI, khóa 0.3s).
-//           3. `common/useGameQueueCoordinator.js` (QueueEngine + Boot 50ms StrictMode).
-//           4. `common/useMiniGameSession.js` (kỷ luật 3 cổng, beforeunload, harvest 2 tham số).
-//           5. `quiz/quizPayloadNormalizer.js` (chuẩn hóa, resolveConfig, 3 tín hiệu).
-//           6. `quiz/quizQuestionFactory.js` (nhà máy sinh & tự phục hồi 4 tầng bất tử).
-//           7. `quiz/useQuizAudioFlow.js` (luồng TTS, Luyện nghe, autoRead & phím Space).
-//           Bản vá Ver 2.1: Khớp 11/11 thuộc tính `@typedef QuizFactoryContext`
-//           khi gọi `fetchNextQuizQuestionTask` (`configRef` thay cho `cfg`),
-//           diệt sạch 1/1 lỗi `ts(2353)` & chặn lỗi runtime `configRef.current`.
-//           Bảo toàn 100% hợp đồng API Ver 1.6 với `GameView.jsx` & `QuizUI.jsx`,
-//           Cổng Consumer Phương án A duy nhất (`prepareQuestionForDisplay`) và
-//           bảo vệ tuyệt đối `clickedWrongIndices` khi Resume.
+// FILE: src/features/games/QuizGame.jsx
+// NGUỒN GỐC: Tầng 5 (Features/Games) — Sóng 4A + Cải tạo Bộ đếm Vòng Thẻ & Chống Gian lận
+// PHIÊN BẢN: Ver 2.2
+// NGÀY GIỜ NÂNG CẤP: 16/12/2026 - 22:07 (GMT+7)
+// NHIỆM VỤ: Vỏ Facade mỏng của trò chơi Trắc Nghiệm (Multiple Choice), lắp ráp
+//           trọn vẹn 8 mô-đun chuyên trách theo đồ thị không vòng lặp (Cycle-free DAG):
+//           Nâng cấp Ver 2.2 (Bộ đếm Vòng Thẻ & Khôi phục 100% Chống Gian lận):
+//           1. Vá dứt điểm Thủ phạm #1 trong `getExitPenaltyContext`: trả về khóa
+//              chuẩn `currentCard: mistakeTarget` khớp 1:1 `useMiniGameSession (Ver 1.1)`
+//              để cả 4 cổng thoát (Back / Kết thúc / F5 / Unmount chuyển tab SPA) đều
+//              đánh sai +1, đặt lại chuỗi, ghi Lỗi sai + Túi nháp và buộc nhảy sang
+//              câu tiếp theo khi bấm Tiếp tục (Resume).
+//           2. Đấu nối lõi dùng chung `useDeckCycleTracker (Ver 1.0)`: theo dõi
+//              tiến độ vòng `Vòng X · Y/N thẻ`, chặn 3 lớp (lượt lặp 30% RetryBag,
+//              thẻ cứu hộ `_isRescued`, chế độ `ai_pure`), tự bắn Toast chúc mừng &
+//              nâng số vòng +1 khi hoàn thành N/N thẻ, đồng bộ lưu/khôi phục `deckCycle`.
+//           3. Đồng bộ bộ thẻ sạch qua `sanitizeCardDeck` và dùng `appendCardToDeckEndSafe`
+//              đẩy thẻ gốc bị thoát ngang xuống cuối `nextDeck` (khi còn thẻ khác),
+//              vừa không hồi sinh câu vừa thoát khi Resume vừa không kẹt ở (N-1)/N.
+//           4. Bảo toàn 100% hợp đồng API Ver 2.1 với `GameView.jsx`, `QuizUI.jsx`,
+//              Cổng Consumer Phương án A duy nhất và bảo vệ `clickedWrongIndices`.
 // ============================================================================
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -26,7 +27,8 @@ import { Utils } from '@/utils/helpers';
 import {
   readAiCoreConfig,
   readFreshAiMemory,
-  pushTermToAiMemory
+  pushTermToAiMemory,
+  sanitizeCardDeck
 } from '@/utils/aiRuntimeUtils';
 import { GamePlayScreen } from './QuizUI';
 import {
@@ -40,6 +42,7 @@ import {
 import { useGameTimer } from './common/useGameTimer';
 import { useGameQueueCoordinator } from './common/useGameQueueCoordinator';
 import { useMiniGameSession } from './common/useMiniGameSession';
+import { useDeckCycleTracker } from './common/useDeckCycleTracker';
 import {
   OFFLINE_COUNTDOWN_TENTHS,
   POST_READ_COUNTDOWN_TENTHS,
@@ -48,6 +51,8 @@ import {
   getQuestionForeignSpeechText,
   buildNormalizedMistakeTarget,
   buildRetryBagPayload,
+  matchesSkippedTerm,
+  appendCardToDeckEndSafe,
   resolveQuizConfig
 } from './quiz/quizPayloadNormalizer';
 import { fetchNextQuizQuestionTask } from './quiz/quizQuestionFactory';
@@ -266,6 +271,44 @@ export const QuizGame = ({
   );
 
   // ==========================================================================
+  // 2.5. BỘ ĐẾM VÒNG THẺ DÙNG CHUNG (CHẶN 3 LỚP: RETRY 30% · RESCUED · AI PURE)
+  // ==========================================================================
+  const {
+    cycleInfo: deckCycleInfo,
+    recordCompletedEntries: recordDeckCycleEntries,
+    getCycleSnapshot: getDeckCycleSnapshot
+  } = useDeckCycleTracker({
+    cards,
+    sourceMode,
+    dataMode: resolvedConfig.dataMode,
+    savedCycle: savedState?.deckCycle || null,
+    enabled: sourceMode !== 'ai_pure',
+    showToast,
+    isCurrentFromRetryBag: Boolean(currentQuestionData?._fromRetryBag),
+    isCurrentRescued: Boolean(
+      currentQuestionData?._isRescued || currentQuestionData?.question?._isRescued
+    )
+  });
+
+  const recordCurrentCardInCycle = useCallback(
+    /** @param {Record<string, any> | null} questionData */
+    (questionData) => {
+      if (!questionData || configRef.current.sourceMode === 'ai_pure') return;
+      const cfg = configRef.current;
+      const primaryTerm =
+        getQuestionForeignSpeechText(questionData, cfg.dataMode) ||
+        String(questionData.question?.term || '').trim();
+      if (!primaryTerm) return;
+
+      recordDeckCycleEntries(primaryTerm, {
+        isFromRetryBag: Boolean(questionData._fromRetryBag),
+        isRescued: Boolean(questionData._isRescued || questionData.question?._isRescued)
+      });
+    },
+    [recordDeckCycleEntries]
+  );
+
+  // ==========================================================================
   // 3. CỔNG CONSUMER PHƯƠNG ÁN A DUY NHẤT & SNAPSHOT / KỶ LUẬT PHIÊN CHƠI
   // ==========================================================================
   const prepareQuestionForDisplay = useCallback(
@@ -305,9 +348,11 @@ export const QuizGame = ({
         ? getQuestionForeignSpeechText(currentQuestionDataRef.current, cfg.dataMode)
         : '';
       const resolvedSkipTerm = needsNext ? skippedTerm || currentTerm || '' : '';
+      const resolvedSkipKey = normalizeGameTermKey(resolvedSkipTerm);
       const answerPosHistory = Array.isArray(streakTrackerRef.current)
         ? streakTrackerRef.current.slice(0, ANSWER_POS_HISTORY_LIMIT)
         : [];
+      const deckCycleSnapshot = getDeckCycleSnapshot();
 
       /** @type {any[]} */
       let nextDeck = [];
@@ -315,6 +360,27 @@ export const QuizGame = ({
         nextDeck = queueDrainRef.current(deckRef.current);
         if (resolvedSkipTerm) {
           nextDeck = avoidImmediateTermInDeck(nextDeck, resolvedSkipTerm);
+        }
+
+        // [Ver 2.2] Khi thoát ngang bị phạt:
+        // - Nếu còn lá bài khác trong vòng hiện tại -> đẩy thẻ gốc vừa thoát xuống CUỐI deck
+        //   để vừa nhảy ngay sang câu khác khi Resume, vừa khép đủ N/N thẻ cuối vòng.
+        // - Nếu deck rỗng hoặc chỉ còn đúng thẻ vừa thoát -> để trống để Resume xào lại bộ thẻ
+        //   và né thẻ đó ở đầu deck (không bao giờ hồi sinh câu vừa thoát ngang).
+        if (penalizedOnExit && currentQuestionDataRef.current) {
+          const hasDifferentFirstCard =
+            nextDeck.length > 0 &&
+            (!resolvedSkipKey || !matchesSkippedTerm(nextDeck[0], resolvedSkipKey, cfg.dataMode));
+
+          if (hasDifferentFirstCard) {
+            nextDeck = appendCardToDeckEndSafe(
+              nextDeck,
+              currentQuestionDataRef.current,
+              cfg.dataMode
+            );
+          } else {
+            nextDeck = [];
+          }
         }
       }
 
@@ -324,6 +390,7 @@ export const QuizGame = ({
           _needsNextOnResume: true,
           _skipTermOnceOnResume: resolvedSkipTerm,
           deck: nextDeck,
+          deckCycle: deckCycleSnapshot,
           streak: streakRef.current,
           correctCount: correctCountRef.current,
           wrongCount: wrongCountRef.current,
@@ -340,6 +407,7 @@ export const QuizGame = ({
         _needsNextOnResume: false,
         _skipTermOnceOnResume: '',
         deck: nextDeck,
+        deckCycle: deckCycleSnapshot,
         streak: streakRef.current,
         correctCount: correctCountRef.current,
         wrongCount: wrongCountRef.current,
@@ -350,7 +418,7 @@ export const QuizGame = ({
         config: cfg
       };
     },
-    [isCurrentQuestionExposed]
+    [getDeckCycleSnapshot, isCurrentQuestionExposed]
   );
 
   // ==========================================================================
@@ -365,6 +433,7 @@ export const QuizGame = ({
     removeFromRetryBag,
     onSaveToHarvest,
     autoSaveIntervalMs: 5000,
+    enableUnmountPenalty: true,
     exitDisciplineMode: 'standard',
     isQuestionExposed: isCurrentQuestionExposed,
     isAnswered: () => isCheckingRef.current,
@@ -377,7 +446,8 @@ export const QuizGame = ({
       const skippedTerm =
         getQuestionForeignSpeechText(qData, cfg.dataMode) || String(qData.question?.term || '');
       return {
-        mistakeTarget,
+        // [Ver 2.2] Chuẩn hóa khóa `currentCard` khớp 1:1 với useMiniGameSession (Ver 1.1)
+        currentCard: mistakeTarget,
         rawQuestionData: retryPayload || mistakeTarget,
         skippedTerm,
         extraTags: [cfg.hardMode ? 'hard' : 'normal', cfg.listenMode ? 'listen' : 'read']
@@ -718,6 +788,10 @@ export const QuizGame = ({
         recordMistake(questionData);
       }
 
+      // [Ver 2.2] Ghi nhận tiến độ vòng (chặn 3 lớp lượt lặp 30% RetryBag / thẻ dự phòng / ai_pure)
+      // Chạy đồng bộ 0ms trước persistNow() để bản chụp lưu đúng tiến độ vòng mới nhất
+      recordCurrentCardInCycle(questionData);
+
       // Event-Driven Auto-Save tức thời 0ms sau khi chấm điểm
       session.persistNow();
 
@@ -740,6 +814,7 @@ export const QuizGame = ({
       audioFlow,
       cleanupTransientTimers,
       gameTimer,
+      recordCurrentCardInCycle,
       recordMistake,
       session,
       settings?.isMuted
@@ -757,11 +832,9 @@ export const QuizGame = ({
     ) => {
       if (isCancelled() || !session.isMountedRef.current) return;
       const cfg = configRef.current;
+      const cleanSourceCards = sanitizeCardDeck(cardsRef.current);
 
-      if (
-        cfg.sourceMode === 'card' &&
-        (!Array.isArray(cardsRef.current) || cardsRef.current.length < 2)
-      ) {
+      if (cfg.sourceMode === 'card' && cleanSourceCards.length < 2) {
         isGeneratingRef.current = false;
         setIsGenerating(false);
         if (typeof showToast === 'function') {
@@ -777,10 +850,12 @@ export const QuizGame = ({
       }
 
       if (cfg.sourceMode !== 'ai_pure') {
-        const baseDeck =
+        const savedCleanDeck =
           Array.isArray(savedState?.deck) && savedState.deck.length > 0
-            ? [...savedState.deck]
-            : Utils.shuffleArray([...(cardsRef.current || [])]);
+            ? sanitizeCardDeck(savedState.deck)
+            : [];
+        const baseDeck =
+          savedCleanDeck.length > 0 ? savedCleanDeck : Utils.shuffleArray([...cleanSourceCards]);
         deckRef.current = skipTermOnceRef.current
           ? avoidImmediateTermInDeck(baseDeck, skipTermOnceRef.current)
           : baseDeck;
@@ -970,11 +1045,12 @@ export const QuizGame = ({
       gameTimer.startAiWaitCooldown(aiCooldownSec);
     }
 
-    const skippedTerm = currentQuestionDataRef.current
-      ? getQuestionForeignSpeechText(currentQuestionDataRef.current, cfg.dataMode)
-      : '';
-    if (currentQuestionDataRef.current) {
-      recordMistake(currentQuestionDataRef.current, ['skipped']);
+    const currentQ = currentQuestionDataRef.current;
+    const skippedTerm = currentQ ? getQuestionForeignSpeechText(currentQ, cfg.dataMode) : '';
+    if (currentQ) {
+      recordMistake(currentQ, ['skipped']);
+      // Tính thẻ gốc vừa bỏ qua vào tiến độ vòng để vòng chơi không bị kẹt (lượt lặp 30% tự động loại trừ)
+      recordCurrentCardInCycle(currentQ);
     }
 
     const nextWrong = wrongCountRef.current + 1;
@@ -985,7 +1061,7 @@ export const QuizGame = ({
 
     session.persistNow({ forceNeedsNext: true, skippedTerm });
     handleNext({ fromSkip: true });
-  }, [gameTimer, handleNext, recordMistake, session]);
+  }, [gameTimer, handleNext, recordCurrentCardInCycle, recordMistake, session]);
 
   const isCurrentQuestionInNotebook = useMemo(() => {
     if (!Array.isArray(notebook) || !currentQuestionData?.question) return false;
@@ -1001,7 +1077,7 @@ export const QuizGame = ({
   }, [currentQuestionData, notebook, resolvedConfig.dataMode]);
 
   // ==========================================================================
-  // 9. RENDER GIAO DIỆN CHƠI (GAME PLAY SCREEN — ĐỦ 48/48 PROPS)
+  // 9. RENDER GIAO DIỆN CHƠI (GAME PLAY SCREEN — ĐỦ 49 PROPS KÈM deckCycleInfo)
   // ==========================================================================
   return (
     <GamePlayScreen
@@ -1055,6 +1131,7 @@ export const QuizGame = ({
       onNext={() => handleNext({ fromAuto: false })}
       aiAmmoCount={queueCoord.ammoCount}
       notebook={notebook}
+      deckCycleInfo={deckCycleInfo}
     />
   );
 };
