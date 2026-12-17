@@ -1,23 +1,23 @@
 // ============================================================================
-// FILE 58b/109: src/features/games/quiz/quizQuestionFactory.js
-// NGUỒN GỐC: Tầng 5 (Features/Games/Quiz) — Đợt 4A (Sóng 4 — Giải phẫu QuizGame)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 11/12/2026 - 23:20 (GMT+7)
+// FILE: src/features/games/quiz/quizQuestionFactory.js
+// NGUỒN GỐC: Tầng 5 (Features/Games/Quiz) — Đợt 4A + Cải tạo Trắc Nghiệm 2 Nghĩa
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 18/12/2026 - 05:48 (GMT+7)
 // NHIỆM VỤ: Nhà máy sinh, chuẩn hóa & tự phục hồi câu hỏi Trắc Nghiệm thuần
 //           Async/Pure (0 React Hook, 0 DOM, 0 vòng lặp DAG):
-//           1. Tra cứu metadata thẻ gốc đa nguồn (cards -> fc_data -> Fallback).
-//           2. Dựng câu hỏi từ thẻ (buildQuestionFromCard): JIT tự điền nghĩa
-//              (clone bất biến cardsRef), chặn "thuốc độc tự nhiễm", tạo nhiễu AI
-//              có timeout an toàn (runWithTimeout 20s) + phòng thủ kép lọc rò rỉ
-//              ngôn ngữ + 3 tầng bù nhiễu Offline/Fallback/Cứng bất tử.
-//           3. Tầng tự phục hồi 2 chiều (repairAndNormalizeExamQuizPayload) cho
-//              cả Reverse (Đảo ngược) & Normal (Kiểm định 3 tín hiệu chống 4 đáp
-//              án ngoại ngữ lọt vào chiều chọn Nghĩa Tiếng Việt).
-//           4. Cứu hộ khẩn cấp 4 tầng bất tử (0% trả null, tự né câu vừa thoát).
-//           5. Xuất 1 cổng duy nhất `fetchNextQuizQuestionTask(ctx)` (0 cảnh báo
-//              Knip) — Bất biến Phương án A: tuyệt đối KHÔNG gọi `applyAntiStreak`
-//              ở tầng Producer (để Consumer `prepareQuestionForDisplay` trộn đúng
-//              1 lần duy nhất trước khi hiển thị).
+//           Nâng cấp Ver 1.1 (Đồng bộ Tối đa 2 Nghĩa & Chống Trùng Nghĩa Đơn):
+//           1. Kết nối Single Source of Truth `splitVocabMeanings` từ
+//              `gameOfflineEngine.js (Ver 1.2)` cho nhánh Từ Vựng chiều xuôi
+//              (`!reverseMode && itemType !== 'sentence'`).
+//           2. Bổ sung Trạm gác `existingDisplayTextKeys` (chống 2 đáp án có
+//              chuỗi rút gọn 2 nghĩa đầu trùng hệt nhau) & `correctAtomSet`
+//              (cấm tuyệt đối đáp án nhiễu trùng nghĩa đơn với đáp án đúng),
+//              kèm bộ lọc mềm chống trùng nghĩa đơn giữa các đáp án nhiễu trên
+//              cả 4 nhánh (AI / Offline / Fallback / HardCards).
+//           3. Giữ nguyên `opt.text` là `c.definition` nguyên bản để bảo toàn
+//              100% `lookupCardMetadata`, Sổ tay Lỗi sai, Túi Nháp và Resume.
+//           4. Xuất duy nhất 1 cổng `fetchNextQuizQuestionTask(ctx)` (0 Knip,
+//              0 `applyAntiStreak` ở tầng Producer theo bất biến Phương án A).
 // ============================================================================
 
 import { Utils } from '../../../utils/helpers.js';
@@ -28,7 +28,7 @@ import {
 } from '../../../utils/aiRuntimeUtils.js';
 import { pullRetryCardWithLock } from '../../../services/db.js';
 import { fillCardWithAi } from '../../../services/geminiApi.js';
-import { GameAlgoEngine } from '../../../engines/gameOfflineEngine.js';
+import { GameAlgoEngine, splitVocabMeanings } from '../../../engines/gameOfflineEngine.js';
 import { FallbackDataEngine } from '../../../engines/fallbackData.js';
 import { ExamEngine } from '../../../engines/exam/index.js';
 import {
@@ -77,6 +77,22 @@ import {
  * @returns {string}
  */
 const normalizeKey = (val) => normalizeGameTermKey(val);
+
+/**
+ * Kiểm tra danh sách nghĩa đơn hiển thị có giao nhau với tập nghĩa cần chặn hay không.
+ * @param {string[]} atoms
+ * @param {Set<string>} blockedSet
+ * @returns {boolean}
+ */
+const hasAnyAtomCollision = (atoms, blockedSet) => {
+  if (!Array.isArray(atoms) || atoms.length === 0 || !blockedSet || blockedSet.size === 0) {
+    return false;
+  }
+  for (const atom of atoms) {
+    if (atom && blockedSet.has(atom)) return true;
+  }
+  return false;
+};
 
 /**
  * Trích xuất chuỗi thông điệp lỗi an toàn cho log cảnh báo.
@@ -247,12 +263,100 @@ const buildQuestionFromCard = async (
   }
 
   const reverseMode = cfg.askMode === 'def';
+  const isVocabNormalMode = !reverseMode && itemType !== 'sentence';
   const correctText = reverseMode ? primaryForeign : card.definition;
   const correctMeaning = reverseMode ? card.definition : primaryForeign;
 
   /** @type {Array<{ text: string, meaning: string }>} */
-  let distractors = [];
+  const distractors = [];
   let isAiGenerated = false;
+
+  // Trạm gác hợp nhất xuyên suốt cả 4 nhánh (AI / Offline / Fallback / HardCards)
+  /** @type {Set<string>} */
+  const existingTextKeys = new Set([normalizeKey(correctText)].filter(Boolean));
+  /** @type {Set<string>} */
+  const existingMeaningKeys = new Set([normalizeKey(correctMeaning)].filter(Boolean));
+  /** @type {Set<string>} */
+  const existingDisplayTextKeys = new Set();
+  /** @type {Set<string>} */
+  const correctAtomSet = new Set();
+  /** @type {Set<string>} */
+  const selectedDistractorAtomSet = new Set();
+
+  if (isVocabNormalMode) {
+    const correctMeta = splitVocabMeanings(correctText, 2);
+    const correctDisplayKey = normalizeKey(correctMeta.mainText);
+    if (correctDisplayKey) existingDisplayTextKeys.add(correctDisplayKey);
+    for (const atom of correctMeta.allAtomKeys) {
+      if (atom) correctAtomSet.add(atom);
+    }
+  }
+
+  /**
+   * Đẩy ứng viên nhiễu qua Trạm gác độc bản 3 lớp (NFC gốc + chuỗi hiển thị tối đa 2 nghĩa +
+   * chống trùng nghĩa đơn với đáp án đúng & tùy chọn mềm giữa các đáp án nhiễu).
+   * Luôn bảo toàn `cleanVal` nguyên bản cho `opt.text` để `lookupCardMetadata` khớp 100%.
+   *
+   * @param {any} textVal
+   * @param {string} [explicitMeaning='']
+   * @param {{ allowOverlapBetweenDistractors?: boolean, ignoreAtomGuard?: boolean }} [guardOpts={}]
+   * @returns {boolean}
+   */
+  const pushCandidateDistractor = (
+    textVal,
+    explicitMeaning = '',
+    { allowOverlapBetweenDistractors = false, ignoreAtomGuard = false } = {}
+  ) => {
+    if (distractors.length >= 3) return false;
+    const cleanVal = String(textVal || '').trim();
+    const valKey = normalizeKey(cleanVal);
+    if (!valKey || existingTextKeys.has(valKey)) return false;
+
+    let candDisplayKey = '';
+    /** @type {string[]} */
+    let candAtomKeys = [];
+
+    if (isVocabNormalMode) {
+      const candMeta = splitVocabMeanings(cleanVal, 2);
+      candDisplayKey = normalizeKey(candMeta.mainText);
+      candAtomKeys = candMeta.atomKeys;
+
+      if (!candDisplayKey || existingDisplayTextKeys.has(candDisplayKey)) return false;
+      if (!ignoreAtomGuard && hasAnyAtomCollision(candAtomKeys, correctAtomSet)) return false;
+      if (
+        !ignoreAtomGuard &&
+        !allowOverlapBetweenDistractors &&
+        hasAnyAtomCollision(candAtomKeys, selectedDistractorAtomSet)
+      ) {
+        return false;
+      }
+    }
+
+    let pairMeaning = String(explicitMeaning || '').trim();
+    if (!pairMeaning) {
+      const matchedCard = lookupCardMetadata(cleanVal, reverseMode, ctx);
+      pairMeaning = matchedCard
+        ? reverseMode
+          ? String(matchedCard.definition || '').trim()
+          : String(matchedCard.term || '').trim()
+        : '';
+    }
+
+    const meaningKey = normalizeKey(pairMeaning);
+    if (meaningKey && existingMeaningKeys.has(meaningKey)) return false;
+
+    existingTextKeys.add(valKey);
+    if (meaningKey) existingMeaningKeys.add(meaningKey);
+    if (isVocabNormalMode) {
+      if (candDisplayKey) existingDisplayTextKeys.add(candDisplayKey);
+      for (const atom of candAtomKeys) {
+        if (atom) selectedDistractorAtomSet.add(atom);
+      }
+    }
+
+    distractors.push({ text: cleanVal, meaning: pairMeaning });
+    return true;
+  };
 
   // Nhánh 1: Tạo đáp án nhiễu bằng AI (khi bật isAiMode và có API Key)
   if (
@@ -275,34 +379,42 @@ const buildQuestionFromCard = async (
 
       const aiResult = await runWithTimeout(aiCallPromise, 20000, 'AI_OPTIONS_TIMEOUT');
       if (Array.isArray(aiResult) && aiResult.length > 0) {
-        distractors = aiResult
-          .filter((d) => {
-            if (!d || !d.text) return false;
-            const dText = String(d.text).trim();
-            const dMean = String(d.meaning || '').trim();
-            if (!dText || normalizeKey(dText) === normalizeKey(correctText)) return false;
+        const validAiItems = aiResult.filter((d) => {
+          if (!d || !d.text) return false;
+          const dText = String(d.text).trim();
+          const dMean = String(d.meaning || '').trim();
+          if (!dText || normalizeKey(dText) === normalizeKey(correctText)) return false;
 
-            // Phòng thủ kép ngay tại tầng Quiz: lọc bẫy rò rỉ ngôn ngữ ngược chiều
-            if (!reverseMode) {
-              if (dMean && normalizeKey(dText) === normalizeKey(dMean)) return false;
-              if (safeLang === 'zh' && HANZI_REGEX.test(dText)) return false;
-              if (
-                safeLang === 'en' &&
-                !VIETNAMESE_DIACRITIC_REGEX.test(dText) &&
-                hasEnglishMorphology(dText)
-              ) {
-                return false;
-              }
-            } else if (!looksLikeForeignOption(dText, safeLang)) {
+          // Phòng thủ kép ngay tại tầng Quiz: lọc bẫy rò rỉ ngôn ngữ ngược chiều
+          if (!reverseMode) {
+            if (dMean && normalizeKey(dText) === normalizeKey(dMean)) return false;
+            if (safeLang === 'zh' && HANZI_REGEX.test(dText)) return false;
+            if (
+              safeLang === 'en' &&
+              !VIETNAMESE_DIACRITIC_REGEX.test(dText) &&
+              hasEnglishMorphology(dText)
+            ) {
               return false;
             }
-            return true;
-          })
-          .slice(0, 3)
-          .map((d) => ({
-            text: String(d.text || '').trim(),
-            meaning: String(d.meaning || '').trim()
-          }));
+          } else if (!looksLikeForeignOption(dText, safeLang)) {
+            return false;
+          }
+          return true;
+        });
+
+        // Pass 1 nghiêm ngặt (chặn trùng nghĩa đơn cả với đáp án đúng lẫn giữa các nhiễu)
+        for (const d of validAiItems) {
+          if (distractors.length >= 3) break;
+          pushCandidateDistractor(d.text, d.meaning, { allowOverlapBetweenDistractors: false });
+        }
+        // Pass 2 mềm (nới lỏng trùng giữa các nhiễu nếu AI trả ít, vẫn cấm trùng với đáp án đúng)
+        if (distractors.length < 3) {
+          for (const d of validAiItems) {
+            if (distractors.length >= 3) break;
+            pushCandidateDistractor(d.text, d.meaning, { allowOverlapBetweenDistractors: true });
+          }
+        }
+
         if (distractors.length > 0) {
           isAiGenerated = true;
         }
@@ -312,45 +424,7 @@ const buildQuestionFromCard = async (
     }
   }
 
-  const existingTextKeys = new Set([
-    normalizeKey(correctText),
-    ...distractors.map((d) => normalizeKey(d.text))
-  ]);
-  const existingMeaningKeys = new Set(
-    [normalizeKey(correctMeaning), ...distractors.map((d) => normalizeKey(d.meaning))].filter(
-      Boolean
-    )
-  );
-
-  /**
-   * @param {any} textVal
-   * @param {string} [explicitMeaning='']
-   */
-  const pushCandidateDistractor = (textVal, explicitMeaning = '') => {
-    if (distractors.length >= 3) return;
-    const cleanVal = String(textVal || '').trim();
-    const valKey = normalizeKey(cleanVal);
-    if (!valKey || existingTextKeys.has(valKey)) return;
-
-    let pairMeaning = String(explicitMeaning || '').trim();
-    if (!pairMeaning) {
-      const matchedCard = lookupCardMetadata(cleanVal, reverseMode, ctx);
-      pairMeaning = matchedCard
-        ? reverseMode
-          ? String(matchedCard.definition || '').trim()
-          : String(matchedCard.term || '').trim()
-        : '';
-    }
-
-    const meaningKey = normalizeKey(pairMeaning);
-    if (meaningKey && existingMeaningKeys.has(meaningKey)) return;
-
-    existingTextKeys.add(valKey);
-    if (meaningKey) existingMeaningKeys.add(meaningKey);
-    distractors.push({ text: cleanVal, meaning: pairMeaning });
-  };
-
-  // Nhánh 2: Bù đắp phần khuyết thiếu bằng GameOfflineEngine
+  // Nhánh 2: Bù đắp phần khuyết thiếu bằng GameOfflineEngine (Ver 1.2 — Two-Tier Same-Arity)
   if (distractors.length < 3 && GameAlgoEngine?.OptionsEngine?.offline_generateOptions) {
     const needed = 3 - distractors.length;
     const offlineRaw = GameAlgoEngine.OptionsEngine.offline_generateOptions(
@@ -363,9 +437,16 @@ const buildQuestionFromCard = async (
       cfg.hardMode
     );
 
-    for (const textVal of offlineRaw || []) {
+    const offlineList = Array.isArray(offlineRaw) ? offlineRaw : [];
+    for (const textVal of offlineList) {
       if (distractors.length >= 3) break;
-      pushCandidateDistractor(textVal);
+      pushCandidateDistractor(textVal, '', { allowOverlapBetweenDistractors: false });
+    }
+    if (distractors.length < 3) {
+      for (const textVal of offlineList) {
+        if (distractors.length >= 3) break;
+        pushCandidateDistractor(textVal, '', { allowOverlapBetweenDistractors: true });
+      }
     }
   }
 
@@ -373,13 +454,24 @@ const buildQuestionFromCard = async (
   if (distractors.length < 3 && FallbackDataEngine?.getFallbackData) {
     try {
       const fbMode = itemType === 'sentence' ? 'sentence' : 'vocab';
-      const fbItems = FallbackDataEngine.getFallbackData(safeLang, fbMode, pickedLevel, 16);
-      for (const item of Utils.shuffleArray(fbItems || [])) {
+      const fbItems = Utils.shuffleArray(
+        FallbackDataEngine.getFallbackData(safeLang, fbMode, pickedLevel, 16) || []
+      );
+      for (const item of fbItems) {
         if (distractors.length >= 3) break;
         if (!item || !item.term || !item.definition) continue;
         const dText = reverseMode ? item.term : item.definition;
         const dMean = reverseMode ? item.definition : item.term;
-        pushCandidateDistractor(dText, dMean);
+        pushCandidateDistractor(dText, dMean, { allowOverlapBetweenDistractors: false });
+      }
+      if (distractors.length < 3) {
+        for (const item of fbItems) {
+          if (distractors.length >= 3) break;
+          if (!item || !item.term || !item.definition) continue;
+          const dText = reverseMode ? item.term : item.definition;
+          const dMean = reverseMode ? item.definition : item.term;
+          pushCandidateDistractor(dText, dMean, { allowOverlapBetweenDistractors: true });
+        }
       }
     } catch {
       // Chuyển sang nhánh cứng cuối cùng
@@ -393,7 +485,18 @@ const buildQuestionFromCard = async (
       if (distractors.length >= 3) break;
       const dText = reverseMode ? item.term : item.definition;
       const dMean = reverseMode ? item.definition : item.term;
-      pushCandidateDistractor(dText, dMean);
+      pushCandidateDistractor(dText, dMean, { allowOverlapBetweenDistractors: true });
+    }
+    if (distractors.length < 3) {
+      for (const item of hardList) {
+        if (distractors.length >= 3) break;
+        const dText = reverseMode ? item.term : item.definition;
+        const dMean = reverseMode ? item.definition : item.term;
+        pushCandidateDistractor(dText, dMean, {
+          allowOverlapBetweenDistractors: true,
+          ignoreAtomGuard: true
+        });
+      }
     }
   }
 

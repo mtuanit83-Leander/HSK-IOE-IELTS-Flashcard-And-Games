@@ -1,37 +1,51 @@
 // ============================================================================
-// FILE 18/85: src/engines/gameOfflineEngine.js
-// NGUỒN GỐC: tang_2.js (Block 2.3B - Game Offline Engine & Facade V1.24)
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 20/11/2026 - 19:42 (GMT+7)
-// NHIỆM VỤ: Chuyên trách thuật toán Offline (Raw-String Signature Cache cho
-//           Tổng kho Master Pool, Ma trận Trọng số chuẩn Array Armor 100%,
-//           Trạm gác Độc bản 2 chiều chuẩn NFC, Escape Regex an toàn, chuẩn hóa
-//           từ loại Anh/Việt/Trung cho OddOneOut) và Trạm định tuyến (Facade)
-//           đồng bộ 100% Named Exports cho toàn bộ Mini-Games.
+// FILE: src/engines/gameOfflineEngine.js
+// NGUỒN GỐC: Tầng 4 (Engines) — Game Offline Engine & Facade (Ver 1.1 -> Ver 1.2)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 18/12/2026 - 05:40 (GMT+7)
+// NHIỆM VỤ: Động cơ thuật toán Offline & Trạm định tuyến (Facade) cho toàn bộ
+//           Mini-Games. Nâng cấp Ver 1.2 (Cải tạo Trắc Nghiệm tối đa 2 nghĩa &
+//           Chống lộ đáp án):
+//           1. Bổ sung Single Source of Truth `splitVocabMeanings(rawText, maxMeanings, opts)`
+//              xử lý trọn 7 ca biên ngôn ngữ Việt/CJK (ngoặc ()/（）/[]/【】,
+//              dấu phân cách chuẩn & CJK, số học/đơn vị đo 1,000 · 1/2 · km/h,
+//              đánh số mục đầu nghĩa, khử trùng NFC, chuẩn hóa nối ", " và viết hoa
+//              chữ cái đầu tùy chọn ở tầng hiển thị).
+//           2. Nâng cấp `OptionsEngine.offline_generateOptions` (nhánh Từ Vựng
+//              chiều xuôi !isReverse): Phân tầng Đồng cấu trúc 2 lớp (Two-Tier
+//              Same-Arity 1-vs-1 & 2-vs-2), thang đo độ dài mượt theo `mainText`,
+//              Adaptive Top-K Shuffle (6..14 ứng viên sát đỉnh) và Trạm gác 3 lớp
+//              chống trùng nghĩa con (Meaning-Atom Gatekeeper) — vẫn trả về
+//              `c.definition` nguyên bản để bảo toàn 100% `lookupCardMetadata`.
+//           3. Bảo toàn 100% hợp đồng Exports/API Ver 1.1 cho toàn bộ 10 Mini-Games.
 // ============================================================================
-
 
 import { safeJsonParse, shuffleArray, detectSentence } from '../utils/helpers.js';
 import { MICRO_PROMPTS } from './microPrompts.js';
 import { GameAiEngine } from './gameAiEngine.js';
 
-
 // ============================================================================
 // HẰNG SỐ & HÀM PHỤ TRỢ NỘI BỘ (UNICODE NFC, ESCAPE REGEX, ARRAY ARMOR & CACHE)
 // ============================================================================
-
 
 const HANZI_REGEX = /[\u4e00-\u9fff]/;
 const PURE_HANZI_REGEX = /^[\u4e00-\u9fff]+$/;
 const EDGE_PUNCT_REGEX = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
 const VALID_CHAR_REGEX = /[\p{L}\p{N}]/u;
-
+const MEANING_DELIM_SET = new Set([',', ';', '/', '|', '\n', '\r', '，', '、', '；', '／']);
+const OPEN_BRACKET_SET = new Set(['(', '（', '[', '【']);
+const CLOSE_BRACKET_SET = new Set([')', '）', ']', '】']);
+const LIST_ITEM_PREFIX_REGEX = /^\s*(?:\d{1,2}\s*[.)、]|[(（]\d{1,2}[)）])\s+/;
+const UNIT_NUMERATOR_REGEX =
+  /^(?:km|m|cm|mm|dm|mi|ft|kg|g|mg|l|ml|kw|mw|hz|mb|gb|kb|tb|vnd|usd|rmb|cny)$/i;
+const UNIT_DENOMINATOR_REGEX =
+  /^(?:h|hr|hrs|s|sec|min|m|d|day|wk|mo|yr|l|kg|g|m2|m3|km)$/i;
 
 // Bộ nhớ đệm theo chữ ký chuỗi thô của localStorage (Zero-Stale, 0 JSON.parse khi chưa đổi)
 const MASTER_POOL_CACHE = new Map();
 
-
 // Nhãn hiển thị Tiếng Việt mặc định khi thẻ gốc chỉ ghi ký hiệu tắt
+/** @type {Record<string, string>} */
 const POS_DISPLAY_LABELS = {
   noun: 'Danh từ',
   verb: 'Động từ',
@@ -42,7 +56,6 @@ const POS_DISPLAY_LABELS = {
   conj: 'Liên từ',
   measure: 'Lượng từ'
 };
-
 
 /**
  * Chuẩn hóa chuỗi để so sánh độc bản chuẩn xác (Unicode NFC + gom khoảng trắng + thường hóa)
@@ -56,6 +69,211 @@ const normalizeCompareKey = (str) => {
   return normalized.toLowerCase();
 };
 
+/**
+ * Đếm số từ (tiếng) trong chuỗi hiển thị để đo độ tương đồng hình thể
+ * @param {string} str
+ * @returns {number}
+ */
+const countDisplayWords = (str) => {
+  const clean = String(str || '').trim();
+  if (!clean) return 0;
+  return clean.split(/\s+/).filter(Boolean).length;
+};
+
+/**
+ * Viết hoa chữ cái đầu tiên của chuỗi hiển thị tiếng Việt mà không làm hỏng từ viết tắt
+ * hoặc kiểu camelCase đặc biệt (VD: "vé" -> "Vé", "iPhone" giữ nguyên "iPhone").
+ * @param {string} str
+ * @returns {string}
+ */
+const capitalizeFirstDisplayChar = (str) => {
+  const clean = String(str || '').trim();
+  if (!clean) return '';
+  const chars = Array.from(clean);
+  const first = chars[0];
+  const second = chars[1] || '';
+
+  // Bảo toàn nhãn đặc biệt dạng camelCase (VD: "iPhone", "eBook")
+  if (second && /^[A-Z]$/.test(second) && /^[a-z]$/.test(first)) {
+    return clean;
+  }
+
+  const upperFirst = first.toLocaleUpperCase('vi-VN');
+  if (upperFirst === first) return clean;
+  return upperFirst + chars.slice(1).join('');
+};
+
+/**
+ * Kiểm tra dấu `,` hoặc `/` tại vị trí `idx` có thuộc biểu thức số học / đơn vị đo hay không
+ * (VD: "1,000", "1/2", "60 km/h", "10 m/s", "5 USD/kg").
+ * @param {string} text
+ * @param {number} idx
+ * @returns {boolean}
+ */
+const isProtectedNumberOrUnitDelimiter = (text, idx) => {
+  const ch = text[idx];
+  const prevChar = idx > 0 ? text[idx - 1] : '';
+  const nextChar = idx + 1 < text.length ? text[idx + 1] : '';
+
+  // Bảo vệ số thập phân / phân tách hàng nghìn / phân số / ngày tháng: 1,000 · 1/2 · 20/11
+  if ((ch === ',' || ch === '/') && /\d/.test(prevChar) && /\d/.test(nextChar)) {
+    return true;
+  }
+
+  // Bảo vệ đơn vị đo liền kề không khoảng trắng quanh dấu '/': km/h, m/s, USD/kg...
+  if (ch === '/' && /[a-zA-Z]/.test(prevChar) && /[a-zA-Z0-9]/.test(nextChar)) {
+    const leftSlice = text.slice(Math.max(0, idx - 6), idx);
+    const rightSlice = text.slice(idx + 1, Math.min(text.length, idx + 7));
+    const leftWordMatch = leftSlice.match(/([a-zA-Z]+)$/);
+    const rightWordMatch = rightSlice.match(/^([a-zA-Z0-9]+)/);
+    const leftWord = leftWordMatch ? leftWordMatch[1] : '';
+    const rightWord = rightWordMatch ? rightWordMatch[1] : '';
+    if (UNIT_NUMERATOR_REGEX.test(leftWord) && UNIT_DENOMINATOR_REGEX.test(rightWord)) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+/**
+ * Single Source of Truth — Tách và chuẩn hóa danh sách nghĩa tiếng Việt của thẻ Từ Vựng:
+ * - Bảo vệ dấu phân cách bên trong ngoặc (), （）, [], 【】 (chỉ cắt ở depth === 0).
+ * - Hỗ trợ đầy đủ dấu phân cách chuẩn & CJK: , ; / | \n ， 、 ； ／.
+ * - Bảo vệ số học & đơn vị đo (1,000 · 1/2 · km/h · m/s).
+ * - Dọn tiền tố đánh số mục đầu nghĩa (VD: "1. Vé; 2. Phiếu" -> ["Vé", "Phiếu"]).
+ * - Khử trùng nghĩa con theo chuẩn Unicode NFC trước khi đếm và lấy tối đa `maxMeanings`.
+ * - Chuẩn hóa nối `mainText` bằng ", " và tùy chọn viết hoa chữ cái đầu ở tầng hiển thị.
+ *
+ * @param {any} rawText
+ * @param {number} [maxMeanings=2]
+ * @param {{ capitalizeFirst?: boolean }} [options={}]
+ * @returns {{
+ *   meanings: string[],
+ *   mainMeanings: string[],
+ *   extraMeanings: string[],
+ *   meaningCount: number,
+ *   shownCount: number,
+ *   mainText: string,
+ *   subText: string,
+ *   atomKeys: string[],
+ *   allAtomKeys: string[]
+ * }}
+ */
+export const splitVocabMeanings = (rawText, maxMeanings = 2, options = {}) => {
+  const cleanRaw = String(rawText ?? '')
+    .trim()
+    .replace(/[ \t]+/g, ' ');
+  const safeMax = Math.max(1, Math.floor(Number(maxMeanings) || 2));
+  const shouldCapitalize = Boolean(options?.capitalizeFirst);
+
+  if (!cleanRaw) {
+    return {
+      meanings: [],
+      mainMeanings: [],
+      extraMeanings: [],
+      meaningCount: 0,
+      shownCount: 0,
+      mainText: '',
+      subText: '',
+      atomKeys: [],
+      allAtomKeys: []
+    };
+  }
+
+  /** @type {string[]} */
+  const rawSegments = [];
+  let depth = 0;
+  let segStart = 0;
+
+  for (let i = 0; i < cleanRaw.length; i++) {
+    const ch = cleanRaw[i];
+    if (OPEN_BRACKET_SET.has(ch)) {
+      depth += 1;
+      continue;
+    }
+    if (CLOSE_BRACKET_SET.has(ch)) {
+      if (depth > 0) depth -= 1;
+      continue;
+    }
+
+    if (depth === 0 && MEANING_DELIM_SET.has(ch)) {
+      if (isProtectedNumberOrUnitDelimiter(cleanRaw, i)) {
+        continue;
+      }
+      const part = cleanRaw.slice(segStart, i).trim();
+      if (part) rawSegments.push(part);
+      segStart = i + 1;
+    }
+  }
+
+  const tailPart = cleanRaw.slice(segStart).trim();
+  if (tailPart) rawSegments.push(tailPart);
+
+  // Dọn tiền tố đánh số mục (VD: "1. Vé; 2. Phiếu") nếu có dạng danh sách rõ ràng
+  const hasNumberedList =
+    rawSegments.length >= 2 &&
+    rawSegments.filter((seg) => LIST_ITEM_PREFIX_REGEX.test(seg)).length >= 2;
+
+  /** @type {Set<string>} */
+  const seenAtomSet = new Set();
+  /** @type {string[]} */
+  const meanings = [];
+  /** @type {string[]} */
+  const allAtomKeys = [];
+
+  for (const seg of rawSegments) {
+    let cleanedSeg = seg.replace(/\s+/g, ' ').trim();
+    if (hasNumberedList) {
+      const stripped = cleanedSeg.replace(LIST_ITEM_PREFIX_REGEX, '').trim();
+      if (stripped) cleanedSeg = stripped;
+    }
+    if (!cleanedSeg) continue;
+
+    const atomKey = normalizeCompareKey(cleanedSeg);
+    if (!atomKey || seenAtomSet.has(atomKey)) continue;
+
+    seenAtomSet.add(atomKey);
+    meanings.push(cleanedSeg);
+    allAtomKeys.push(atomKey);
+  }
+
+  // Fallback an toàn nếu toàn bộ đoạn đều bị lọc rỗng
+  if (meanings.length === 0) {
+    const fallbackAtomKey = normalizeCompareKey(cleanRaw);
+    const displayFallback = shouldCapitalize ? capitalizeFirstDisplayChar(cleanRaw) : cleanRaw;
+    return {
+      meanings: [cleanRaw],
+      mainMeanings: [cleanRaw],
+      extraMeanings: [],
+      meaningCount: 1,
+      shownCount: 1,
+      mainText: displayFallback,
+      subText: '',
+      atomKeys: fallbackAtomKey ? [fallbackAtomKey] : [],
+      allAtomKeys: fallbackAtomKey ? [fallbackAtomKey] : []
+    };
+  }
+
+  const mainMeanings = meanings.slice(0, safeMax);
+  const extraMeanings = meanings.slice(safeMax);
+  const atomKeys = allAtomKeys.slice(0, safeMax);
+  const joinedMain = mainMeanings.join(', ');
+  const mainText = shouldCapitalize ? capitalizeFirstDisplayChar(joinedMain) : joinedMain;
+  const subText = extraMeanings.length > 0 ? extraMeanings.join(', ') : '';
+
+  return {
+    meanings,
+    mainMeanings,
+    extraMeanings,
+    meaningCount: meanings.length,
+    shownCount: mainMeanings.length,
+    mainText,
+    subText,
+    atomKeys,
+    allAtomKeys
+  };
+};
 
 /**
  * Thoát toàn bộ ký tự đặc biệt Regex để chống SyntaxError (VD: "C++", "$100", "(approx)")
@@ -63,7 +281,6 @@ const normalizeCompareKey = (str) => {
  * @returns {string}
  */
 const escapeRegex = (str) => String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 
 /**
  * Thay thế từ trong câu Tiếng Anh an toàn (không crash với ký tự đặc biệt Regex)
@@ -84,11 +301,10 @@ const safeReplaceWord = (sentence, targetWord, replacement) => {
   }
 };
 
-
 /**
  * Nhận diện ngôn ngữ an toàn (chỉ vận hành 'en' | 'zh')
  * @param {string} lang
- * @param {string} sampleText
+ * @param {string} [sampleText='']
  * @returns {'en' | 'zh'}
  */
 const resolveSafeLang = (lang, sampleText = '') => {
@@ -98,7 +314,6 @@ const resolveSafeLang = (lang, sampleText = '') => {
   return 'en';
 };
 
-
 /**
  * Hợp nhất Array Armor: chuyển đổi trường đa trị (topic, level dạng String hoặc Array)
  * thành tập hợp Set đã chuẩn hóa NFC
@@ -106,6 +321,7 @@ const resolveSafeLang = (lang, sampleText = '') => {
  * @returns {Set<string>}
  */
 const extractTokenSet = (value) => {
+  /** @type {Set<string>} */
   const set = new Set();
   if (Array.isArray(value)) {
     value.forEach((item) => {
@@ -120,7 +336,6 @@ const extractTokenSet = (value) => {
   }
   return set;
 };
-
 
 /**
  * Kiểm tra 2 tập giá trị (topic hoặc level) có ít nhất 1 phần tử giao nhau
@@ -137,6 +352,21 @@ const hasSetIntersection = (originSet, candidateValue) => {
   return false;
 };
 
+/**
+ * Kiểm tra 2 danh sách/tập nghĩa đơn có bất kỳ phần tử giao nhau nào hay không
+ * @param {string[]} keys
+ * @param {Set<string>} targetSet
+ * @returns {boolean}
+ */
+const hasAnyKeyInSet = (keys, targetSet) => {
+  if (!Array.isArray(keys) || keys.length === 0 || !targetSet || targetSet.size === 0) {
+    return false;
+  }
+  for (const key of keys) {
+    if (key && targetSet.has(key)) return true;
+  }
+  return false;
+};
 
 /**
  * Bảo toàn kiểu chữ hoa/thường khi thay thế 1 từ trong câu Tiếng Anh
@@ -157,7 +387,6 @@ const matchEnglishCasing = (originalWord, replacementWord) => {
   return replacementWord;
 };
 
-
 /**
  * Chuẩn hóa từ loại (POS) hỗ trợ Anh / Việt / Trung, chống dính chuỗi con
  * ("adverb" != "verb", "pronoun" != "noun") và loại bỏ thẻ đa từ loại (VD: "n/v")
@@ -169,13 +398,11 @@ const normalizePartOfSpeech = (rawPos) => {
   const pos = normalizeCompareKey(rawPos);
   if (!pos) return '';
 
-
+  /** @type {Set<string>} */
   const matched = new Set();
-
 
   // Xử lý riêng cụm '代名词' trước khi kiểm tra '名词' để không bị tính nhầm sang 'noun'
   const posForNounCheck = pos.replace(/代名词/g, '');
-
 
   // 1. Trạng từ / Phó từ (đặt tách biệt bằng ranh giới từ để không bị nuốt vào 'verb')
   if (
@@ -188,7 +415,6 @@ const normalizePartOfSpeech = (rawPos) => {
     matched.add('adv');
   }
 
-
   // 2. Đại từ (đặt tách biệt bằng ranh giới từ để không bị nuốt vào 'noun')
   if (
     pos.includes('đại từ') ||
@@ -200,7 +426,6 @@ const normalizePartOfSpeech = (rawPos) => {
     matched.add('pron');
   }
 
-
   // 3. Danh từ
   if (
     posForNounCheck.includes('danh từ') ||
@@ -210,7 +435,6 @@ const normalizePartOfSpeech = (rawPos) => {
   ) {
     matched.add('noun');
   }
-
 
   // 4. Động từ
   if (
@@ -222,7 +446,6 @@ const normalizePartOfSpeech = (rawPos) => {
     matched.add('verb');
   }
 
-
   // 5. Tính từ
   if (
     pos.includes('tính từ') ||
@@ -232,7 +455,6 @@ const normalizePartOfSpeech = (rawPos) => {
   ) {
     matched.add('adj');
   }
-
 
   // 6. Giới từ
   if (
@@ -244,7 +466,6 @@ const normalizePartOfSpeech = (rawPos) => {
     matched.add('prep');
   }
 
-
   // 7. Liên từ
   if (
     pos.includes('liên từ') ||
@@ -254,7 +475,6 @@ const normalizePartOfSpeech = (rawPos) => {
   ) {
     matched.add('conj');
   }
-
 
   // 8. Lượng từ (đặc thù Tiếng Trung)
   if (
@@ -267,17 +487,14 @@ const normalizePartOfSpeech = (rawPos) => {
     matched.add('measure');
   }
 
-
   // Bỏ qua thẻ đa từ loại (VD: "n/v", "adj, adv") tránh sinh câu hỏi gây tranh cãi
   if (matched.size > 1) return '';
   if (matched.size === 1) return Array.from(matched)[0];
-
 
   // Nếu là nhãn từ loại tùy chỉnh đơn lẻ (không chứa dấu ngăn đa từ loại) thì giữ lại
   if (!/[,/;&]/.test(pos)) return pos;
   return '';
 };
-
 
 /**
  * Parse chuỗi JSON thô đã đọc từ localStorage (dùng safeJsonParse làm fallback an toàn)
@@ -296,6 +513,71 @@ const parseRawStorageValue = (key, raw, fallback) => {
   }
 };
 
+/**
+ * Tính thang điểm độ dài mượt & độ tương đồng số từ cho `mainText` (tối đa 2 nghĩa).
+ * Giúp 4 phương án trong câu hỏi cân bằng hình thể tự nhiên thay vì chỉ thưởng +0.5 cứng.
+ * @param {string} candMainText
+ * @param {number} targetLen
+ * @param {number} targetWordCount
+ * @returns {number}
+ */
+const computeSmoothLengthScore = (candMainText, targetLen, targetWordCount) => {
+  const candLen = candMainText.length;
+  if (candLen === 0 || targetLen === 0) return 0;
+
+  const diff = Math.abs(candLen - targetLen);
+  const maxLen = Math.max(candLen, targetLen);
+  const minLen = Math.min(candLen, targetLen);
+  const ratio = maxLen > 0 ? minLen / maxLen : 1;
+
+  let score = 0;
+  if (diff <= 3 || ratio >= 0.82) {
+    score += 3.0;
+  } else if (diff <= 6 || ratio >= 0.68) {
+    score += 2.0;
+  } else if (diff <= 10 || ratio >= 0.52) {
+    score += 1.0;
+  } else if (diff > 18 && ratio < 0.4) {
+    score -= 1.5;
+  }
+
+  const candWords = countDisplayWords(candMainText);
+  if (Math.abs(candWords - targetWordCount) <= 1) {
+    score += 0.5;
+  }
+
+  return score;
+};
+
+/**
+ * Adaptive Top-K Shuffle:
+ * Xáo trộn có kiểm soát nhóm ứng viên tinh hoa sát đỉnh (6..14 ứng viên có điểm >= topScore - 2.5)
+ * và giữ nguyên phần đuôi xếp hạng giảm dần ngay sau đó làm dự phòng nếu có ứng viên bị Trạm gác loại.
+ *
+ * @template {{ score: number }} T
+ * @param {T[]} sortedItems
+ * @returns {T[]}
+ */
+const orderCandidatesWithAdaptiveTopK = (sortedItems) => {
+  if (!Array.isArray(sortedItems) || sortedItems.length <= 1) {
+    return Array.isArray(sortedItems) ? sortedItems.slice() : [];
+  }
+
+  const topScore = sortedItems[0].score;
+  let nearTopCount = 0;
+  for (let i = 0; i < sortedItems.length; i++) {
+    if (sortedItems[i].score >= topScore - 2.5) {
+      nearTopCount += 1;
+    } else {
+      break;
+    }
+  }
+
+  const windowSize = Math.min(sortedItems.length, Math.max(6, Math.min(14, nearTopCount)));
+  const head = shuffleArray(sortedItems.slice(0, windowSize));
+  const tail = sortedItems.slice(windowSize);
+  return [...head, ...tail];
+};
 
 export const GameOfflineEngine = {
   // Helper nội bộ làm sạch từ vựng (chuẩn NFC)
@@ -304,7 +586,6 @@ export const GameOfflineEngine = {
     const cleaned = String(word).replace(/[^\p{L}\p{N}]/gu, '');
     return normalizeCompareKey(cleaned);
   },
-
 
   // Hút dữ liệu từ Tổng kho kèm Raw-String Signature Cache (Zero-Stale, tránh parse lặp lại)
   _getMasterPool: function (lang, modeHint = '') {
@@ -316,25 +597,21 @@ export const GameOfflineEngine = {
         ? ['vocab', 'sentence']
         : ['vocab', 'sentence'];
 
-
     const keyFlat = `fc_data_${safeLang}`;
     const keyMode0 = `fc_master_data_${safeLang}_${modesToRead[0]}`;
     const keyMode1 = `fc_master_data_${safeLang}_${modesToRead[1]}`;
     const cacheKey = `${safeLang}:${modesToRead[0]}`;
-
 
     const hasStorage = typeof localStorage !== 'undefined';
     let rawFlat = null;
     let rawMode0 = null;
     let rawMode1 = null;
 
-
     if (hasStorage) {
       try {
         rawFlat = localStorage.getItem(keyFlat);
         rawMode0 = localStorage.getItem(keyMode0);
         rawMode1 = localStorage.getItem(keyMode1);
-
 
         const cached = MASTER_POOL_CACHE.get(cacheKey);
         if (
@@ -351,7 +628,6 @@ export const GameOfflineEngine = {
       }
     }
 
-
     const dedupMap = new Map();
     const pushCards = (list) => {
       if (!Array.isArray(list)) return;
@@ -364,7 +640,6 @@ export const GameOfflineEngine = {
       }
     };
 
-
     try {
       const currentFlat = hasStorage
         ? parseRawStorageValue(keyFlat, rawFlat, [])
@@ -373,7 +648,6 @@ export const GameOfflineEngine = {
     } catch (e) {
       console.warn('[GameOfflineEngine] Lỗi đọc fc_data Master Pool:', e);
     }
-
 
     const masterPairs = [
       { key: keyMode0, raw: rawMode0 },
@@ -394,7 +668,6 @@ export const GameOfflineEngine = {
       }
     }
 
-
     const result = Array.from(dedupMap.values());
     if (hasStorage) {
       MASTER_POOL_CACHE.set(cacheKey, {
@@ -405,10 +678,8 @@ export const GameOfflineEngine = {
       });
     }
 
-
     return result.slice();
   },
-
 
   // ============================================================================
   // 0. BỘ ĐỊNH TUYẾN NGỮ PHÁP (Offline Grammar Smart Router)
@@ -425,20 +696,16 @@ export const GameOfflineEngine = {
     }
     if (!Array.isArray(gTypes) || gTypes.length === 0) return '';
 
-
     const gamePrompts = MICRO_PROMPTS[gameType];
     if (!gamePrompts) return '';
 
-
     const validTypes = gTypes.filter((t) => gamePrompts[t]);
     if (validTypes.length === 0) return '';
-
 
     const targetType = validTypes[Math.floor(Math.random() * validTypes.length)];
     const selected = gamePrompts[targetType];
     return typeof selected === 'object' ? selected.prompt || '' : String(selected || '');
   },
-
 
   // ============================================================================
   // 1. THUẬT TOÁN BÓP MÉO NGOẠI TUYẾN (Offline Distortion)
@@ -454,9 +721,7 @@ export const GameOfflineEngine = {
       };
     }
 
-
     const safeLang = resolveSafeLang(lang, cleanText);
-
 
     if (type === 'word') {
       if (safeLang === 'zh') {
@@ -475,7 +740,6 @@ export const GameOfflineEngine = {
         }
         return { wrongWord: cleanText + '的', explanation: 'Lỗi thêm chữ thừa.' };
       }
-
 
       // Nhánh Tiếng Anh: các quy tắc bóp méo hình thái phổ biến (không dùng cờ /g tránh lastIndex)
       const enSwaps = [
@@ -503,7 +767,6 @@ export const GameOfflineEngine = {
         }
       }
 
-
       // Đảo 2 ký tự liền kề KHÁC NHAU (tránh đảo 'oo' thành 'oo')
       const arr = Array.from(cleanText);
       if (arr.length >= 4) {
@@ -522,20 +785,17 @@ export const GameOfflineEngine = {
         }
       }
 
-
-      // [VER 1.1] Bảo toàn chữ viết hoa toàn bộ (VD: "BUS" -> "BUSES", "CAT" -> "CATS")
+      // Bảo toàn chữ viết hoa toàn bộ (VD: "BUS" -> "BUSES", "CAT" -> "CATS")
       const isAllCaps =
         cleanText.length > 1 && cleanText === cleanText.toUpperCase() && /[A-Z]/.test(cleanText);
       const endsWithS = cleanText.toLowerCase().endsWith('s');
       const suffix = endsWithS ? (isAllCaps ? 'ES' : 'es') : isAllCaps ? 'S' : 's';
-
 
       return {
         wrongWord: cleanText + suffix,
         explanation: 'Lỗi hình thái từ.'
       };
     }
-
 
     // NHÁNH CÂU VĂN TIẾNG TRUNG
     if (safeLang === 'zh') {
@@ -564,7 +824,6 @@ export const GameOfflineEngine = {
         }
       }
 
-
       const arr = Array.from(cleanText);
       const validIndices = arr
         .map((char, i) => (HANZI_REGEX.test(char) ? i : -1))
@@ -591,7 +850,6 @@ export const GameOfflineEngine = {
         explanation: 'Lỗi thêm chữ thừa.'
       };
     }
-
 
     // NHÁNH CÂU VĂN TIẾNG ANH
     const replacements = [
@@ -682,7 +940,6 @@ export const GameOfflineEngine = {
       }
     ];
 
-
     const shuffledRules = shuffleArray(replacements);
     for (const rule of shuffledRules) {
       const match = cleanText.match(rule.regex);
@@ -699,19 +956,16 @@ export const GameOfflineEngine = {
       }
     }
 
-
     const words = cleanText.split(/\s+/);
     let validIndices = words
       .map((w, i) => (w.replace(EDGE_PUNCT_REGEX, '').length > 4 ? i : -1))
       .filter((i) => i !== -1);
-
 
     if (validIndices.length === 0) {
       validIndices = words
         .map((w, i) => (w.replace(EDGE_PUNCT_REGEX, '').length >= 2 ? i : -1))
         .filter((i) => i !== -1);
     }
-
 
     if (validIndices.length > 0) {
       const targetIdx = validIndices[Math.floor(Math.random() * validIndices.length)];
@@ -734,8 +988,7 @@ export const GameOfflineEngine = {
       }
     }
 
-
-    // [VER 1.1] Fallback cuối cùng luôn biến đổi đúng 1 token thay vì cả câu (tránh lỗi SpotMistake)
+    // Fallback cuối cùng luôn biến đổi đúng 1 token thay vì cả câu (tránh lỗi SpotMistake)
     const lastIdx = words.length - 1;
     const rawLast = words[lastIdx] || cleanText;
     const lastCore = rawLast.replace(EDGE_PUNCT_REGEX, '') || rawLast;
@@ -745,7 +998,6 @@ export const GameOfflineEngine = {
     const mutatedFallbackWords = [...words];
     mutatedFallbackWords[lastIdx] = rawLast.replace(lastCore, fallbackWrongWord);
 
-
     return {
       wrongSentence: mutatedFallbackWords.join(' '),
       wrongWord: fallbackWrongWord,
@@ -753,7 +1005,6 @@ export const GameOfflineEngine = {
       explanation: 'Lỗi hình thái từ trong câu.'
     };
   },
-
 
   // ============================================================================
   // 2. THUẬT TOÁN TẠO ĐÁP ÁN NHIỄU TỔNG KHO (Universal Master Pool Scoring)
@@ -770,17 +1021,24 @@ export const GameOfflineEngine = {
     const cleanCorrectText = String(correctText || '').trim();
     if (!cleanCorrectText) return [];
 
-
     const safeCount = Math.max(1, Number(count) || 3);
     const safeLang = resolveSafeLang(lang, isReverse ? cleanCorrectText : '');
     const targetKey = normalizeCompareKey(cleanCorrectText);
-
 
     // [BƯỚC 1: TRÍCH XUẤT TỔNG KHO & TÌM THẺ GỐC MỎ NEO TRÊN CẢ DECK + MASTER POOL]
     const safeDeck = Array.isArray(deck) ? deck : [];
     const masterPool = GameOfflineEngine._getMasterPool(safeLang, type);
     const allCards = [...safeDeck, ...masterPool];
 
+    // Tập khóa thẻ thuộc bộ thẻ đang học (safeDeck) để ưu tiên điểm nguồn thẻ
+    /** @type {Set<string>} */
+    const safeDeckTermSet = new Set();
+    for (const card of safeDeck) {
+      if (card && typeof card === 'object' && card.term) {
+        const k = normalizeCompareKey(card.term);
+        if (k) safeDeckTermSet.add(k);
+      }
+    }
 
     const baseCard =
       allCards.find((c) => {
@@ -794,11 +1052,11 @@ export const GameOfflineEngine = {
         return normalizeCompareKey(c.definition) === targetKey;
       }) || {};
 
-
     // TRẠM GÁC ĐỘC BẢN 2 CHIỀU CHUẨN UNICODE NFC (2D Uniqueness Filter)
+    /** @type {Set<string>} */
     const textSet = new Set();
+    /** @type {Set<string>} */
     const meaningSet = new Set();
-
 
     // Luôn khóa đáp án đúng hiện tại dù có tìm thấy baseCard hay không
     if (isReverse) {
@@ -810,20 +1068,53 @@ export const GameOfflineEngine = {
     if (baseCard.displaySentence) textSet.add(normalizeCompareKey(baseCard.displaySentence));
     if (baseCard.definition) meaningSet.add(normalizeCompareKey(baseCard.definition));
 
+    // [VER 1.2] Bộ kiểm soát hiển thị tối đa 2 nghĩa & chống trùng nghĩa đơn cho Từ Vựng chiều xuôi
+    const isVocabNormalMode = type !== 'sentence' && !isReverse;
+    const correctMeaningMeta = isVocabNormalMode ? splitVocabMeanings(cleanCorrectText, 2) : null;
+    const targetShownCount = correctMeaningMeta ? Math.max(1, correctMeaningMeta.shownCount) : 1;
+    const targetMainText = correctMeaningMeta ? correctMeaningMeta.mainText : cleanCorrectText;
+    const targetMainLen = targetMainText.length;
+    const targetMainWords = countDisplayWords(targetMainText);
 
+    /** @type {Set<string>} */
+    const displayTextSet = new Set();
+    /** @type {Set<string>} */
+    const correctAtomSet = new Set();
+    /** @type {Set<string>} */
+    const selectedDistractorAtomSet = new Set();
+
+    if (isVocabNormalMode && correctMeaningMeta) {
+      const targetMainKey = normalizeCompareKey(correctMeaningMeta.mainText);
+      if (targetMainKey) displayTextSet.add(targetMainKey);
+      for (const atom of correctMeaningMeta.allAtomKeys) {
+        if (atom) correctAtomSet.add(atom);
+      }
+      if (baseCard.definition) {
+        const baseMeta = splitVocabMeanings(baseCard.definition, 2);
+        const baseMainKey = normalizeCompareKey(baseMeta.mainText);
+        if (baseMainKey) displayTextSet.add(baseMainKey);
+        for (const atom of baseMeta.allAtomKeys) {
+          if (atom) correctAtomSet.add(atom);
+        }
+      }
+    }
+
+    /** @type {string[]} */
     const finalDistractors = [];
-    // [VER 1.1] Array Armor 100% cho cả topic và level
+    // Array Armor 100% cho cả topic và level
     const originTopicSet = extractTokenSet(baseCard.topic);
     const originLevelSet = extractTokenSet(baseCard.level);
     const originPOS = normalizePartOfSpeech(baseCard.partOfSpeech);
     const baseTermKey = normalizeCompareKey(baseCard.term);
 
-
+    /**
+     * @param {Record<string, any>} c
+     * @returns {string}
+     */
     const getVal = (c) => {
       const val = isReverse ? c.term : c.definition;
       return val !== null && val !== undefined ? String(val).trim() : '';
     };
-
 
     const combinedMap = new Map();
     for (const c of allCards) {
@@ -839,8 +1130,7 @@ export const GameOfflineEngine = {
     }
     const combinedPool = Array.from(combinedMap.values());
 
-
-    // Helper đẩy ứng viên an toàn qua Trạm gác 2 chiều
+    // Helper đẩy ứng viên an toàn qua Trạm gác 2 chiều (dành cho Câu văn & Chiều đảo ngược)
     const pushThroughGatekeeper = (candidates) => {
       for (const item of candidates) {
         if (finalDistractors.length >= safeCount) break;
@@ -849,7 +1139,6 @@ export const GameOfflineEngine = {
         const cDefKey = normalizeCompareKey(item.card?.definition);
         const valKey = normalizeCompareKey(item.val);
 
-
         if ((cTermKey && textSet.has(cTermKey)) || (cDefKey && meaningSet.has(cDefKey))) {
           continue;
         }
@@ -857,23 +1146,66 @@ export const GameOfflineEngine = {
           continue;
         }
 
-
         if (cTermKey) textSet.add(cTermKey);
         if (cDefKey) meaningSet.add(cDefKey);
         if (isReverse) textSet.add(valKey);
         else meaningSet.add(valKey);
 
-
         finalDistractors.push(item.val);
       }
     };
 
+    // [VER 1.2] Helper đẩy ứng viên qua Trạm gác 3 lớp cho Từ Vựng chiều xuôi:
+    // Lớp 1: Độc bản 2 chiều (term & definition gốc)
+    // Lớp 2: Độc bản chuỗi hiển thị rút gọn tối đa 2 nghĩa (`displayTextSet`)
+    // Lớp 3: CẤM TUYỆT ĐỐI giao nghĩa đơn với đáp án đúng (`correctAtomSet`) +
+    //        tùy chọn mềm chống trùng nghĩa đơn giữa 3 đáp án nhiễu (`avoidDistractorOverlap`)
+    const pushVocabNormalThroughGatekeeper = (candidates, { avoidDistractorOverlap = true } = {}) => {
+      for (const item of candidates) {
+        if (finalDistractors.length >= safeCount) break;
+        if (!item || !item.val || !item.meta) continue;
+
+        const cTermKey = normalizeCompareKey(item.card?.term);
+        const cDefKey = normalizeCompareKey(item.card?.definition);
+        const valKey = normalizeCompareKey(item.val);
+        const mainDisplayKey = normalizeCompareKey(item.meta.mainText);
+
+        if ((cTermKey && textSet.has(cTermKey)) || (cDefKey && meaningSet.has(cDefKey))) {
+          continue;
+        }
+        if (meaningSet.has(valKey)) continue;
+        if (mainDisplayKey && displayTextSet.has(mainDisplayKey)) continue;
+
+        // Cấm tuyệt đối trùng bất kỳ nghĩa đơn hiển thị nào với đáp án đúng (chống 2 nút cùng đúng)
+        if (hasAnyKeyInSet(item.meta.atomKeys, correctAtomSet)) {
+          continue;
+        }
+
+        // Quy tắc mềm: tránh 2 nút nhiễu trùng nghĩa đơn đứng cạnh nhau (VD: "Vui vẻ, vui mừng" & "Vui vẻ, thú vị")
+        if (
+          avoidDistractorOverlap &&
+          hasAnyKeyInSet(item.meta.atomKeys, selectedDistractorAtomSet)
+        ) {
+          continue;
+        }
+
+        if (cTermKey) textSet.add(cTermKey);
+        if (cDefKey) meaningSet.add(cDefKey);
+        meaningSet.add(valKey);
+        if (mainDisplayKey) displayTextSet.add(mainDisplayKey);
+        for (const atom of item.meta.atomKeys) {
+          if (atom) selectedDistractorAtomSet.add(atom);
+        }
+
+        // Luôn trả về `c.definition` nguyên bản để bảo toàn 100% lookupCardMetadata
+        finalDistractors.push(item.val);
+      }
+    };
 
     if (type === 'sentence') {
-      // [LOGIC CHO CÂU VĂN]
+      // [LOGIC CHO CÂU VĂN — GIỮ NGUYÊN 100% BẢO VỆ CÂU VĂN KHÔNG CẮT DẤU PHẨY MỆNH ĐỀ]
       const sentencePool = combinedPool.filter((c) => detectSentence(c.term));
       const nonSentencePool = combinedPool.filter((c) => !detectSentence(c.term));
-
 
       if (!isReverse) {
         // Chiều xuôi: Hỏi Câu Ngoại ngữ -> Chọn Nghĩa Câu Tiếng Việt (ưu tiên câu văn trước)
@@ -891,11 +1223,9 @@ export const GameOfflineEngine = {
             .filter((item) => item.val)
             .sort((a, b) => b.score - a.score);
 
-
         pushThroughGatekeeper(shuffleArray(scoreSentenceItems(sentencePool).slice(0, 30)));
 
-
-        // [VER 1.1] Chỉ mượn thẻ từ nonSentencePool có nghĩa đủ dài tương đương câu, tránh lộ bẫy từ đơn ngắn
+        // Chỉ mượn thẻ từ nonSentencePool có nghĩa đủ dài tương đương câu, tránh lộ bẫy từ đơn ngắn
         if (finalDistractors.length < safeCount && nonSentencePool.length > 0) {
           const minSentenceMeaningLen = Math.max(12, Math.floor(cleanCorrectText.length * 0.5));
           const longMeaningPool = nonSentencePool.filter((c) => {
@@ -918,7 +1248,6 @@ export const GameOfflineEngine = {
           }
         }
 
-
         // Bẫy thay thế 1 từ trong câu bằng từ vựng khác cùng hệ chữ (đã escape Regex & bảo toàn chữ Hoa)
         const isChinese = safeLang === 'zh';
         const rawWords = isChinese
@@ -930,10 +1259,9 @@ export const GameOfflineEngine = {
         const minLen = isChinese ? 1 : 4;
         const validWords = rawWords.filter((w) => w.length >= minLen);
 
-
         if (validWords.length > 0 && nonSentencePool.length > 0) {
           const kw = validWords[Math.floor(Math.random() * validWords.length)];
-          // [VER 1.1] Lọc đúng hệ ngôn ngữ (chặn nhét từ Tiếng Anh vào câu Tiếng Trung và ngược lại)
+          // Lọc đúng hệ ngôn ngữ (chặn nhét từ Tiếng Anh vào câu Tiếng Trung và ngược lại)
           const langMatchedWords = nonSentencePool.filter((c) => {
             if (!c.term) return false;
             return isChinese ? HANZI_REGEX.test(c.term) : !HANZI_REGEX.test(c.term);
@@ -944,12 +1272,10 @@ export const GameOfflineEngine = {
               : langMatchedWords;
           if (poolFilter.length === 0) poolFilter = langMatchedWords;
 
-
           const kwKey = normalizeCompareKey(kw);
           const swapCandidates = poolFilter.filter(
             (c) => c.term && normalizeCompareKey(c.term) !== kwKey
           );
-
 
           if (swapCandidates.length > 0) {
             const rawSwapWord = String(
@@ -975,7 +1301,6 @@ export const GameOfflineEngine = {
           }
         }
 
-
         const scoredSentences = sentencePool
           .map((c) => {
             let score = 0;
@@ -986,15 +1311,84 @@ export const GameOfflineEngine = {
           .filter((item) => item.val)
           .sort((a, b) => b.score - a.score);
 
-
         pushThroughGatekeeper(shuffleArray(scoredSentences.slice(0, 30)));
       }
-    } else {
-      // [BƯỚC 2: CỖ MÁY CHẤM ĐIỂM TRỌNG SỐ CHO TỪ VỰNG]
-      // Ưu tiên tuyệt đối thẻ từ vựng (!detectSentence), chỉ mở rộng sang câu nếu kho quá ít
+    } else if (isVocabNormalMode) {
+      // ========================================================================
+      // [VER 1.2] TỪ VỰNG CHIỀU XUÔI (!isReverse):
+      // Two-Tier Same-Arity (1-vs-1 / 2-vs-2) + Độ dài mượt trên mainText +
+      // Adaptive Top-K Shuffle + Meaning-Atom Gatekeeper 3 lớp
+      // ========================================================================
       const vocabPool = combinedPool.filter((c) => !detectSentence(c.term));
       const overflowPool = combinedPool.filter((c) => detectSentence(c.term));
 
+      /**
+       * @param {any[]} pool
+       */
+      const scoreVocabNormalPool = (pool) =>
+        pool
+          .map((c) => {
+            const cVal = getVal(c);
+            if (!cVal) return null;
+            const meta = splitVocabMeanings(cVal, 2);
+            if (!meta.mainText) return null;
+
+            let score = 0;
+            const cPos = normalizePartOfSpeech(c.partOfSpeech);
+            // +3.0 Điểm: Khớp Từ loại chuẩn hóa
+            if (originPOS && cPos === originPOS) score += 3.0;
+            // Tối đa +3.5 Điểm: Thang đo độ dài mượt + số từ trên chuỗi hiển thị tối đa 2 nghĩa
+            score += computeSmoothLengthScore(meta.mainText, targetMainLen, targetMainWords);
+            // +2.0 Điểm: Khớp Chủ đề (Array Armor)
+            if (hasSetIntersection(originTopicSet, c.topic)) score += 2.0;
+            // +1.0 Điểm: Khớp Cấp độ (Array Armor)
+            if (hasSetIntersection(originLevelSet, c.level)) score += 1.0;
+            // +1.0 Điểm: Ưu tiên thẻ nằm trực tiếp trong bộ thẻ đang học (safeDeck)
+            if (c.term && safeDeckTermSet.has(normalizeCompareKey(c.term))) score += 1.0;
+
+            return { card: c, score, val: cVal, meta };
+          })
+          .filter(Boolean)
+          .sort((a, b) => b.score - a.score);
+
+      const allScoredVocab = scoreVocabNormalPool(vocabPool);
+
+      // Phân tầng 2 lớp theo số lượng nghĩa hiển thị (1 nghĩa vs 2 nghĩa) chống lộ đáp án 3-chọi-1
+      const sameAritySorted = allScoredVocab.filter(
+        (item) => item && Math.max(1, item.meta.shownCount) === targetShownCount
+      );
+      const mixedAritySorted = allScoredVocab.filter(
+        (item) => item && Math.max(1, item.meta.shownCount) !== targetShownCount
+      );
+
+      const orderedSameArity = orderCandidatesWithAdaptiveTopK(sameAritySorted);
+      const orderedMixedArity = orderCandidatesWithAdaptiveTopK(mixedAritySorted);
+
+      // Tầng 1 (Same-Arity) — Pass 1: nghiêm ngặt không trùng nghĩa con giữa các nhiễu
+      pushVocabNormalThroughGatekeeper(orderedSameArity, { avoidDistractorOverlap: true });
+
+      // Tầng 1 (Same-Arity) — Pass 2: nới lỏng trùng giữa các nhiễu (vẫn CẤM trùng với đáp án đúng)
+      if (finalDistractors.length < safeCount) {
+        pushVocabNormalThroughGatekeeper(orderedSameArity, { avoidDistractorOverlap: false });
+      }
+
+      // Tầng 2 (Mixed-Arity Fallback) — chỉ mở khi Tầng 1 không đủ 3 ứng viên hợp lệ
+      if (finalDistractors.length < safeCount && orderedMixedArity.length > 0) {
+        pushVocabNormalThroughGatekeeper(orderedMixedArity, { avoidDistractorOverlap: true });
+      }
+      if (finalDistractors.length < safeCount && orderedMixedArity.length > 0) {
+        pushVocabNormalThroughGatekeeper(orderedMixedArity, { avoidDistractorOverlap: false });
+      }
+
+      // Dự phòng cuối từ overflowPool nếu kho thẻ quá nhỏ
+      if (finalDistractors.length < safeCount && overflowPool.length > 0) {
+        const orderedOverflow = orderCandidatesWithAdaptiveTopK(scoreVocabNormalPool(overflowPool));
+        pushVocabNormalThroughGatekeeper(orderedOverflow, { avoidDistractorOverlap: false });
+      }
+    } else {
+      // [TỪ VỰNG CHIỀU NGƯỢC (isReverse === true) — GIỮ NGUYÊN HÀNH VI ỔN ĐỊNH]
+      const vocabPool = combinedPool.filter((c) => !detectSentence(c.term));
+      const overflowPool = combinedPool.filter((c) => detectSentence(c.term));
 
       const scoreVocabItems = (pool) =>
         pool
@@ -1007,7 +1401,6 @@ export const GameOfflineEngine = {
             if (hasSetIntersection(originTopicSet, c.topic)) score += 2;
             // +1 Điểm: Khớp Cấp độ (hỗ trợ đa cấp độ)
             if (hasSetIntersection(originLevelSet, c.level)) score += 1;
-
 
             // Điểm cộng phụ chống lệch hình thể
             const cVal = getVal(c);
@@ -1023,20 +1416,16 @@ export const GameOfflineEngine = {
           .filter((item) => item.val)
           .sort((a, b) => b.score - a.score);
 
-
       pushThroughGatekeeper(shuffleArray(scoreVocabItems(vocabPool).slice(0, 30)));
-
 
       if (finalDistractors.length < safeCount && overflowPool.length > 0) {
         pushThroughGatekeeper(shuffleArray(scoreVocabItems(overflowPool).slice(0, 15)));
       }
     }
 
-
     // [BƯỚC 6: CHỐT CHẶN CỨU HỘ TĨNH PHÂN TÁCH RÕ CÂU VĂN VS TỪ VỰNG]
     if (finalDistractors.length < safeCount) {
       let fallbackPool = [];
-
 
       if (type === 'sentence') {
         if (safeLang === 'zh' && isReverse) {
@@ -1093,17 +1482,23 @@ export const GameOfflineEngine = {
         ];
       }
 
-
       const targetSet = isReverse ? textSet : meaningSet;
       for (const fw of shuffleArray([...fallbackPool])) {
         if (finalDistractors.length >= safeCount) break;
         const fwKey = normalizeCompareKey(fw);
-        if (fwKey !== targetKey && !targetSet.has(fwKey)) {
-          targetSet.add(fwKey);
-          finalDistractors.push(fw);
-        }
-      }
+        if (fwKey === targetKey || targetSet.has(fwKey)) continue;
 
+        if (isVocabNormalMode) {
+          const fwMeta = splitVocabMeanings(fw, 2);
+          const fwDisplayKey = normalizeCompareKey(fwMeta.mainText);
+          if (fwDisplayKey && displayTextSet.has(fwDisplayKey)) continue;
+          if (hasAnyKeyInSet(fwMeta.atomKeys, correctAtomSet)) continue;
+          if (fwDisplayKey) displayTextSet.add(fwDisplayKey);
+        }
+
+        targetSet.add(fwKey);
+        finalDistractors.push(fw);
+      }
 
       let fallbackCounter = 1;
       while (finalDistractors.length < safeCount) {
@@ -1117,10 +1512,8 @@ export const GameOfflineEngine = {
       }
     }
 
-
     return finalDistractors.slice(0, safeCount);
   },
-
 
   // ============================================================================
   // 3. THUẬT TOÁN BĂM RÁC TỔNG KHO (Universal Scramble Noise)
@@ -1129,15 +1522,12 @@ export const GameOfflineEngine = {
     const cleanText = String(correctText || '').trim();
     if (!cleanText) return [];
 
-
     const safeCount = Math.max(1, Number(count) || 2);
     const safeLang = resolveSafeLang(lang, cleanText);
     const isZh = safeLang === 'zh';
 
-
     const safeDeck = Array.isArray(deck) ? deck : [];
     const masterPool = GameOfflineEngine._getMasterPool(safeLang, type);
-
 
     const combinedMap = new Map();
     [...safeDeck, ...masterPool].forEach((c) => {
@@ -1149,14 +1539,12 @@ export const GameOfflineEngine = {
     const combinedDeck = Array.from(combinedMap.values());
     const noise = new Set();
 
-
     if (type === 'word') {
       const existingChars = new Set(
         Array.from(cleanText).map((ch) => normalizeCompareKey(ch))
       );
       const preferredPool = [];
       const secondaryPool = [];
-
 
       if (isZh) {
         combinedDeck.forEach((c) => {
@@ -1185,7 +1573,6 @@ export const GameOfflineEngine = {
         });
       }
 
-
       for (const c of [...shuffleArray(preferredPool), ...shuffleArray(secondaryPool)]) {
         if (noise.size >= safeCount) break;
         noise.add(isZh ? c : c.toLowerCase());
@@ -1193,13 +1580,11 @@ export const GameOfflineEngine = {
       return Array.from(noise).slice(0, safeCount);
     }
 
-
     const baseTokenSet = new Set(
       (isZh ? Array.from(cleanText) : cleanText.split(/\s+/))
         .map((t) => GameOfflineEngine._cleanWord(t))
         .filter(Boolean)
     );
-
 
     const pool = [];
     combinedDeck.forEach((c) => {
@@ -1213,14 +1598,12 @@ export const GameOfflineEngine = {
       }
     });
 
-
     for (const w of shuffleArray(pool)) {
       if (noise.size >= safeCount) break;
       noise.add(w);
     }
 
-
-    // [VER 1.1] Xáo trộn danh sách rác dự phòng để tránh lặp cố định
+    // Xáo trộn danh sách rác dự phòng để tránh lặp cố định
     if (noise.size < safeCount) {
       const fbList = isZh
         ? ['的', '得', '地', '了', '是', '在', '不']
@@ -1231,10 +1614,8 @@ export const GameOfflineEngine = {
       }
     }
 
-
     return Array.from(noise).slice(0, safeCount);
   },
-
 
   // ============================================================================
   // 4. THUẬT TOÁN ĐỤC LỖ TỔNG KHO (Universal Cloze Mask)
@@ -1243,11 +1624,9 @@ export const GameOfflineEngine = {
     const cleanText = String(text || '').trim();
     const safeLang = resolveSafeLang(lang, cleanText);
 
-
     if (!cleanText) {
       return { targetWord: '', displaySentence: '[__________]', hint: 'Từ vựng', distractors: [] };
     }
-
 
     if (type === 'word') {
       // Bắt buộc truyền isReverse = true để trả về 3 từ NGOẠI NGỮ thay vì nghĩa Tiếng Việt
@@ -1267,18 +1646,15 @@ export const GameOfflineEngine = {
       };
     }
 
-
     const isZh = safeLang === 'zh';
     let targetWord = '';
     let displaySentence = '';
-
 
     if (isZh) {
       const chars = Array.from(cleanText);
       const validIndices = chars
         .map((ch, i) => (HANZI_REGEX.test(ch) || VALID_CHAR_REGEX.test(ch) ? i : -1))
         .filter((i) => i !== -1);
-
 
       if (validIndices.length === 0) {
         targetWord = cleanText;
@@ -1307,7 +1683,6 @@ export const GameOfflineEngine = {
         .map((w, i) => (w.replace(EDGE_PUNCT_REGEX, '').length > 0 ? i : -1))
         .filter((i) => i !== -1);
 
-
       if (validWordIndices.length === 0) {
         targetWord = cleanText;
         displaySentence = '[__________]';
@@ -1326,20 +1701,17 @@ export const GameOfflineEngine = {
       }
     }
 
-
     targetWord = String(targetWord || '').replace(EDGE_PUNCT_REGEX, '').trim();
     if (!targetWord) targetWord = cleanText;
-
 
     const targetKey = normalizeCompareKey(targetWord);
     const targetLen = isZh ? Array.from(targetWord).length : targetWord.length;
     const isTargetPureHanzi = isZh && PURE_HANZI_REGEX.test(targetWord);
     const cleanToken = (t) => (t ? String(t).replace(EDGE_PUNCT_REGEX, '').trim() : '');
 
-
     const seenKeys = new Set([targetKey]);
+    /** @type {string[]} */
     const distractors = [];
-
 
     const tryAddDistractor = (candidate) => {
       if (distractors.length >= 3 || !candidate) return;
@@ -1348,7 +1720,6 @@ export const GameOfflineEngine = {
       seenKeys.add(candKey);
       distractors.push(candidate);
     };
-
 
     const safeDeck = Array.isArray(deck) ? deck : [];
     const masterPool = GameOfflineEngine._getMasterPool(safeLang, 'sentence');
@@ -1361,7 +1732,6 @@ export const GameOfflineEngine = {
     });
     const shuffledDeck = shuffleArray(Array.from(combinedMap.values()));
 
-
     for (const card of shuffledDeck) {
       if (distractors.length >= 3) break;
       if (card.term && normalizeCompareKey(card.term) !== normalizeCompareKey(cleanText)) {
@@ -1370,7 +1740,7 @@ export const GameOfflineEngine = {
           for (let i = 0; i <= chars.length - targetLen; i++) {
             if (distractors.length >= 3) break;
             const chunk = cleanToken(chars.slice(i, i + targetLen).join(''));
-            // [VER 1.1] Bắt buộc thuần Hán khi đáp án gốc thuần Hán (chặn cụm pha tạp như "的A", "1个")
+            // Bắt buộc thuần Hán khi đáp án gốc thuần Hán (chặn cụm pha tạp như "的A", "1个")
             const isValidZhChunk = isTargetPureHanzi
               ? PURE_HANZI_REGEX.test(chunk)
               : HANZI_REGEX.test(chunk);
@@ -1390,7 +1760,6 @@ export const GameOfflineEngine = {
         }
       }
     }
-
 
     if (distractors.length < 3) {
       const fbZh = ['怎么', '什么', '那个', '这个', '很多', '一点', '非常', '比较', '知道', '觉得'];
@@ -1417,13 +1786,11 @@ export const GameOfflineEngine = {
       }
     }
 
-
     let fallbackCounter = 1;
     while (distractors.length < 3) {
       tryAddDistractor(`${targetWord}${fallbackCounter}`);
       fallbackCounter++;
     }
-
 
     return {
       targetWord,
@@ -1433,7 +1800,6 @@ export const GameOfflineEngine = {
     };
   },
 
-
   // ============================================================================
   // 5. THUẬT TOÁN TỪ KHÁC LOẠI TỔNG KHO (Universal Odd One Out)
   // ============================================================================
@@ -1441,7 +1807,6 @@ export const GameOfflineEngine = {
     const safeLang = resolveSafeLang(lang);
     const safeDeck = Array.isArray(deck) ? deck : [];
     const masterPool = GameOfflineEngine._getMasterPool(safeLang, 'vocab');
-
 
     const combinedMap = new Map();
     [...safeDeck, ...masterPool].forEach((c) => {
@@ -1454,18 +1819,17 @@ export const GameOfflineEngine = {
     });
     const validCards = Array.from(combinedMap.values());
 
-
     if (validCards.length >= 4) {
+      /** @type {Record<string, any[]>} */
       const posMap = {};
       validCards.forEach((c) => {
-        // [VER 1.1] Dùng normalizePartOfSpeech chống nuốt adverb->verb, pronoun->noun & bỏ thẻ đa POS
+        // Dùng normalizePartOfSpeech chống nuốt adverb->verb, pronoun->noun & bỏ thẻ đa POS
         const pos = normalizePartOfSpeech(c.partOfSpeech);
         if (pos) {
           if (!posMap[pos]) posMap[pos] = [];
           posMap[pos].push(c);
         }
       });
-
 
       let majorCat = null;
       let minorCat = null;
@@ -1482,7 +1846,6 @@ export const GameOfflineEngine = {
         }
       }
 
-
       if (majorCat && minorCat) {
         const majorCards = shuffleArray([...posMap[majorCat]]).slice(0, 3);
         const minorCard = shuffleArray([...posMap[minorCat]])[0];
@@ -1490,7 +1853,6 @@ export const GameOfflineEngine = {
         const shuffledWordsObj = shuffleArray(wordsObj);
         const minorLabel = minorCard.partOfSpeech || POS_DISPLAY_LABELS[minorCat] || minorCat;
         const majorLabel = majorCards[0].partOfSpeech || POS_DISPLAY_LABELS[majorCat] || majorCat;
-
 
         return {
           words: shuffledWordsObj.map((c) => c.term),
@@ -1508,7 +1870,6 @@ export const GameOfflineEngine = {
       }
     }
 
-
     if (safeLang === 'zh') {
       const zhWords = shuffleArray(['苹果', '香蕉', '西瓜', '猫']);
       return {
@@ -1519,7 +1880,6 @@ export const GameOfflineEngine = {
       };
     }
 
-
     return {
       words: shuffleArray(['apple', 'banana', 'orange', 'cat']),
       oddWord: 'cat',
@@ -1529,20 +1889,20 @@ export const GameOfflineEngine = {
   }
 };
 
-
 // ============================================================================
-// TRẠM ĐỊNH TUYẾN (FACADE PATTERN) - ĐỒNG BỘ 100% EXPORTS THEO NEWMAPPING.MD
+// TRẠM ĐỊNH TUYẾN (FACADE PATTERN) - ĐỒNG BỘ 100% EXPORTS THEO MAPPING.MD
 // ============================================================================
 export const GameAlgoEngine = {
   _cleanWord: (word) => GameOfflineEngine._cleanWord(word),
-  _getLevelContext: (...args) =>
-    (level, lang) => GameAiEngine && GameAiEngine._getLevelContext ? GameAiEngine._getLevelContext(level, lang) : '',
+  _getLevelContext: () => (level, lang) =>
+    GameAiEngine && GameAiEngine._getLevelContext ? GameAiEngine._getLevelContext(level, lang) : '',
   GrammarRouter: {
     getMicroPrompt: (...args) => GameOfflineEngine.offline_getGrammarMicroPrompt(...args)
   },
   DistortionEngine: {
     offline_distort: (...args) => GameOfflineEngine.offline_distort(...args),
-    ai_distort: (term, lang, type, apiKey, level, topic) => GameAiEngine.ai_distort(term, lang, type, apiKey, level, topic)
+    ai_distort: (term, lang, type, apiKey, level, topic) =>
+      GameAiEngine.ai_distort(term, lang, type, apiKey, level, topic)
   },
   OptionsEngine: {
     offline_generateOptions: (
@@ -1565,21 +1925,23 @@ export const GameAlgoEngine = {
         safeIsHard
       );
     },
-    ai_generateOptions: (card, lang, type, apiKey, count, level, topic, isReverse) => GameAiEngine.ai_generateOptions(card, lang, type, apiKey, count, level, topic, isReverse)
+    ai_generateOptions: (card, lang, type, apiKey, count, level, topic, isReverse) =>
+      GameAiEngine.ai_generateOptions(card, lang, type, apiKey, count, level, topic, isReverse)
   },
   ScrambleNoiseEngine: {
     offline_getNoise: (...args) => GameOfflineEngine.offline_getNoise(...args),
-    ai_getNoise: (term, lang, type, apiKey, count, level, topic) => GameAiEngine.ai_getNoise(term, lang, type, apiKey, count, level, topic)
+    ai_getNoise: (term, lang, type, apiKey, count, level, topic) =>
+      GameAiEngine.ai_getNoise(term, lang, type, apiKey, count, level, topic)
   },
   ClozeEngine: {
     offline_mask: (...args) => GameOfflineEngine.offline_mask(...args),
-    ai_mask: (term, def, lang, apiKey, level, topic) => GameAiEngine.ai_mask(term, def, lang, apiKey, level, topic)
+    ai_mask: (term, def, lang, apiKey, level, topic) =>
+      GameAiEngine.ai_mask(term, def, lang, apiKey, level, topic)
   },
   OddOneOutEngine: {
     offline_generate: (...args) => GameOfflineEngine.offline_generateOddOneOut(...args)
   }
 };
-
 
 export const OptionsEngine = GameAlgoEngine.OptionsEngine;
 export const DistortionEngine = GameAlgoEngine.DistortionEngine;
@@ -1587,12 +1949,9 @@ export const ClozeEngine = GameAlgoEngine.ClozeEngine;
 export const ScrambleNoiseEngine = GameAlgoEngine.ScrambleNoiseEngine;
 export const OddOneOutEngine = GameAlgoEngine.OddOneOutEngine;
 
-
 if (typeof window !== 'undefined') {
-  window.GameOfflineEngine = GameOfflineEngine;
-  window.GameAlgoEngine = GameAlgoEngine;
+  /** @type {any} */ (window).GameOfflineEngine = GameOfflineEngine;
+  /** @type {any} */ (window).GameAlgoEngine = GameAlgoEngine;
 }
 
-
 export default GameAlgoEngine;
-

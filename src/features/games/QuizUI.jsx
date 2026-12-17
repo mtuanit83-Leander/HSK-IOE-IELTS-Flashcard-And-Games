@@ -1,20 +1,24 @@
 // ============================================================================
 // FILE: src/features/games/QuizUI.jsx
-// NGUỒN GỐC: tang_5.js (Block 5.5 - Quiz UI V1.35) + Cải tạo Bộ đếm Vòng Thẻ
-// PHIÊN BẢN: Ver 1.5
-// NGÀY GIỜ NÂNG CẤP: 16/12/2026 - 22:15 (GMT+7)
+// NGUỒN GỐC: tang_5.js (Block 5.5 - Quiz UI) + Cải tạo Trắc Nghiệm 2 Nghĩa
+// PHIÊN BẢN: Ver 1.6
+// NGÀY GIỜ NÂNG CẤP: 18/12/2026 - 05:53 (GMT+7)
 // NHIỆM VỤ: Giao diện Cài đặt (QuizSetup), Màn hình chơi (GamePlayScreen) và
 //           Màn hình kết quả (GameResult) cho trò chơi Trắc Nghiệm (Multiple Choice).
-//           Nâng cấp Ver 1.5 (Tích hợp Đồng hồ Tiến độ Vòng Thẻ — 1 Dòng Tinh gọn):
-//           1. Khai báo & tiếp nhận prop `deckCycleInfo` (khớp 1:1 với `QuizGame.jsx Ver 2.2`),
-//              đấu nối trực tiếp component dùng chung `<DeckCycleBadge />` từ
-//              `./common/GameSharedUI` vào vế trái thanh huy hiệu phía trên Khung Câu hỏi.
-//           2. Hiển thị gọn 1 dòng `Vòng X • Y/N thẻ` + thanh tiến độ siêu mảnh + nhãn
-//              `Ôn lại` cho câu lặp 30% từ Túi Nháp; tự ẩn hoàn toàn khi ở chế độ `AI Tự Sinh`
-//              và không làm chật Header trên Mobile.
-//           3. Giữ nguyên 100% màn hình `QuizSetup` (không thêm công tắc rườm rà),
-//              `GameResult` và toàn bộ hợp đồng Ver 1.4 (kỷ luật thoát ngang, khóa 0.3s,
-//              đếm ngược 1.5s/1.0s + Space, chặn cày điểm, Bookmark NFC, 0 Radar & 0 tsc).
+//           Nâng cấp Ver 1.6 (Hiển thị Tối đa 2 Nghĩa & Chống Lộ Đáp Án):
+//           1. Xóa bỏ hoàn toàn cơ chế `isImbalanced` cũ (nguyên nhân trực tiếp
+//              ép cắt đáp án về 1 nghĩa ~84.5% câu hỏi) và kết nối Single Source
+//              of Truth `splitVocabMeanings(optionDisplayText, 2, { capitalizeFirst: true })`
+//              từ `@/engines/gameOfflineEngine` cho toàn bộ nhánh Từ Vựng chiều xuôi
+//              (`!isReverse && !isSentenceQuestion && !isReverseListen`).
+//           2. Đồng bộ `isSentenceQuestion = isSentenceMode || isSentenceText(primaryForeignText)`
+//              khớp 1:1 với `quizQuestionFactory.js` để bảo vệ 100% câu văn dài không
+//              bị tách nhầm theo dấu phẩy mệnh đề dù nằm trong bộ thẻ Từ Vựng.
+//           3. Hiển thị đúng 1 nghĩa nếu thẻ có 1 nghĩa, tối đa 2 nghĩa nối chuẩn ", "
+//              nếu thẻ có >= 2 nghĩa, tự viết hoa chữ cái đầu ở tầng hiển thị chống
+//              lộ đáp án hoa/thường và hiện nhẹ nghĩa thứ 3+ (`+ ...`) sau khi `isChecking`.
+//           4. Bảo toàn 100% dữ liệu gốc `opt.text` khi lưu Sổ tay, `QuizSetup`,
+//              `GameResult`, `<DeckCycleBadge />` và trọn bộ 49 Props từ `QuizGame.jsx`.
 // ============================================================================
 
 import React, { useState, useEffect, useMemo } from 'react';
@@ -23,8 +27,10 @@ import { MenuToggle } from '@/components/common/Controls';
 import { GlobalLoadingScreen } from '@/components/common/GlobalLoadingScreen';
 import { Utils } from '@/utils/helpers';
 import { getGrammarTopics } from '@/engines/microPrompts';
+import { splitVocabMeanings } from '@/engines/gameOfflineEngine';
 import { getSafeLevelString, getTimerColor } from './common/gameHelpers';
 import { DeckCycleBadge } from './common/GameSharedUI';
+import { isSentenceText } from './quiz/quizPayloadNormalizer';
 
 const VALID_TIME_LIMITS = [15, 30, 45, 60];
 
@@ -766,7 +772,7 @@ export const GamePlayScreen = ({
     }
   };
 
-  // [Ver 1.4] Hủy màn Loading hoặc Lỗi nạp dữ liệu: luôn gọi onBack() để quay về Menu
+  // Hủy màn Loading hoặc Lỗi nạp dữ liệu: luôn gọi onBack() để quay về Menu
   // mà vẫn bảo toàn nguyên vẹn phiên chơi đang dở (khi Resume), KHÔNG ép onEndGame() xóa phiên!
   const handleExitOrAbort = () => {
     stopBrowserSpeech();
@@ -779,7 +785,7 @@ export const GamePlayScreen = ({
     }
   };
 
-  // [Ver 1.4] Xác nhận kết thúc ván chơi: KHÔNG truyền statsOverride cũ để QuizGame.jsx
+  // Xác nhận kết thúc ván chơi: KHÔNG truyền statsOverride cũ để QuizGame.jsx
   // tự tính chuẩn án phạt thoát ngang (+1 sai nếu câu hiện tại đã lộ đề và chưa trả lời).
   const handleConfirmExit = () => {
     setShowConfirmEnd(false);
@@ -849,16 +855,21 @@ export const GamePlayScreen = ({
     currentQuestionData && (!timerMode || isRoundStarted) && !isChecking
   );
 
-  // Chuỗi ngoại ngữ chính dùng đồng nhất cho hiển thị, Bookmark & tra cứu Sổ tay (ưu tiên displaySentence ở chế độ Câu văn)
+  // Chuỗi ngoại ngữ chính dùng đồng nhất cho hiển thị, Bookmark & tra cứu Sổ tay
   const primaryForeignText =
     isSentenceMode && currentQuestionData?.question?.displaySentence
       ? String(currentQuestionData.question.displaySentence).trim()
       : String(currentQuestionData?.question?.term || '').trim();
 
+  // [Ver 1.6] Đồng bộ nhận diện Câu văn khớp 1:1 với quizQuestionFactory.js
+  // (bảo vệ cả câu văn dài nằm lẫn trong bộ thẻ Từ Vựng không bị tách nhầm theo dấu phẩy)
+  const isSentenceQuestion = isSentenceMode || isSentenceText(primaryForeignText);
+  const shouldFormatVocabMeanings = !isReverse && !isSentenceQuestion && !isReverseListen;
+
   // Khóa Bookmark nếu chưa trả lời (isChecking = false) VÀ đang ở chế độ rủi ro lộ đáp án
   const isBookmarkLocked = !isChecking && (askMode === 'def' || gameMode === 'listen');
 
-  // Đồng bộ trạng thái Bookmark của câu hỏi chính theo chuẩn Unicode NFC (hỗ trợ cả displaySentence lẫn term)
+  // Đồng bộ trạng thái Bookmark của câu hỏi chính theo chuẩn Unicode NFC
   const isQuestionInNotebook = Boolean(
     isInNotebook ||
       notebookKeySet.has(normalizeNotebookKey(primaryForeignText)) ||
@@ -910,15 +921,6 @@ export const GamePlayScreen = ({
 
   const showPronunciation =
     !isReverse && showPronun && currentQuestionData?.question?.pronunciation;
-
-  // Chỉ cắt tỉa phần nghĩa phụ ở chiều xuôi (!isReverse) để bảo vệ đáp án ngoại ngữ
-  let delimCount = 0;
-  if (!isReverse && !isSentenceMode) {
-    optionsList.forEach((opt) => {
-      if (opt && opt.text && /[,/;]/.test(opt.text)) delimCount++;
-    });
-  }
-  const isImbalanced = !isReverse && !isSentenceMode && delimCount > 0 && delimCount < totalOptions;
 
   // Lớp nút "Tiếp theo" hoàn toàn tĩnh (an toàn 100% với Tailwind JIT)
   const nextBtnColorClass =
@@ -1343,14 +1345,19 @@ export const GamePlayScreen = ({
               const optionDisplayText =
                 isReverseListen && !isChecking ? `Đáp án ${labelChar}` : opt.text || '';
 
-              // Chỉ tách phần nghĩa phụ khi chiều xuôi (!isReverse)
+              // [Ver 1.6] Hiển thị tối đa 2 nghĩa cho Từ Vựng chiều xuôi (viết hoa chữ đầu chống lộ đáp án)
+              // và đẩy các nghĩa thứ 3+ (nếu có) sang dòng phụ `subText` chỉ hiện khi `isChecking`.
               let mainText = optionDisplayText;
               let subText = '';
-              if (isImbalanced && !isReverse && !isReverseListen && optionDisplayText) {
-                const match = optionDisplayText.match(/([,/;])/);
-                if (match && typeof match.index === 'number' && match.index > 0) {
-                  mainText = optionDisplayText.substring(0, match.index).trim();
-                  subText = optionDisplayText.substring(match.index).trim();
+              if (shouldFormatVocabMeanings && optionDisplayText) {
+                const parsedMeanings = splitVocabMeanings(optionDisplayText, 2, {
+                  capitalizeFirst: true
+                });
+                if (parsedMeanings.mainText) {
+                  mainText = parsedMeanings.mainText;
+                }
+                if (parsedMeanings.subText) {
+                  subText = `+ ${parsedMeanings.subText}`;
                 }
               }
 
@@ -1377,7 +1384,7 @@ export const GamePlayScreen = ({
                 }
               }
 
-              // Tra cứu Sổ tay chuẩn Unicode NFC
+              // Tra cứu Sổ tay chuẩn Unicode NFC (luôn bảo toàn `opt.text` nguyên bản khi lưu)
               const foreignWord = isReverse ? opt.text : opt.meaning;
               const vietnameseMeaning = isReverse ? opt.meaning : opt.text;
               const isOptInNotebook = notebookKeySet.has(normalizeNotebookKey(foreignWord));
@@ -1440,7 +1447,7 @@ export const GamePlayScreen = ({
                       </span>
                       {subText && isChecking && (
                         <span
-                          className={`text-[11px] mt-0.5 font-medium opacity-70 animate-in fade-in slide-in-from-top-1 ${
+                          className={`text-[11px] mt-0.5 font-medium opacity-70 animate-in fade-in slide-in-from-top-1 break-words ${
                             isClickedWrong ? 'line-through' : ''
                           }`}
                         >
