@@ -1,8 +1,8 @@
 # BÁO CÁO RADAR RÀ SOÁT TOÀN ỨNG DỤNG FLASHCARD-3D
 
-* **Thời điểm quét:** 16/12/2026 - 22:56:04
-* **Phạm vi quét:** `155` tệp mã nguồn trong `src/`
-* **Thời gian thực thi:** `531 ms`
+* **Thời điểm quét:** 19/12/2026 - 06:51:04
+* **Phạm vi quét:** `161` tệp mã nguồn trong `src/`
+* **Thời gian thực thi:** `690 ms`
 
 ---
 

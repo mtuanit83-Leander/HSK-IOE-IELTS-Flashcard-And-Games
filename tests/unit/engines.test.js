@@ -1,24 +1,47 @@
 // ============================================================================
 // FILE: tests/unit/engines.test.js
 // NGUỒN GỐC: Bước 3A — Bộ Kiểm định Động cơ Sư phạm, Khảo thí & Trò chơi
-//            + Cải tạo Trắc Nghiệm 2 Nghĩa & Chống Lộ Đáp Án
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 18/12/2026 - 05:56 (GMT+7)
-// NHIỆM VỤ: Tự động phát hiện và kiểm định toàn bộ tệp trong src/engines/**:
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 19/12/2026 - 06:38 (GMT+7)
+// NHIỆM VỤ: Tự động phát hiện và kiểm định toàn bộ tệp trong src/engines/**
+//           (bao gồm trọn cụm 6 mô-đun mới trong src/engines/offline/):
 //           (1) Smoke Load 100% module engines không lỗi cú pháp/import,
 //           (2) Vắc-xin Đa nhiệm Mảng (Multi-select Array Armor) cho IoeDataEngine,
-//           (3) Sinh Blueprint đầy đủ cho tất cả 6 bộ đề thi trong ExamProfiles,
+//           (3) Sinh Blueprint đầy đủ cho tất cả bộ đề chuẩn trong ExamProfiles,
 //           (4) Động cơ Game Ngoại tuyến (GameAlgoEngine / FallbackDataEngine),
 //           (5) Khởi tạo và hủy sạch bộ điều phối QueueEngine không rò rỉ,
-//           (6) [Ver 1.1] Kiểm định chuyên sâu `splitVocabMeanings` (7 ca biên
-//               Việt/CJK), Phân tầng Đồng cấu trúc Two-Tier Same-Arity (1-vs-1
-//               & 2-vs-2), Trạm gác Meaning-Atom Collision, chống trùng nghĩa con
-//               giữa các đáp án nhiễu, Mixed-Arity Fallback và bảo toàn nghĩa gốc.
+//           (6) Tách nghĩa Từ Vựng tối đa 2 nghĩa (`splitVocabMeanings` 7 ca biên),
+//               Two-Tier Same-Arity (`1-vs-1` & `2-vs-2`), Meaning-Atom Gatekeeper,
+//               bảo vệ Câu Văn và bảo toàn đủ 9 exports Facade `Ver 2.0`,
+//           (7) Kiến trúc `Deck-First Fallback` (hóa giải bẫy `needed + 4`),
+//               cứu hộ RAM Mirror 0ms cho Sổ tay nhỏ + Chốt 2.1 + chống Homograph,
+//               `resolveEnrichedAnchorCard` / `inferDeckLevelSet` bất biến,
+//               `OddOneOut` Deck-First và `Dual-Signature O(9)` Pure Read-Only.
 // ============================================================================
 
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import * as HelpersModule from '@/utils/helpers';
-import { GameOfflineEngine, splitVocabMeanings } from '@/engines/gameOfflineEngine';
+import {
+  setMasterDataCache,
+  hasMasterDataCache,
+  clearMasterDataCache
+} from '@/utils/helpers';
+import GameAlgoDefault, {
+  splitVocabMeanings,
+  GameOfflineEngine,
+  GameAlgoEngine,
+  OptionsEngine,
+  DistortionEngine,
+  ClozeEngine,
+  ScrambleNoiseEngine,
+  OddOneOutEngine
+} from '@/engines/gameOfflineEngine';
+import {
+  getMasterPool,
+  partitionCardPools,
+  resolveEnrichedAnchorCard,
+  inferDeckLevelSet
+} from '@/engines/offline/offlineMasterPool';
 
 // Tự động phát hiện toàn bộ tệp Engine bất kể cấu trúc thư mục con trong src/engines/
 const engineLoaders = import.meta.glob('../../src/engines/**/*.{js,jsx}');
@@ -28,7 +51,9 @@ const loadErrors = [];
 
 /**
  * Tìm kiếm một Engine symbol từ exports của các module vừa nạp hoặc cầu nối window.*
+ *
  * @param {string} symbolName
+ * @returns {any}
  */
 function resolveEngineSymbol(symbolName) {
   for (const mod of loadedModules.values()) {
@@ -37,8 +62,8 @@ function resolveEngineSymbol(symbolName) {
       return mod.default[symbolName];
     }
   }
-  if (typeof window !== 'undefined' && window[symbolName]) {
-    return window[symbolName];
+  if (typeof window !== 'undefined' && /** @type {any} */ (window)[symbolName]) {
+    return /** @type {any} */ (window)[symbolName];
   }
   return null;
 }
@@ -47,9 +72,10 @@ describe('Tầng Engines — Kiểm định Toàn diện src/engines/**', () => 
   beforeAll(async () => {
     // Gắn sẵn Utils tối thiểu lên window cho các engine còn dùng cầu nối fallback
     if (typeof window !== 'undefined') {
-      window.Utils = HelpersModule.Utils || HelpersModule.default || window.Utils;
-      window.OfflineDistractorEngine =
-        HelpersModule.OfflineDistractorEngine || window.OfflineDistractorEngine;
+      const win = /** @type {any} */ (window);
+      win.Utils = HelpersModule.Utils || HelpersModule.default || win.Utils;
+      win.OfflineDistractorEngine =
+        /** @type {any} */ (HelpersModule).OfflineDistractorEngine || win.OfflineDistractorEngine;
     }
 
     const entries = Object.entries(engineLoaders).sort(([a], [b]) => a.localeCompare(b));
@@ -60,7 +86,7 @@ describe('Tầng Engines — Kiểm định Toàn diện src/engines/**', () => 
       } catch (err) {
         loadErrors.push({
           file: relPath,
-          error: err?.message || String(err)
+          error: err instanceof Error ? err.message : String(err)
         });
       }
     }
@@ -70,8 +96,11 @@ describe('Tầng Engines — Kiểm định Toàn diện src/engines/**', () => 
   // 1. KIỂM ĐỊNH TOÀN VẸN NẠP MODULE (ENGINE INTEGRITY SMOKE)
   // --------------------------------------------------------------------------
   describe('1. Toàn vẹn Nạp Module (Zero Load/Import Errors)', () => {
-    it('phát hiện được các tệp trong src/engines/ và nạp thành công 100% không lỗi', () => {
-      expect(Object.keys(engineLoaders).length).toBeGreaterThan(0);
+    it('phát hiện được toàn bộ tệp trong src/engines/** (kể cả offline/) và nạp 100% không lỗi', () => {
+      const discoveredPaths = Object.keys(engineLoaders);
+      expect(discoveredPaths.length).toBeGreaterThan(0);
+      expect(discoveredPaths.some((p) => p.includes('/offline/offlineMasterPool.js'))).toBe(true);
+      expect(discoveredPaths.some((p) => p.includes('/offline/offlineOptionsEngine.js'))).toBe(true);
       expect(loadErrors).toEqual([]);
     });
   });
@@ -258,59 +287,20 @@ describe('Tầng Engines — Kiểm định Toàn diện src/engines/**', () => 
     });
 
     it('GameAlgoEngine / GameOfflineEngine vận hành ổn định không crash trên bộ thẻ EN & ZH', () => {
-      const GameAlgoEngine = resolveEngineSymbol('GameAlgoEngine');
-      const engine = GameAlgoEngine || GameOfflineEngine;
-
-      if (!engine) return;
-
-      if (engine.OptionsEngine && typeof engine.OptionsEngine.offline_generateOptions === 'function') {
-        expect(() =>
-          engine.OptionsEngine.offline_generateOptions(
-            sampleEnDeck[0].definition,
-            sampleEnDeck,
-            'en',
-            'word',
-            3,
-            false
-          )
-        ).not.toThrow();
-        expect(() =>
-          engine.OptionsEngine.offline_generateOptions(
-            sampleZhDeck[0].definition,
-            sampleZhDeck,
-            'zh',
-            'word',
-            3,
-            false
-          )
-        ).not.toThrow();
-      }
-
-      if (engine.ClozeEngine && typeof engine.ClozeEngine.offline_mask === 'function') {
-        expect(() =>
-          engine.ClozeEngine.offline_mask(sampleEnDeck[0].term, 'en', 'word', sampleEnDeck)
-        ).not.toThrow();
-      }
-
-      if (engine.OddOneOutEngine && typeof engine.OddOneOutEngine.offline_generate === 'function') {
-        expect(() => engine.OddOneOutEngine.offline_generate(sampleEnDeck, 'en')).not.toThrow();
-        expect(() => engine.OddOneOutEngine.offline_generate(sampleZhDeck, 'zh')).not.toThrow();
-      }
-
-      if (
-        engine.ScrambleNoiseEngine &&
-        typeof engine.ScrambleNoiseEngine.offline_getNoise === 'function'
-      ) {
-        expect(() =>
-          engine.ScrambleNoiseEngine.offline_getNoise(
-            sampleEnDeck[0].term,
-            sampleEnDeck,
-            'en',
-            'word',
-            2
-          )
-        ).not.toThrow();
-      }
+      expect(() =>
+        OptionsEngine.offline_generateOptions('quả táo', sampleEnDeck, 'en', 'word', 3, false)
+      ).not.toThrow();
+      expect(() =>
+        OptionsEngine.offline_generateOptions('quả táo', sampleZhDeck, 'zh', 'word', 3, false)
+      ).not.toThrow();
+      expect(() =>
+        ClozeEngine.offline_mask('We study quietly in the school library.', 'en', 'sentence', sampleEnDeck)
+      ).not.toThrow();
+      expect(() => OddOneOutEngine.offline_generate(sampleEnDeck, 'en')).not.toThrow();
+      expect(() => OddOneOutEngine.offline_generate(sampleZhDeck, 'zh')).not.toThrow();
+      expect(() =>
+        ScrambleNoiseEngine.offline_getNoise('library', sampleEnDeck, 'en', 'word', 2)
+      ).not.toThrow();
     });
   });
 
@@ -348,385 +338,393 @@ describe('Tầng Engines — Kiểm định Toàn diện src/engines/**', () => 
   });
 
   // --------------------------------------------------------------------------
-  // 6. [VER 1.1] TRẮC NGHIỆM TỐI ĐA 2 NGHĨA & CHỐNG LỘ ĐÁP ÁN
+  // 6. TÁCH NGHĨA TỐI ĐA 2 NGHĨA (7 CA BIÊN) & CHỐNG LỘ ĐÁP ÁN TRẮC NGHIỆM
   // --------------------------------------------------------------------------
-  describe('6. Trắc Nghiệm 2 Nghĩa & Chống Lộ Đáp Án (splitVocabMeanings & Two-Tier Same-Arity)', () => {
+  describe('6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity', () => {
     beforeEach(() => {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.clear();
-      }
+      clearMasterDataCache();
+      if (typeof localStorage !== 'undefined') localStorage.clear();
     });
 
-    it('splitVocabMeanings xử lý chuẩn 1 nghĩa, >= 2 nghĩa, viết hoa chữ đầu & giữ nguyên camelCase', () => {
-      const single = splitVocabMeanings('vé', 2, { capitalizeFirst: true });
-      expect(single.meaningCount).toBe(1);
-      expect(single.shownCount).toBe(1);
-      expect(single.mainText).toBe('Vé');
-      expect(single.subText).toBe('');
-      expect(single.atomKeys).toEqual(['vé']);
-
-      const camel = splitVocabMeanings('iPhone', 2, { capitalizeFirst: true });
-      expect(camel.mainText).toBe('iPhone');
-
-      const multi = splitVocabMeanings('nghe hay, dễ nghe, êm tai; du dương', 2, {
-        capitalizeFirst: true
-      });
-      expect(multi.meaningCount).toBe(4);
-      expect(multi.shownCount).toBe(2);
-      expect(multi.mainMeanings).toEqual(['nghe hay', 'dễ nghe']);
-      expect(multi.extraMeanings).toEqual(['êm tai', 'du dương']);
-      expect(multi.mainText).toBe('Nghe hay, dễ nghe');
-      expect(multi.subText).toBe('êm tai, du dương');
-
-      const empty = splitVocabMeanings('   ', 2, { capitalizeFirst: true });
-      expect(empty.meaningCount).toBe(0);
-      expect(empty.shownCount).toBe(0);
-      expect(empty.mainText).toBe('');
+    afterEach(() => {
+      clearMasterDataCache();
+      if (typeof localStorage !== 'undefined') localStorage.clear();
     });
 
-    it('splitVocabMeanings vượt qua trọn bộ ca biên ngôn ngữ (ngoặc, dấu CJK, số/đơn vị, đánh số mục, trùng NFC)', () => {
-      // 1. Bảo vệ dấu phân cách bên trong ngoặc (), [], （）, 【】
-      const brackets = splitVocabMeanings('vé (tàu, xe), phiếu [vào cửa], hóa đơn', 2, {
-        capitalizeFirst: true
-      });
-      expect(brackets.mainMeanings).toEqual(['vé (tàu, xe)', 'phiếu [vào cửa]']);
-      expect(brackets.extraMeanings).toEqual(['hóa đơn']);
-      expect(brackets.mainText).toBe('Vé (tàu, xe), phiếu [vào cửa]');
-      expect(brackets.subText).toBe('hóa đơn');
+    it('6.1 xử lý chuẩn xác trọn bộ 7 ca biên ngôn ngữ Việt/CJK trong splitVocabMeanings', () => {
+      // Ca 1: Bảo vệ dấu phân cách bên trong ngoặc (), [], （）, 【】
+      const bracketRes = splitVocabMeanings('Vé (tàu, xe), phiếu [giấy, điện tử], chứng từ', 2);
+      expect(bracketRes.meanings).toEqual(['Vé (tàu, xe)', 'phiếu [giấy, điện tử]', 'chứng từ']);
+      expect(bracketRes.shownCount).toBe(2);
+      expect(bracketRes.mainText).toBe('Vé (tàu, xe), phiếu [giấy, điện tử]');
+      expect(bracketRes.subText).toBe('chứng từ');
 
-      // 2. Dấu phân cách CJK full-width (、 ， ； ／)
-      const cjkDelim = splitVocabMeanings('vui vẻ、vui mừng，hân hoan；phấn khởi', 2, {
-        capitalizeFirst: true
-      });
-      expect(cjkDelim.meaningCount).toBe(4);
-      expect(cjkDelim.shownCount).toBe(2);
-      expect(cjkDelim.mainText).toBe('Vui vẻ, vui mừng');
-      expect(cjkDelim.subText).toBe('hân hoan, phấn khởi');
+      // Ca 2: Hỗ trợ đầy đủ dấu phân cách CJK full-width (、 ， ； ／)
+      const cjkRes = splitVocabMeanings('Vui vẻ、vui mừng，hạnh phúc；phấn khởi', 2);
+      expect(cjkRes.meaningCount).toBe(4);
+      expect(cjkRes.shownCount).toBe(2);
+      expect(cjkRes.mainText).toBe('Vui vẻ, vui mừng');
+      expect(cjkRes.subText).toBe('hạnh phúc, phấn khởi');
 
-      // 3. Bảo vệ số học & đơn vị đo (1,000 · 60 km/h · 1/2)
-      const numbersAndUnits = splitVocabMeanings('1,000 đồng, tốc độ 60 km/h, 1/2 lít', 2);
-      expect(numbersAndUnits.meaningCount).toBe(3);
-      expect(numbersAndUnits.mainMeanings).toEqual(['1,000 đồng', 'tốc độ 60 km/h']);
-      expect(numbersAndUnits.extraMeanings).toEqual(['1/2 lít']);
+      // Ca 3: Bảo vệ số học (1,000), phân số (1/2) và đơn vị đo (km/h)
+      const numUnitRes = splitVocabMeanings('1,000 đồng, 1/2 lít, tốc độ 60 km/h', 2);
+      expect(numUnitRes.meanings).toEqual(['1,000 đồng', '1/2 lít', 'tốc độ 60 km/h']);
+      expect(numUnitRes.mainText).toBe('1,000 đồng, 1/2 lít');
+      expect(numUnitRes.subText).toBe('tốc độ 60 km/h');
 
-      // 4. Dọn tiền tố đánh số mục đầu nghĩa
-      const numbered = splitVocabMeanings('1. Vé; 2. Phiếu; 3. Biên lai', 2, {
-        capitalizeFirst: true
-      });
-      expect(numbered.meaningCount).toBe(3);
-      expect(numbered.mainText).toBe('Vé, Phiếu');
-      expect(numbered.subText).toBe('Biên lai');
+      // Ca 4: Dọn tiền tố đánh số mục ("1.", "2)", "•")
+      const numberedRes = splitVocabMeanings('1. Vé; 2) Phiếu; • Hóa đơn', 2);
+      expect(numberedRes.meanings).toEqual(['Vé', 'Phiếu', 'Hóa đơn']);
+      expect(numberedRes.mainText).toBe('Vé, Phiếu');
 
-      // 5. Khử trùng nghĩa lặp hoa/thường theo chuẩn NFC
-      const deduped = splitVocabMeanings('Vé, vé, VÉ, phiếu', 2, { capitalizeFirst: true });
-      expect(deduped.meaningCount).toBe(2);
-      expect(deduped.shownCount).toBe(2);
-      expect(deduped.mainText).toBe('Vé, phiếu');
+      // Ca 5: Khử trùng nghĩa con theo chuẩn Unicode NFC + lowercase
+      const dupRes = splitVocabMeanings('Vé, vé, VÉ, phiếu', 2);
+      expect(dupRes.meaningCount).toBe(2);
+      expect(dupRes.mainMeanings).toEqual(['Vé', 'phiếu']);
+
+      // Ca 6 & 7: Viết hoa chữ đầu hiển thị & bảo toàn camelCase ("iPhone")
+      const capRes = splitVocabMeanings('vé', 2, { capitalizeFirst: true });
+      expect(capRes.shownCount).toBe(1);
+      expect(capRes.mainText).toBe('Vé');
+      expect(capRes.subText).toBe('');
+
+      const camelRes = splitVocabMeanings('iPhone, điện thoại', 2, { capitalizeFirst: true });
+      expect(camelRes.mainText).toBe('iPhone, điện thoại');
     });
 
-    it('offline_generateOptions phân tầng Two-Tier Same-Arity (2-vs-2 & 1-vs-1) và bảo toàn c.definition gốc', () => {
+    it('6.2 phân tầng Two-Tier Same-Arity (1-vs-1 & 2-vs-2) và giữ nguyên c.definition gốc', () => {
       const mixedDeck = [
-        // Nhóm >= 2 nghĩa
-        {
-          term: '好听',
-          definition: 'nghe hay, dễ nghe, êm tai',
-          partOfSpeech: 'adjective',
-          topic: 'Daily',
-          level: 'zh_level_2'
-        },
-        {
-          term: '好看',
-          definition: 'đẹp mắt, dễ nhìn, hấp dẫn',
-          partOfSpeech: 'adjective',
-          topic: 'Daily',
-          level: 'zh_level_2'
-        },
-        {
-          term: '好吃',
-          definition: 'ngon miệng, ăn ngon',
-          partOfSpeech: 'adjective',
-          topic: 'Daily',
-          level: 'zh_level_2'
-        },
-        {
-          term: '好玩',
-          definition: 'thú vị, chơi vui',
-          partOfSpeech: 'adjective',
-          topic: 'Daily',
-          level: 'zh_level_2'
-        },
-        {
-          term: '好喝',
-          definition: 'uống ngon, đậm vị',
-          partOfSpeech: 'adjective',
-          topic: 'Daily',
-          level: 'zh_level_2'
-        },
-        // Nhóm 1 nghĩa
-        {
-          term: '票',
-          definition: 'vé',
-          partOfSpeech: 'noun',
-          topic: 'Travel',
-          level: 'zh_level_2'
-        },
-        {
-          term: '火车',
-          definition: 'Tàu hỏa',
-          partOfSpeech: 'noun',
-          topic: 'Travel',
-          level: 'zh_level_2'
-        },
-        {
-          term: '机场',
-          definition: 'Sân bay',
-          partOfSpeech: 'noun',
-          topic: 'Travel',
-          level: 'zh_level_2'
-        },
-        {
-          term: '公共汽车',
-          definition: 'Xe buýt',
-          partOfSpeech: 'noun',
-          topic: 'Travel',
-          level: 'zh_level_2'
-        },
-        {
-          term: '车站',
-          definition: 'Nhà ga',
-          partOfSpeech: 'noun',
-          topic: 'Travel',
-          level: 'zh_level_2'
-        }
+        // 4 thẻ 1 nghĩa
+        { term: '票', definition: 'vé', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
+        { term: '火车', definition: 'Tàu hỏa', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
+        { term: '机场', definition: 'Sân bay', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
+        { term: '公共汽车', definition: 'Xe buýt', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
+        // 4 thẻ >= 2 nghĩa (có thẻ 3 nghĩa để xác minh giữ nguyên bản definition gốc)
+        { term: '好听', definition: 'Nghe hay, dễ nghe, êm tai', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' },
+        { term: '高兴', definition: 'Vui vẻ, phấn khởi, hân hoan', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' },
+        { term: '不对', definition: 'Không đúng, sai rồi', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' },
+        { term: '漂亮', definition: 'Xinh đẹp, đẹp đẽ', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' }
       ];
 
-      // Trường hợp A: Đáp án đúng có >= 2 nghĩa -> 100% nhiễu chọn từ tầng 2 nghĩa (chống lộ 3-chọi-1)
-      const rawDefsSet = new Set(mixedDeck.map((c) => c.definition));
-      for (let run = 0; run < 8; run++) {
-        const twoMeaningDistractors = GameOfflineEngine.offline_generateOptions(
-          'nghe hay, dễ nghe, êm tai',
-          mixedDeck,
-          'zh',
-          'word',
-          3,
-          false,
-          false
-        );
-        expect(twoMeaningDistractors).toHaveLength(3);
-        for (const d of twoMeaningDistractors) {
-          expect(splitVocabMeanings(d, 2).shownCount).toBe(2);
-          // Bảo toàn nguyên bản c.definition để lookupCardMetadata khớp 100%
-          expect(rawDefsSet.has(d)).toBe(true);
-        }
-      }
-
-      // Trường hợp B: Đáp án đúng có 1 nghĩa -> 100% nhiễu chọn từ tầng 1 nghĩa
-      for (let run = 0; run < 8; run++) {
-        const singleMeaningDistractors = GameOfflineEngine.offline_generateOptions(
-          'vé',
-          mixedDeck,
-          'zh',
-          'word',
-          3,
-          false,
-          false
-        );
-        expect(singleMeaningDistractors).toHaveLength(3);
-        for (const d of singleMeaningDistractors) {
-          expect(splitVocabMeanings(d, 2).shownCount).toBe(1);
-        }
-      }
-    });
-
-    it('Trạm gác Meaning-Atom Collision chặn tuyệt đối trùng nghĩa đơn với đáp án đúng & tránh trùng giữa các nhiễu', () => {
-      const collisionDeck = [
-        {
-          term: '高兴',
-          definition: 'vui vẻ, vui mừng',
-          partOfSpeech: 'adjective',
-          topic: 'Emotion'
-        },
-        // 3 thẻ bẫy trùng nghĩa đơn hoặc trùng 2 nghĩa đầu với đáp án đúng -> PHẢI BỊ CHẶN
-        {
-          term: '开心',
-          definition: 'vui vẻ, thú vị',
-          partOfSpeech: 'adjective',
-          topic: 'Emotion'
-        },
-        {
-          term: '愉快',
-          definition: 'phấn khởi, vui mừng',
-          partOfSpeech: 'adjective',
-          topic: 'Emotion'
-        },
-        {
-          term: '欢喜',
-          definition: 'vui vẻ, vui mừng, hân hoan',
-          partOfSpeech: 'adjective',
-          topic: 'Emotion'
-        },
-        // 4 thẻ sạch 2 nghĩa không giao nghĩa đơn với đáp án đúng
-        {
-          term: '认真',
-          definition: 'chăm chỉ, nghiêm túc',
-          partOfSpeech: 'adjective',
-          topic: 'Emotion'
-        },
-        {
-          term: '安静',
-          definition: 'yên tĩnh, lặng lẽ',
-          partOfSpeech: 'adjective',
-          topic: 'Emotion'
-        },
-        {
-          term: '清楚',
-          definition: 'rõ ràng, rành mạch',
-          partOfSpeech: 'adjective',
-          topic: 'Emotion'
-        },
-        {
-          term: '客气',
-          definition: 'khách sáo, lịch sự',
-          partOfSpeech: 'adjective',
-          topic: 'Emotion'
-        }
-      ];
-
-      const forbiddenAtoms = new Set(['vui vẻ', 'vui mừng']);
-      for (let run = 0; run < 10; run++) {
-        const distractors = GameOfflineEngine.offline_generateOptions(
-          'vui vẻ, vui mừng',
-          collisionDeck,
-          'zh',
-          'word',
-          3,
-          false,
-          false
-        );
-        expect(distractors).toHaveLength(3);
-        for (const d of distractors) {
-          const meta = splitVocabMeanings(d, 2);
-          for (const atom of meta.atomKeys) {
-            expect(forbiddenAtoms.has(atom)).toBe(false);
-          }
-        }
-      }
-
-      // Kiểm chứng chống trùng nghĩa đơn giữa các đáp án nhiễu (như Ảnh 2: "Vui vẻ, vui mừng" vs "Vui vẻ, thú vị")
-      const overlapBetweenDistractorsDeck = [
-        {
-          term: '好听',
-          definition: 'nghe hay, dễ nghe',
-          partOfSpeech: 'adjective',
-          topic: 'Emotion'
-        },
-        {
-          term: '高兴',
-          definition: 'vui vẻ, vui mừng',
-          partOfSpeech: 'adjective',
-          topic: 'Emotion'
-        },
-        {
-          term: '开心',
-          definition: 'vui vẻ, thú vị',
-          partOfSpeech: 'adjective',
-          topic: 'Emotion'
-        },
-        {
-          term: '认真',
-          definition: 'chăm chỉ, nghiêm túc',
-          partOfSpeech: 'adjective',
-          topic: 'Emotion'
-        },
-        {
-          term: '安静',
-          definition: 'yên tĩnh, lặng lẽ',
-          partOfSpeech: 'adjective',
-          topic: 'Emotion'
-        },
-        {
-          term: '清楚',
-          definition: 'rõ ràng, rành mạch',
-          partOfSpeech: 'adjective',
-          topic: 'Emotion'
-        }
-      ];
-
-      for (let run = 0; run < 10; run++) {
-        const distractors = GameOfflineEngine.offline_generateOptions(
-          'nghe hay, dễ nghe',
-          overlapBetweenDistractorsDeck,
-          'zh',
-          'word',
-          3,
-          false,
-          false
-        );
-        expect(distractors).toHaveLength(3);
-        const usedAtoms = new Set();
-        for (const d of distractors) {
-          const meta = splitVocabMeanings(d, 2);
-          for (const atom of meta.atomKeys) {
-            expect(usedAtoms.has(atom)).toBe(false);
-            usedAtoms.add(atom);
-          }
-        }
-      }
-    });
-
-    it('mở rộng an toàn sang Tầng 2 (Mixed-Arity Fallback) khi kho ít thẻ & giữ nguyên nhánh Câu văn', () => {
-      const tinyDeck = [
-        { term: '好听', definition: 'nghe hay, dễ nghe', partOfSpeech: 'adjective' },
-        { term: '好看', definition: 'đẹp mắt, dễ nhìn', partOfSpeech: 'adjective' },
-        { term: '票', definition: 'vé', partOfSpeech: 'noun' },
-        { term: '书', definition: 'quyển sách', partOfSpeech: 'noun' }
-      ];
-
-      const fallbackRes = GameOfflineEngine.offline_generateOptions(
-        'nghe hay, dễ nghe',
-        tinyDeck,
+      // Hỏi từ 2+ nghĩa -> 3 nhiễu phải đều có >= 2 nghĩa và giữ nguyên chuỗi definition gốc
+      const twoMeaningOpts = OptionsEngine.offline_generateOptions(
+        'Nghe hay, dễ nghe, êm tai',
+        mixedDeck,
         'zh',
         'word',
         3,
-        false,
         false
       );
-      expect(fallbackRes).toHaveLength(3);
-      expect(fallbackRes).toContain('đẹp mắt, dễ nhìn');
+      expect(twoMeaningOpts).toHaveLength(3);
+      twoMeaningOpts.forEach((opt) => {
+        expect(splitVocabMeanings(opt, 2).shownCount).toBe(2);
+      });
+      // Bảo toàn nguyên vẹn chuỗi gốc 3 nghĩa để lookupCardMetadata khớp 100%
+      expect(twoMeaningOpts).toContain('Vui vẻ, phấn khởi, hân hoan');
 
-      // Bảo vệ nhánh Câu văn không bị tách nhầm theo dấu phẩy mệnh đề
+      // Hỏi từ 1 nghĩa -> 3 nhiễu phải đều là thẻ 1 nghĩa (không lẫn thẻ 2 nghĩa)
+      const oneMeaningOpts = OptionsEngine.offline_generateOptions(
+        'vé',
+        mixedDeck,
+        'zh',
+        'word',
+        3,
+        false
+      );
+      expect(oneMeaningOpts).toHaveLength(3);
+      oneMeaningOpts.forEach((opt) => {
+        expect(splitVocabMeanings(opt, 2).shownCount).toBe(1);
+      });
+    });
+
+    it('6.3 Trạm gác Meaning-Atom cấm trùng nghĩa đơn với đáp án đúng & ưu tiên lọc mềm giữa các nhiễu', () => {
+      const collisionDeck = [
+        { term: '高兴', definition: 'Vui vẻ, vui mừng', partOfSpeech: 'adj', topic: 'Emotion', level: 'zh_level_2' },
+        // 2 bẫy trùng nghĩa đơn với đáp án đúng ("Vui vẻ" và "vui mừng") -> PHẢI BỊ CHẶN TUYỆT ĐỐI
+        { term: '开心', definition: 'Vui vẻ, thú vị', partOfSpeech: 'adj', topic: 'Emotion', level: 'zh_level_2' },
+        { term: '欢喜', definition: 'Hân hoan, vui mừng', partOfSpeech: 'adj', topic: 'Emotion', level: 'zh_level_2' },
+        // 3 thẻ sạch không trùng nghĩa đơn với đáp án đúng
+        { term: '难过', definition: 'Buồn bã, khó chịu', partOfSpeech: 'adj', topic: 'Emotion', level: 'zh_level_2' },
+        { term: '生气', definition: 'Tức giận, bực mình', partOfSpeech: 'adj', topic: 'Emotion', level: 'zh_level_2' },
+        { term: '紧张', definition: 'Căng thẳng, hồi hộp', partOfSpeech: 'adj', topic: 'Emotion', level: 'zh_level_2' }
+      ];
+
+      const opts = OptionsEngine.offline_generateOptions(
+        'Vui vẻ, vui mừng',
+        collisionDeck,
+        'zh',
+        'word',
+        3,
+        false
+      );
+      expect(opts).toHaveLength(3);
+      expect(opts).not.toContain('Vui vẻ, thú vị');
+      expect(opts).not.toContain('Hân hoan, vui mừng');
+      expect(new Set(opts)).toEqual(
+        new Set(['Buồn bã, khó chịu', 'Tức giận, bực mình', 'Căng thẳng, hồi hộp'])
+      );
+
+      // Kiểm chứng lọc mềm chống 2 đáp án nhiễu trùng nghĩa con đứng cạnh nhau
+      const softOverlapDeck = [
+        { term: '好听', definition: 'Nghe hay, dễ nghe', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' },
+        { term: '炎热', definition: 'Nóng nực, oi bức', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' },
+        { term: '闷热', definition: 'Nóng nực, ngột ngạt', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' },
+        { term: '凉快', definition: 'Mát mẻ, dễ chịu', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' },
+        { term: '寒冷', definition: 'Lạnh lẽo, giá rét', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' }
+      ];
+
+      const softOpts = OptionsEngine.offline_generateOptions(
+        'Nghe hay, dễ nghe',
+        softOverlapDeck,
+        'zh',
+        'word',
+        3,
+        false
+      );
+      expect(softOpts).toHaveLength(3);
+      const hotCount = softOpts.filter((o) => o.startsWith('Nóng nực')).length;
+      expect(hotCount).toBe(1);
+    });
+
+    it('6.4 xử lý an toàn Mixed-Arity Fallback & bảo vệ nguyên vẹn nhánh Câu Văn', () => {
+      // Chỉ có 1 thẻ 2 nghĩa + 3 thẻ 1 nghĩa -> mở Tầng C lấy đủ 3 nhiễu không crash
+      const smallMixedDeck = [
+        { term: '好听', definition: 'Nghe hay, dễ nghe', partOfSpeech: 'adj' },
+        { term: '火车', definition: 'Tàu hỏa', partOfSpeech: 'noun' },
+        { term: '机场', definition: 'Sân bay', partOfSpeech: 'noun' },
+        { term: '公共汽车', definition: 'Xe buýt', partOfSpeech: 'noun' }
+      ];
+      const fallbackOpts = OptionsEngine.offline_generateOptions(
+        'Nghe hay, dễ nghe',
+        smallMixedDeck,
+        'zh',
+        'word',
+        3,
+        false
+      );
+      expect(fallbackOpts).toHaveLength(3);
+      expect(new Set(fallbackOpts)).toEqual(new Set(['Tàu hỏa', 'Sân bay', 'Xe buýt']));
+
+      // Nhánh Câu Văn: giữ nguyên mệnh đề có dấu phẩy
       const sentenceDeck = [
+        { term: '如果下雨，我就待在家里。', definition: 'Nếu trời mưa, tôi sẽ ở nhà.' },
+        { term: '今天很冷，你要多穿衣服。', definition: 'Hôm nay rất lạnh, bạn nên mặc nhiều áo.' },
+        { term: '因为太忙，他没去参加会议。', definition: 'Vì quá bận, anh ấy không đi họp.' },
+        { term: '虽然很累，但是我们都很开心。', definition: 'Tuy rất mệt, nhưng chúng tôi đều vui.' }
+      ];
+      const sentOpts = OptionsEngine.offline_generateOptions(
+        'Nếu trời mưa, tôi sẽ ở nhà.',
+        sentenceDeck,
+        'zh',
+        'sentence',
+        3,
+        false
+      );
+      expect(sentOpts).toHaveLength(3);
+      sentOpts.forEach((s) => {
+        expect(s).toContain(',');
+      });
+    });
+
+    it('6.5 Vỏ Facade gameOfflineEngine.js (Ver 2.0) bảo toàn 100% 9 exports gốc', () => {
+      expect(typeof splitVocabMeanings).toBe('function');
+      expect(GameOfflineEngine).toBeTruthy();
+      expect(GameAlgoEngine).toBeTruthy();
+      expect(GameAlgoDefault).toBe(GameAlgoEngine);
+      expect(OptionsEngine).toBe(GameAlgoEngine.OptionsEngine);
+      expect(DistortionEngine).toBe(GameAlgoEngine.DistortionEngine);
+      expect(ClozeEngine).toBe(GameAlgoEngine.ClozeEngine);
+      expect(ScrambleNoiseEngine).toBe(GameAlgoEngine.ScrambleNoiseEngine);
+      expect(OddOneOutEngine).toBe(GameAlgoEngine.OddOneOutEngine);
+      expect(typeof GameOfflineEngine._getMasterPool).toBe('function');
+      expect(typeof GameOfflineEngine.offline_generateOptions).toBe('function');
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // 7. KIẾN TRÚC DECK-FIRST, RAM MIRROR 0ms, BÙ METADATA & DUAL-SIGNATURE O(9)
+  // --------------------------------------------------------------------------
+  describe('7. Kiến trúc Deck-First Fallback & Cầu nối RAM Mirror 0ms (Ver 2.0)', () => {
+    beforeEach(() => {
+      clearMasterDataCache();
+      if (typeof localStorage !== 'undefined') localStorage.clear();
+    });
+
+    afterEach(() => {
+      clearMasterDataCache();
+      if (typeof localStorage !== 'undefined') localStorage.clear();
+    });
+
+    it('7.1 cách ly Deck-First 100% trên bộ thẻ đủ dùng & hóa giải bẫy needed + 4', () => {
+      // Nạp 6 thẻ HSK 6 vào RAM Mirror
+      const masterHsk6Cards = [
+        { term: '宏观', definition: 'Vĩ mô', partOfSpeech: 'noun', topic: 'Economy', level: 'zh_level_6' },
+        { term: '微观', definition: 'Vi mô', partOfSpeech: 'noun', topic: 'Economy', level: 'zh_level_6' },
+        { term: '通货', definition: 'Tiền tệ', partOfSpeech: 'noun', topic: 'Economy', level: 'zh_level_6' },
+        { term: '预算', definition: 'Ngân sách', partOfSpeech: 'noun', topic: 'Economy', level: 'zh_level_6' },
+        { term: '赤字', definition: 'Thâm hụt', partOfSpeech: 'noun', topic: 'Economy', level: 'zh_level_6' },
+        { term: '关税', definition: 'Thuế quan', partOfSpeech: 'noun', topic: 'Economy', level: 'zh_level_6' }
+      ];
+      setMasterDataCache('fc_master_data_zh_vocab', { zh_level_6: masterHsk6Cards });
+
+      // Bộ thẻ đang chơi (HSK 2) có 1 đáp án đúng + 4 thẻ nhiễu 1 nghĩa
+      const activeDeck = [
+        { term: '票', definition: 'Vé', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
+        { term: '火车', definition: 'Tàu hỏa', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
+        { term: '机场', definition: 'Sân bay', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
+        { term: '公共汽车', definition: 'Xe buýt', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
+        { term: '地铁', definition: 'Tàu điện', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' }
+      ];
+      const deckDefSet = new Set(['Tàu hỏa', 'Sân bay', 'Xe buýt', 'Tàu điện']);
+
+      // Xin 3 nhiễu -> 100% thuần activeDeck, 0 lọt thẻ HSK 6 từ RAM Mirror
+      const opts3 = OptionsEngine.offline_generateOptions('Vé', activeDeck, 'zh', 'word', 3, false);
+      expect(opts3).toHaveLength(3);
+      opts3.forEach((opt) => {
+        expect(deckDefSet.has(opt)).toBe(true);
+      });
+
+      // Mô phỏng bẫy `needed + 4 = 7` của quizQuestionFactory.js:
+      // 4 phần tử đầu tiên BẮT BUỘC phải giữ bất biến thứ tự 100% từ activeDeck!
+      const opts7 = OptionsEngine.offline_generateOptions('Vé', activeDeck, 'zh', 'word', 7, false);
+      expect(opts7).toHaveLength(7);
+      opts7.slice(0, 4).forEach((opt) => {
+        expect(deckDefSet.has(opt)).toBe(true);
+      });
+    });
+
+    it('7.2 cứu hộ RAM Mirror cho Sổ tay siêu nhỏ (2 thẻ) theo Chốt 2.1 & chống Homograph Self-Distraction', () => {
+      setMasterDataCache('fc_master_data_zh_vocab', {
+        zh_level_2: [
+          // Bẫy Homograph trùng term '票' đã có trong Sổ tay nhưng khác nghĩa -> PHẢI BỊ LOẠI
+          { term: '票', definition: 'Phiếu bầu, chứng từ', partOfSpeech: 'noun', level: 'zh_level_2' },
+          // 3 thẻ thật 2 nghĩa trong RAM Mirror để cứu Sổ tay chống lộ đáp án 3-chọi-1
+          { term: '漂亮', definition: 'Xinh đẹp, đẹp đẽ', partOfSpeech: 'adj', level: 'zh_level_2' },
+          { term: '便宜', definition: 'Rẻ tiền, giá rẻ', partOfSpeech: 'adj', level: 'zh_level_2' },
+          { term: '清楚', definition: 'Rõ ràng, minh bạch', partOfSpeech: 'adj', level: 'zh_level_2' }
+        ]
+      });
+
+      const tinyNotebook = [
+        { term: '好听', definition: 'Nghe hay, dễ nghe' },
+        { term: '票', definition: 'Vé' }
+      ];
+
+      // Kiểm tra partitionCardPools đã chặn tuyệt đối homograph '票' từ masterOnlyCards
+      const partitioned = partitionCardPools(tinyNotebook, 'zh', 'vocab');
+      expect(partitioned.masterOnlyCards.some((c) => c.term === '票')).toBe(false);
+
+      // Hỏi thẻ 2 nghĩa trên Sổ tay 2 thẻ -> Chốt 2.1 lấy đúng 3 thẻ thật 2 nghĩa từ RAM Mirror
+      // (không bị rơi về "Quả táo / Con mèo", không dính 'Phiếu bầu, chứng từ', không lộ 3-chọi-1)
+      const rescuedOpts = OptionsEngine.offline_generateOptions(
+        'Nghe hay, dễ nghe',
+        tinyNotebook,
+        'zh',
+        'word',
+        3,
+        false
+      );
+      expect(rescuedOpts).toHaveLength(3);
+      expect(rescuedOpts).not.toContain('Phiếu bầu, chứng từ');
+      expect(rescuedOpts).not.toContain('Quả táo');
+      expect(new Set(rescuedOpts)).toEqual(
+        new Set(['Xinh đẹp, đẹp đẽ', 'Rẻ tiền, giá rẻ', 'Rõ ràng, minh bạch'])
+      );
+    });
+
+    it('7.3 resolveEnrichedAnchorCard bù metadata Sổ tay bất biến, inferDeckLevelSet & OddOneOut Deck-First', () => {
+      const rawNotebookCard = { term: '飞机', definition: 'Máy bay' };
+      const masterLookup = [
         {
-          term: 'If it rains tomorrow, I will stay at home.',
-          definition: 'Nếu ngày mai trời mưa, tôi sẽ ở nhà.'
-        },
-        {
-          term: 'When she arrived at the station, the train had already left.',
-          definition: 'Khi cô ấy tới nhà ga, chuyến tàu đã rời đi rồi.'
-        },
-        {
-          term: 'Although he was tired, he finished all his homework.',
-          definition: 'Mặc dù anh ấy mệt, anh ấy vẫn làm xong hết bài tập.'
-        },
-        {
-          term: 'Because the weather is nice, we are going to the park.',
-          definition: 'Bởi vì thời tiết đẹp, chúng tôi sẽ đi công viên.'
+          term: '飞机',
+          definition: 'Máy bay',
+          partOfSpeech: 'noun',
+          topic: 'Transport',
+          level: 'zh_level_2'
         }
       ];
 
-      const sentenceRes = GameOfflineEngine.offline_generateOptions(
-        sentenceDeck[0].definition,
-        sentenceDeck,
-        'en',
-        'sentence',
-        3,
-        false,
-        false
+      const enriched = resolveEnrichedAnchorCard('Máy bay', false, [rawNotebookCard], masterLookup);
+      expect(enriched.partOfSpeech).toBe('noun');
+      expect(enriched.topic).toBe('Transport');
+      expect(enriched.level).toBe('zh_level_2');
+      // Tuyệt đối bất biến — không mutate thẻ Sổ tay gốc
+      expect(/** @type {any} */ (rawNotebookCard).partOfSpeech).toBeUndefined();
+
+      // Suy luận cấp độ đại diện của bộ thẻ
+      const inferredLevels = inferDeckLevelSet(
+        [
+          { term: 'a', level: 'zh_level_2' },
+          { term: 'b', level: 'zh_level_2' },
+          { term: 'c', level: 'zh_level_1' }
+        ],
+        1
       );
-      expect(sentenceRes).toHaveLength(3);
-      for (const s of sentenceRes) {
-        expect(s).toContain(',');
+      expect(inferredLevels.has('zh_level_2')).toBe(true);
+      expect(inferredLevels.size).toBe(1);
+
+      // OddOneOut Deck-First: bộ thẻ đủ 3+1 giữ 100% trong deck (không lọt RAM Mirror)
+      setMasterDataCache('fc_master_data_en_vocab', {
+        en_level_6: [
+          { term: 'macroeconomics', definition: 'kinh tế vĩ mô', partOfSpeech: 'noun' },
+          { term: 'jurisdiction', definition: 'thẩm quyền', partOfSpeech: 'noun' },
+          { term: 'procrastinate', definition: 'trì hoãn', partOfSpeech: 'verb' }
+        ]
+      });
+
+      const sufficientDeck = [
+        { term: 'cat', definition: 'mèo', partOfSpeech: 'noun' },
+        { term: 'dog', definition: 'chó', partOfSpeech: 'noun' },
+        { term: 'bird', definition: 'chim', partOfSpeech: 'noun' },
+        { term: 'run', definition: 'chạy', partOfSpeech: 'verb' }
+      ];
+      const deckOddRes = OddOneOutEngine.offline_generate(sufficientDeck, 'en');
+      expect(deckOddRes.oddWord).toBe('run');
+      expect(new Set(deckOddRes.words)).toEqual(new Set(['cat', 'dog', 'bird', 'run']));
+
+      // OddOneOut RAM Mirror Fallback: Sổ tay chỉ có 2 danh từ -> mượn RAM Mirror thay vì isFallback
+      const tinyOddDeck = [
+        { term: 'cat', definition: 'mèo', partOfSpeech: 'noun' },
+        { term: 'dog', definition: 'chó', partOfSpeech: 'noun' }
+      ];
+      const rescuedOddRes = OddOneOutEngine.offline_generate(tinyOddDeck, 'en');
+      expect(rescuedOddRes.isFallback).toBeFalsy();
+      expect(rescuedOddRes.words).toContain('cat');
+      expect(rescuedOddRes.words).toContain('dog');
+      expect(rescuedOddRes.oddWord).toBe('procrastinate');
+    });
+
+    it('7.4 Dual-Signature O(9) phát hiện cả mutate tại chỗ & giữ Pure Read-Only (0 ghi ngược RAM Mirror)', () => {
+      // 7.4a: Zero-Stale kể cả khi mảng cấp độ trong RAM Mirror bị mutate tại chỗ
+      const liveMasterObj = {
+        zh_level_1: [{ term: '水', definition: 'Nước' }]
+      };
+      setMasterDataCache('fc_master_data_zh_vocab', liveMasterObj);
+
+      const firstRead = getMasterPool('zh', 'vocab');
+      expect(firstRead).toHaveLength(1);
+
+      // Mutate tại chỗ không đổi tham chiếu `liveMasterObj`
+      liveMasterObj.zh_level_1.push({ term: '火', definition: 'Lửa' });
+
+      const secondRead = getMasterPool('zh', 'vocab');
+      expect(secondRead).toHaveLength(2);
+      expect(secondRead.some((c) => c.term === '火')).toBe(true);
+
+      // 7.4b: Pure Read-Only — đọc fallback từ localStorage tuyệt đối KHÔNG ghi ngược lên RAM Mirror
+      clearMasterDataCache();
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(
+          'fc_master_data_en_vocab',
+          JSON.stringify({
+            en_level_1: [{ term: 'sun', definition: 'Mặt trời' }]
+          })
+        );
       }
+
+      const legacyPool = getMasterPool('en', 'vocab');
+      expect(legacyPool.some((c) => c.term === 'sun')).toBe(true);
+      expect(hasMasterDataCache('fc_master_data_en_vocab')).toBe(false);
     });
   });
 });
