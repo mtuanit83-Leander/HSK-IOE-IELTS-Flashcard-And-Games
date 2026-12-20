@@ -3,8 +3,8 @@
 ============================================================
 🛡️  FLASHCARD-3D RADAR AUDIT HOÀN TẤT
 ============================================================
-📁 Tổng số tệp đã quét : 167 files (src/)
-⏱️  Thời gian quét      : 657 ms
+📁 Tổng số tệp đã quét : 173 files (src/)
+⏱️  Thời gian quét      : 483 ms
 🔴 CRITICAL            : 0
 🟠 HIGH                : 0
 🟡 MEDIUM              : 0
@@ -66,7 +66,7 @@
  ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 6. useDeckCycleTracker.js & quizPayloadNormalizer.js (Deck Cycle & Anti-Cheat) > advanceDeckCycleState chặn tuyệt đối 3 lớp (RetryBag 30% · _isRescued · ai_pure) và hỗ trợ đa cặp Match
  ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 6. useDeckCycleTracker.js & quizPayloadNormalizer.js (Deck Cycle & Anti-Cheat) > createInitialCycleProgress khôi phục an toàn savedCycle và tự mở vòng mới khi bộ thẻ bị thu gọn
  ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 6. useDeckCycleTracker.js & quizPayloadNormalizer.js (Deck Cycle & Anti-Cheat) > normalizeExamQuizPayload bảo toàn _fromRetryBag và appendCardToDeckEndSafe đẩy thẻ thoát ngang về cuối deck an toàn
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 5. QueueEngine — Khởi tạo & Hủy sạch không rò rỉ > createQueueCoordinator khởi tạo, nạp thử và destroy() an toàn 1207ms
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 5. QueueEngine — Khởi tạo & Hủy sạch không rò rỉ > createQueueCoordinator khởi tạo, nạp thử và destroy() an toàn 1210ms
  ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity > 6.1 xử lý chuẩn xác trọn bộ 7 ca biên ngôn ngữ Việt/CJK trong splitVocabMeanings
  ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity > 6.2 phân tầng Two-Tier Same-Arity (1-vs-1 & 2-vs-2) và giữ nguyên c.definition gốc
  ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity > 6.3 Trạm gác Meaning-Atom cấm trùng nghĩa đơn với đáp án đúng & ưu tiên lọc mềm giữa các nhiễu
@@ -103,11 +103,26 @@
  ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 8. Cầu nối FcDB & Atomic Retry Puller (src/services/db.js Ver 1.1) > gắn đầy đủ cầu nối window.FcDB, window.pullRetryCardWithLock và hỗ trợ alias FcDB.del()
  ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 8. Cầu nối FcDB & Atomic Retry Puller (src/services/db.js Ver 1.1) > vận hành an toàn trên jsdom/Vitest (không có indexedDB) khi gọi CRUD
  ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 8. Cầu nối FcDB & Atomic Retry Puller (src/services/db.js Ver 1.1) > pullRetryCardWithLock trả null với túi rỗng/sai kiểu và rút đúng thẻ bằng tham chiếu trực tiếp
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > phân loại compact_vocab và bảo vệ nét chữ Hán ngắn (顾客) trên Mobile & Desktop
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > bảo vệ cỡ chữ Hán ở đáp án khi bật Chế độ Đảo ngược (isReverse = true)
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > nhận diện đúng vocab_extended cho từ vựng 2 nghĩa dài (29–55 ký tự)
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > nhận diện sentence_medium và bật isLandscapeSingleCol khi đáp án vượt 48 ký tự
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > chuyển lưới 1 cột trên Tablet dọc (lg:grid-cols-2) cho sentence_long 81–125 ký tự
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > ép 1 cột xuyên suốt mọi thiết bị (grid-cols-1) cho câu siêu dài > 125 ký tự
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > khóa sàn đọc tối thiểu >= 13px (0.8125rem) ngay cả khi settings cực nhỏ
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > căn trên (items-start) khi isChecking=true và căn giữa câu hỏi khi gameMode=listen
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > trả về bảng màu Tailwind tĩnh hợp lệ và fallback an toàn về blue
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > chuẩn hóa khóa Sổ tay đồng nhất giữa Unicode NFD và NFC
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > định dạng mượt bộ đếm ngược thập phân và kẹp số âm về 0.0s
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > kiểm tra hasWrongIndex tương thích cả Set, Array lẫn null/undefined
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > chuẩn hóa timeLimit theo danh sách VALID_TIME_LIMITS
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > định dạng nhãn Level chuẩn hóa cả chuỗi đơn lẫn Multi-Select Array Armor
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > lưu và đọc lại cấu hình Quiz an toàn qua safeLocalStorageSet / safeJsonParse
 
- Test Files  4 passed (4)
-      Tests  82 passed (82)
-   Start at  22:17:30
-   Duration  15.19s (transform 1.39s, setup 0ms, collect 3.21s, tests 1.90s, environment 26.41s, prepare 2.11s)
+ Test Files  5 passed (5)
+      Tests  97 passed (97)
+   Start at  00:22:59
+   Duration  13.44s (transform 1.71s, setup 0ms, collect 3.43s, tests 2.22s, environment 25.85s, prepare 2.34s)
 
 
 [STDERR]
@@ -136,7 +151,7 @@ lucide-react  package.json:15:6
 Unlisted binaries (1)
 eslint  package.json
 Unused exports (148)
-default                                            variable  src/App.jsx:745:16                                         
+default                                            variable  src/App.jsx:764:16                                         
 TopicSelector                                                src/components/common/Controls.jsx:900:14                  
 default                                            class     src/components/common/ErrorBoundary.jsx:59:16              
 default                                            variable  src/components/common/GlobalLoadingScreen.jsx:100:16       
@@ -176,16 +191,16 @@ mergePendingDeckFromCoordinator                              src/features/games/
 calculateGameScore                                           src/features/games/common/gameHelpers.js:787:14            
 GameHelpers                                                  src/features/games/common/gameHelpers.js:953:14            
 default                                            variable  src/features/games/common/gameHelpers.js:979:16            
-ConfirmExitModal                                             src/features/games/common/GameSharedUI.jsx:201:14          
-SourceAndAmmoBadges                                          src/features/games/common/GameSharedUI.jsx:250:14          
-GameResultFooter                                             src/features/games/common/GameSharedUI.jsx:310:14          
-GameSummaryScreen                                            src/features/games/common/GameSharedUI.jsx:420:14          
-ResumeSessionBanner                                          src/features/games/common/GameSharedUI.jsx:507:14          
-GrammarTrapSelector                                          src/features/games/common/GameSharedUI.jsx:564:14          
-SourceModeSelector                                           src/features/games/common/GameSharedUI.jsx:636:14          
-GameTopHUD                                                   src/features/games/common/GameSharedUI.jsx:780:14          
-GameSharedUI                                                 src/features/games/common/GameSharedUI.jsx:881:14          
-default                                            variable  src/features/games/common/GameSharedUI.jsx:897:16          
+ConfirmExitModal                                             src/features/games/common/GameSharedUI.jsx:221:14          
+SourceAndAmmoBadges                                          src/features/games/common/GameSharedUI.jsx:270:14          
+GameResultFooter                                             src/features/games/common/GameSharedUI.jsx:335:14          
+GameSummaryScreen                                            src/features/games/common/GameSharedUI.jsx:445:14          
+ResumeSessionBanner                                          src/features/games/common/GameSharedUI.jsx:532:14          
+GrammarTrapSelector                                          src/features/games/common/GameSharedUI.jsx:589:14          
+SourceModeSelector                                           src/features/games/common/GameSharedUI.jsx:661:14          
+GameTopHUD                                                   src/features/games/common/GameSharedUI.jsx:812:14          
+GameSharedUI                                                 src/features/games/common/GameSharedUI.jsx:913:14          
+default                                            variable  src/features/games/common/GameSharedUI.jsx:929:16          
 default                                            variable  src/features/games/FillBlankGame.jsx:317:16                
 default                                            variable  src/features/games/FillBlankUI.jsx:1443:16                 
 default                                            variable  src/features/games/GameMenu.jsx:977:16                     
@@ -202,7 +217,7 @@ default                                            variable  src/features/games/
 stripPronunciationMarkers                                    src/features/games/PronunciationUI.jsx:189:14              
 default                                            variable  src/features/games/PronunciationUI.jsx:1252:16             
 default                                            variable  src/features/games/QuizGame.jsx:1144:16                    
-default                                            variable  src/features/games/QuizUI.jsx:1634:16                      
+default                                                      src/features/games/QuizUI.jsx:34:16                        
 default                                            variable  src/features/games/ReadingGame.jsx:206:16                  
 default                                                      src/features/games/ReadingUI.jsx:1096:16                   
 default                                            variable  src/features/games/ScrambleGame.jsx:1471:16                
@@ -284,7 +299,7 @@ generateQuizQuestion                HelpersModule            src/utils/helpers.j
 parseSrsTime                        HelpersModule            src/utils/helpers.js:857:14                                
 generateTrickyVariant               HelpersModule            src/utils/helpers.js:942:14                                
 default                                            variable  src/utils/memoryManager.js:134:16                          
-Duplicate exports (74)
+Duplicate exports (73)
 App|default                                                    src/App.jsx                                              
 TopicSelectorDropdown|TopicSelector                            src/components/common/Controls.jsx                       
 ErrorBoundary|default                                          src/components/common/ErrorBoundary.jsx                  
@@ -332,7 +347,6 @@ OddOneOutPlayScreen|default                                    src/features/game
 PronunciationGame|default                                      src/features/games/PronunciationGame.jsx                 
 PronunciationPlayScreen|default                                src/features/games/PronunciationUI.jsx                   
 QuizGame|default                                               src/features/games/QuizGame.jsx                          
-GamePlayScreen|default                                         src/features/games/QuizUI.jsx                            
 ReadingGame|default                                            src/features/games/ReadingGame.jsx                       
 ScrambleGame|default                                           src/features/games/ScrambleGame.jsx                      
 ScramblePlayScreen|default                                     src/features/games/ScrambleUI.jsx                        

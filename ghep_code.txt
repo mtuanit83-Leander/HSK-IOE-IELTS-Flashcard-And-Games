@@ -1,3066 +1,1973 @@
-/* ==================== START FILE: src/engines/ai/aiLanguageGuard.js ==================== */
+/* ==================== START FILE: src/features/games/quiz/QuizPlayChrome.jsx ==================== */
 // ============================================================================
-// FILE: src/engines/ai/aiLanguageGuard.js
-// NGUỒN GỐC: Tầng 3 (Engines/AI) — Giải phẫu src/engines/gameAiEngine.js
+// FILE: src/features/games/quiz/QuizPlayChrome.jsx
+// NGUỒN GỐC: Tầng 5 (Features/Games/Quiz — Giải phẫu từ QuizUI.jsx)
 // PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 09:10 (GMT+7)
-// NHIỆM VỤ: Mô-đun lõi kiểm định ngôn ngữ 2 chiều (EN / ZH / VI), nhận diện
-//           ngôn ngữ gốc 4 tầng, chuẩn hóa cấp độ/chủ đề (Array Armor),
-//           đo hình thái ngoại ngữ & dấu câu kết thúc, định tuyến Micro-Prompt
-//           mờ khóa ngôn ngữ và giải mã phản hồi JSON an toàn cho cụm
-//           `src/engines/ai/*`. (0 export default thừa, Cycle-free DAG).
+// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 23:48 (GMT+7)
+// NHIỆM VỤ: Chứa 3 khối khung viền & lớp phủ của màn chơi Trắc Nghiệm:
+//           1. `QuizPlayOverlays`: Dialog A11y xác nhận thoát sớm (cảnh báo
+//              án phạt +1 sai khi câu đã lộ đề), Toast Cơ hội thứ 2, Toast
+//              Hết giờ và Lớp phủ Tạm dừng.
+//           2. `QuizPlayHeader`: Thanh HUD đỉnh Height-Aware (`.game-play-header-bar`),
+//              cô lập hoàn toàn nhịp đếm ngược `timeLeft` (1 lần/giây).
+//           3. `QuizPlayFooter`: Thanh điều khiển đáy Flex chống đè trên 360px
+//              (`.game-play-footer`, `.game-play-footer-btn`, `.pb-safe`), cô lập
+//              hoàn toàn nhịp `resultTimer` (10 lần/giây) & `isResultPaused` khỏi
+//              khung câu hỏi và lưới đáp án (bảo vệ mượt khung hình Sony XA1).
+//           Tuân thủ Cycle-free DAG (`0` `export default` thừa — sạch `tsc` & `Knip`).
 // ============================================================================
 
-import { parseAiJson } from '../../utils/helpers.js';
-import { IoeDataEngine } from '../pedagogyEngine.js';
-import { MICRO_PROMPTS } from '../microPrompts.js';
-
-/** @type {any} */
-const SafeIoeDataEngine = IoeDataEngine;
-
-/** @type {any} */
-const SafeMicroPrompts = MICRO_PROMPTS;
+import React from 'react';
+import { Icons } from '@/components/common/Icons';
+import { getTimerColor } from '../common/gameHelpers';
+import { formatResultCountdown } from './quizUiHelpers';
 
 // ============================================================================
-// 1. BẢNG ÁNH XẠ & BIỂU THỨC CHÍNH QUY TƯỜNG LỬA NGÔN NGỮ
-// ============================================================================
-
-// Bảng ánh xạ mã cấp độ cũ (legacy) sang mã cấp độ 9 tầng hiện hành
-/** @type {Record<string, string>} */
-const OLD_TO_NEW_LEVEL_MAP = {
-  level_1_kiddie: 'en_level_1',
-  level_2_junior_basic: 'en_level_2',
-  level_3_junior_advanced: 'en_level_3',
-  level_4_discovery_basic: 'en_level_4',
-  level_5_discovery_advanced: 'en_level_5',
-  level_6_pre_ielts: 'en_level_6',
-  level_7_breakthrough: 'en_level_7',
-  level_8_academic: 'en_level_8',
-  level_9_expert: 'en_level_9'
-};
-
-// Phát hiện ký tự chữ Hán (CJK Unified Ideographs)
-const HANZI_REGEX = /[\u4e00-\u9fff]/;
-
-// Phát hiện dấu tiếng Việt đặc trưng
-const VI_DIACRITIC_REGEX =
-  /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
-
-// Nguyên âm Pinyin có dấu thanh điệu (luôn cấm trong đáp án Tiếng Trung & Tiếng Việt)
-const PINYIN_TONE_REGEX =
-  /[āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜüĀÁǍÀĒÉĚÈĪÍǏÌŌÓǑÒŪÚǓÙǕǗǙǛÜ]/;
-
-// Cặp ngoặc đơn (ASCII hoặc Fullwidth) chứa chữ Latin/Pinyin dạng chú thích (VD: "T恤 (T xù)")
-const CHINESE_PAREN_LATIN_REGEX =
-  /[（(][^）)]*[a-zA-ZāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜüĀÁǍÀĒÉĚÈĪÍǏÌŌÓǑÒŪÚǓÙǕǗǙǛÜ][^）)]*[）)]/;
-
-// Chữ Latin ASCII thông thường
-const ASCII_LATIN_REGEX = /[a-zA-Z]/;
-
-// Tường lửa Tiếng Anh: chặn ký tự IPA chuẩn, dấu trọng âm/trường âm IPA và ký tự backslash
-const ENGLISH_IPA_CHAR_REGEX = /[\\əæθʃʒðŋɑɔʊʌɛɪˈˌː]/;
-const ENGLISH_BRACKET_REGEX = /\[[^\]]*\]/;
-
-// Chặn cụm phiên âm nằm giữa 2 dấu gạch chéo /.../ (bao gồm "/in time/", "(/buk/)")
-// nhưng KHÔNG chặn oan "and/or", "he/she", "24/7", "in / on / at"
-const ENGLISH_SLASH_PHONETIC_REGEX =
-  /(?:^|[\s(])\/[^\s/](?:[^/]{0,38}[^\s/])?\/(?:[\s).,;!?]|$)/;
-
-// Ký tự dấu câu ở 2 đầu token dùng khi so sánh khử trùng lặp (export cho aiWordGamesEngine)
-export const EDGE_PUNCTUATION_REGEX = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
-
-// Bộ dấu vân tay hình thái đặc trưng Tiếng Anh (chống bắt nhầm Tiếng Việt không dấu)
-const EN_NON_VI_LETTER_REGEX = /[fjwz]/i;
-const EN_DOUBLE_CONSONANT_REGEX = /([bcdfghjklmnpqrstvwxyz])\1/i;
-const EN_ONSET_CLUSTER_REGEX =
-  /^(?:str|spr|scr|spl|thr|shr|bl|br|cl|cr|dr|fl|fr|gl|gr|pl|pr|sc|sk|sl|sm|sn|sp|st|sw|tw|wr|kn|sh|wh|dw|sq|ps)/i;
-const EN_SUFFIX_REGEX =
-  /(?:tion|sion|ment|ness|able|ible|ful|less|ous|ive|ity|ing|ied|ily|ism|ist|ize|ise|ship|hood|ward|ence|ance|ary|ory|ery|ical|ual|ally)$/i;
-const EN_MULTI_SYLLABLE_REGEX = /[aeiouy]+[bcdfghjklmnpqrstvwxz]+[aeiouy]/i;
-const EN_NON_VI_CODA_REGEX = /(?:[bdfklqrsvwxz]|[^n]g|[^cn]h)$/i;
-
-const EN_FUNCTION_WORDS = new Set([
-  'the',
-  'this',
-  'that',
-  'these',
-  'those',
-  'are',
-  'was',
-  'were',
-  'been',
-  'being',
-  'have',
-  'has',
-  'had',
-  'does',
-  'did',
-  'will',
-  'would',
-  'shall',
-  'should',
-  'could',
-  'might',
-  'must',
-  'for',
-  'with',
-  'from',
-  'about',
-  'into',
-  'over',
-  'after',
-  'under',
-  'between',
-  'through',
-  'without',
-  'because',
-  'although',
-  'however',
-  'someone',
-  'something',
-  'anything',
-  'everything',
-  'nothing',
-  'very',
-  'really',
-  'often',
-  'always',
-  'never',
-  'usually',
-  'sometimes',
-  'here',
-  'there',
-  'where',
-  'when',
-  'what',
-  'which',
-  'who',
-  'whom',
-  'whose',
-  'why',
-  'how',
-  'and',
-  'but',
-  'not',
-  'she',
-  'they',
-  'his',
-  'her',
-  'its',
-  'their',
-  'our',
-  'your',
-  'him',
-  'them',
-  'out',
-  'off',
-  'down',
-  'onto',
-  'upon',
-  'before',
-  'during',
-  'while',
-  'since',
-  'until',
-  'every',
-  'each',
-  'many',
-  'much',
-  'more',
-  'most',
-  'some',
-  'any',
-  'few',
-  'other',
-  'another',
-  'such',
-  'only',
-  'just',
-  'also',
-  'too',
-  'still',
-  'already',
-  'yet'
-]);
-
-// Từ vay mượn hợp lệ trong Tiếng Việt (miễn trừ khỏi kiểm định sao chép nguyên bản)
-export const VI_LOAN_EXEMPTIONS = new Set([
-  'cafe',
-  'piano',
-  'video',
-  'radio',
-  'karaoke',
-  'taxi',
-  'internet',
-  'camera',
-  'sofa',
-  'pizza',
-  'bus',
-  'bar',
-  'club',
-  'film',
-  'game',
-  'golf',
-  'hotel',
-  'menu',
-  'metro',
-  'moto',
-  'oto',
-  'pate',
-  'salad',
-  'show',
-  'spa',
-  'stress',
-  'tennis',
-  'tv',
-  'usb',
-  'visa',
-  'wifi',
-  'yoga'
-]);
-
-// ============================================================================
-// 2. CHUẨN HÓA UNICODE, HÌNH THÁI NGOẠI NGỮ & DẤU CÂU
+// 1. LỚP PHỦ DIALOG THOÁT SỚM, TOAST THÔNG BÁO & TẠM DỪNG (QUIZ PLAY OVERLAYS)
 // ============================================================================
 
 /**
- * Chuẩn hóa chuỗi để so sánh độc bản chuẩn xác (Unicode NFC + gom khoảng trắng + thường hóa).
- * @param {any} str
+ * Hiển thị các lớp phủ nổi trên màn chơi Trắc Nghiệm (Modal thoát sớm, Toast, Pause).
+ * @param {Object} props
+ * @param {boolean} [props.showConfirmEnd=false]
+ * @param {boolean} [props.isCurrentExposedUnanswered=false]
+ * @param {(() => void) | undefined} [props.onCancelEnd=undefined]
+ * @param {(() => void) | undefined} [props.onConfirmEnd=undefined]
+ * @param {boolean} [props.showChanceToast=false]
+ * @param {string | null} [props.feedbackType=null]
+ * @param {boolean} [props.isPaused=false]
+ * @param {(() => void) | undefined} [props.onPause=undefined]
+ * @param {((key: string) => string) | undefined} [props.t=undefined]
+ * @param {Record<string, string>} [props.theme={}]
+ */
+export const QuizPlayOverlays = ({
+  showConfirmEnd = false,
+  isCurrentExposedUnanswered = false,
+  onCancelEnd = undefined,
+  onConfirmEnd = undefined,
+  showChanceToast = false,
+  feedbackType = null,
+  isPaused = false,
+  onPause = undefined,
+  t = undefined,
+  theme = {}
+}) => {
+  return (
+    <>
+      {/* POPUP XÁC NHẬN THOÁT GAME (A11y Dialog + Backdrop + Cảnh báo kỷ luật +1 sai) */}
+      {showConfirmEnd && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="quiz-confirm-end-title"
+          onClick={onCancelEnd}
+          className="absolute inset-0 z-[100] bg-black/40 backdrop-blur-sm flex items-center justify-center animate-in fade-in p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white p-5 sm:p-6 rounded-2xl shadow-2xl max-w-sm w-full text-center border-2 border-red-100 flex flex-col items-center"
+          >
+            <div className="w-14 h-14 sm:w-16 sm:h-16 bg-red-100 text-red-500 rounded-full flex items-center justify-center mb-3 sm:mb-4">
+              <Icons.AlertCircle size={30} />
+            </div>
+            <h3
+              id="quiz-confirm-end-title"
+              className="text-lg sm:text-xl font-black text-gray-800 mb-2"
+            >
+              Kết thúc sớm?
+            </h3>
+            <p className="text-gray-600 text-xs sm:text-sm mb-5 sm:mb-6">
+              {isCurrentExposedUnanswered ? (
+                <>
+                  Câu hỏi hiện tại chưa trả lời xong sẽ bị tính là{' '}
+                  <span className="font-bold text-red-600">trả lời sai (+1)</span> và đặt lại chuỗi
+                  đúng. Bạn có chắc chắn muốn kết thúc?
+                </>
+              ) : (
+                'Kết quả các câu hỏi đã hoàn thành sẽ được tổng kết ngay bây giờ. Bạn có chắc chắn muốn kết thúc?'
+              )}
+            </p>
+            <div className="flex w-full gap-3">
+              <button
+                type="button"
+                onClick={onCancelEnd}
+                className="flex-1 py-2.5 sm:py-3 bg-gray-100 text-gray-700 font-bold text-sm rounded-xl hover:bg-gray-200 transition-colors"
+              >
+                Chơi tiếp
+              </button>
+              <button
+                type="button"
+                onClick={onConfirmEnd}
+                className="flex-1 py-2.5 sm:py-3 bg-red-600 text-white font-bold text-sm rounded-xl hover:bg-red-700 transition-colors shadow-lg shadow-red-200"
+              >
+                Thoát ngay
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TOAST CƠ HỘI THỨ 2 */}
+      {showChanceToast && (
+        <div className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 z-50 animate-in fade-in pointer-events-none">
+          <div className="bg-orange-500 text-white px-5 py-2.5 rounded-full shadow-2xl font-bold text-sm flex items-center gap-2 border-2 border-white whitespace-nowrap">
+            <Icons.AlertCircle size={18} /> {t ? t('secondChance') : 'Cơ hội thứ 2!'}
+          </div>
+        </div>
+      )}
+
+      {/* TOAST HẾT GIỜ */}
+      {feedbackType === 'timeout' && (
+        <div className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 z-50 animate-in fade-in pointer-events-none">
+          <div className="bg-red-500 text-white px-5 py-2.5 rounded-full shadow-2xl font-bold text-sm flex items-center gap-2 border-2 border-white whitespace-nowrap">
+            <Icons.Clock size={18} /> HẾT GIỜ!
+          </div>
+        </div>
+      )}
+
+      {/* MÀN HÌNH TẠM DỪNG */}
+      {isPaused && (
+        <div className="absolute inset-0 z-40 bg-white/60 backdrop-blur-sm flex flex-col items-center justify-center animate-in fade-in">
+          <div className="bg-white p-6 rounded-2xl shadow-2xl border-2 border-gray-100 flex flex-col items-center gap-4">
+            <h3 className="text-xl sm:text-2xl font-black text-gray-700 tracking-widest uppercase">
+              TẠM DỪNG
+            </h3>
+            <button
+              type="button"
+              onClick={onPause}
+              className={`w-16 h-16 rounded-full text-white flex items-center justify-center shadow-lg hover:scale-110 transition-transform ${
+                theme.btn || 'bg-blue-600 hover:bg-blue-700'
+              }`}
+              title="Tiếp tục"
+            >
+              <Icons.Play size={32} fill="currentColor" />
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
+
+// ============================================================================
+// 2. THANH TIÊU ĐỀ HUD ĐỈNH (QUIZ PLAY HEADER — HEIGHT-AWARE & CÔ LẬP TIMER)
+// ============================================================================
+
+/**
+ * Thanh HUD đỉnh gọn nhẹ thích ứng chiều cao màn hình (`<= 740px`, `<= 600px`, Landscape).
+ * @param {Object} props
+ * @param {((key: string) => string) | undefined} [props.t=undefined]
+ * @param {(() => void) | undefined} [props.onBack=undefined]
+ * @param {(() => void) | undefined} [props.onPause=undefined]
+ * @param {boolean} [props.isPaused=false]
+ * @param {number} [props.streak=0]
+ * @param {number} [props.correctCount=0]
+ * @param {number} [props.wrongCount=0]
+ * @param {boolean} [props.timerMode=false]
+ * @param {number} [props.timeLeft=30]
+ * @param {number} [props.totalTime=30]
+ * @param {boolean} [props.isBookmarkLocked=false]
+ * @param {boolean} [props.isQuestionInNotebook=false]
+ * @param {string} [props.gameMode='read']
+ * @param {(() => void) | undefined} [props.onBookmarkQuestion=undefined]
+ */
+export const QuizPlayHeader = ({
+  t = undefined,
+  onBack = undefined,
+  onPause = undefined,
+  isPaused = false,
+  streak = 0,
+  correctCount = 0,
+  wrongCount = 0,
+  timerMode = false,
+  timeLeft = 30,
+  totalTime = 30,
+  isBookmarkLocked = false,
+  isQuestionInNotebook = false,
+  gameMode = 'read',
+  onBookmarkQuestion = undefined
+}) => {
+  return (
+    <div className="flex flex-col bg-white border-b border-gray-200/80 shadow-sm z-10 shrink-0">
+      <div className="game-play-header-bar flex justify-between items-center px-2.5 sm:px-3.5 py-2 sm:py-2.5 gap-2">
+        {/* Cụm trái: Quay lại & Tạm dừng */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className="text-gray-500 hover:text-gray-700 p-1.5 rounded-lg hover:bg-gray-100 transition-colors"
+            title={t ? t('backMenu') : 'Quay lại'}
+          >
+            <Icons.ChevronLeft size={22} className="sm:w-6 sm:h-6" />
+          </button>
+          <button
+            type="button"
+            onClick={onPause}
+            className={`w-8 h-8 flex items-center justify-center rounded-full transition-colors ${
+              isPaused
+                ? 'bg-green-100 text-green-600'
+                : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
+            }`}
+            title={isPaused ? 'Tiếp tục' : 'Tạm dừng'}
+          >
+            {isPaused ? <Icons.Play size={15} fill="currentColor" /> : <Icons.Pause size={15} />}
+          </button>
+        </div>
+
+        {/* Cụm giữa: Streak, Đúng/Sai & Đồng hồ đếm ngược */}
+        <div className="flex items-center gap-2 sm:gap-3 bg-gray-100 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-full shadow-inner text-xs sm:text-sm tabular-nums min-w-0">
+          <div className="flex items-center gap-1 whitespace-nowrap">
+            <span className="text-orange-500 font-bold">🔥 {streak}</span>
+          </div>
+          <span className="text-gray-300 text-xs" aria-hidden="true">
+            |
+          </span>
+          <div className="flex items-center gap-1.5 font-bold whitespace-nowrap">
+            <span className="text-green-600">{correctCount}</span>
+            <span className="text-gray-300">/</span>
+            <span className="text-red-500">{wrongCount}</span>
+          </div>
+          {timerMode && (
+            <>
+              <span className="text-gray-300 text-xs" aria-hidden="true">
+                |
+              </span>
+              <div
+                className={`flex items-center gap-1 font-mono font-bold whitespace-nowrap ${getTimerColor(
+                  timeLeft,
+                  totalTime
+                )}`}
+              >
+                <Icons.Clock size={14} className="sm:w-4 sm:h-4" /> {timeLeft}s
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Cụm phải: Bookmark duy nhất cho câu hỏi chính */}
+        <div className="flex items-center gap-1 shrink-0">
+          {!isBookmarkLocked ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (typeof onBookmarkQuestion === 'function') {
+                  onBookmarkQuestion();
+                }
+              }}
+              className={`p-1.5 sm:p-2 rounded-lg transition-colors ${
+                isQuestionInNotebook
+                  ? 'text-yellow-500 bg-yellow-50 hover:bg-yellow-100'
+                  : 'text-gray-400 hover:text-yellow-500 hover:bg-gray-100'
+              }`}
+              title={
+                isQuestionInNotebook
+                  ? 'Đã lưu trong Sổ tay'
+                  : t
+                  ? t('addToNotebook')
+                  : 'Lưu vào Sổ tay'
+              }
+            >
+              <Icons.Bookmark size={19} fill={isQuestionInNotebook ? 'currentColor' : 'none'} />
+            </button>
+          ) : (
+            <div
+              className="p-1.5 sm:p-2 text-gray-300 opacity-50 cursor-not-allowed"
+              title={
+                gameMode === 'listen'
+                  ? 'Đang ở chế độ Nghe. Trả lời xong mới được lưu!'
+                  : 'Đang ở chế độ hỏi Nghĩa. Trả lời xong mới được lưu!'
+              }
+            >
+              <Icons.Bookmark size={19} />
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// 3. THANH ĐIỀU KHIỂN ĐÁY (QUIZ PLAY FOOTER — CÔ LẬP RESULT TIMER 10HZ)
+// ============================================================================
+
+/**
+ * Thanh điều khiển cố định đáy (Kết thúc / Bỏ qua / Đợi Space / Tiếp theo).
+ * @param {Object} props
+ * @param {(() => void) | undefined} [props.onRequestEnd=undefined]
+ * @param {boolean} [props.isChecking=false]
+ * @param {boolean} [props.isResultPaused=false]
+ * @param {(() => void) | undefined} [props.toggleResultPause=undefined]
+ * @param {number} [props.resultTimer=0]
+ * @param {(() => void) | undefined} [props.onNext=undefined]
+ * @param {boolean} [props.isSkipGuardActive=false]
+ * @param {boolean} [props.isGenerating=false]
+ * @param {number} [props.aiWaitTime=0]
+ * @param {string | null} [props.feedbackType=null]
+ * @param {Record<string, string>} [props.theme={}]
+ * @param {(() => void) | undefined} [props.onSkip=undefined]
+ * @param {boolean} [props.isLocked=false]
+ */
+export const QuizPlayFooter = ({
+  onRequestEnd = undefined,
+  isChecking = false,
+  isResultPaused = false,
+  toggleResultPause = undefined,
+  resultTimer = 0,
+  onNext = undefined,
+  isSkipGuardActive = false,
+  isGenerating = false,
+  aiWaitTime = 0,
+  feedbackType = null,
+  theme = {},
+  onSkip = undefined,
+  isLocked = false
+}) => {
+  const nextBtnColorClass =
+    feedbackType === 'correct'
+      ? 'bg-green-500 hover:bg-green-600'
+      : theme.btn || 'bg-blue-600 hover:bg-blue-700';
+  const isNextHardDisabled = isGenerating || aiWaitTime > 0;
+  const isNextDisabled = isNextHardDisabled || isSkipGuardActive;
+
+  return (
+    <div className="game-play-footer w-full p-2.5 sm:p-3.5 bg-white border-t border-gray-200 shrink-0 flex items-center justify-between gap-2 sm:gap-3 z-10 pb-safe shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)]">
+      <button
+        type="button"
+        onClick={onRequestEnd}
+        className="shrink-0 text-red-500 hover:text-red-700 font-bold text-xs flex items-center gap-1 transition-colors px-2 py-2 hover:bg-red-50 rounded-lg"
+        title="Kết thúc"
+      >
+        <Icons.X size={16} /> <span className="hidden sm:inline">Kết thúc</span>
+      </button>
+
+      <div className="flex-1 min-w-0 flex justify-center sm:justify-end max-w-md ml-auto">
+        {isChecking ? (
+          <div className="w-full flex gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => toggleResultPause && toggleResultPause()}
+              title={
+                isResultPaused
+                  ? 'Nhấn Space để tiếp tục đếm ngược'
+                  : 'Nhấn Space để tạm giữ màn hình kết quả'
+              }
+              className={`game-play-footer-btn flex-1 py-2.5 sm:py-3.5 px-2 font-bold text-xs sm:text-sm rounded-xl border-2 transition-all flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap tabular-nums ${
+                isResultPaused
+                  ? 'bg-yellow-50 text-yellow-700 border-yellow-300 shadow-inner'
+                  : 'bg-white text-gray-500 hover:bg-gray-50 border-gray-200'
+              }`}
+            >
+              {isResultPaused ? (
+                <>
+                  <Icons.Play size={15} fill="currentColor" /> Đã dừng
+                </>
+              ) : resultTimer < 0 ? (
+                <>
+                  <Icons.Volume2 size={15} className="animate-pulse text-blue-500" /> Đang đọc...
+                </>
+              ) : (
+                <>
+                  <Icons.Pause size={15} fill="currentColor" /> Đợi (
+                  {formatResultCountdown(resultTimer)})
+                </>
+              )}
+              <kbd
+                className={`hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono font-bold rounded border leading-none ${
+                  isResultPaused
+                    ? 'bg-yellow-100 text-yellow-800 border-yellow-300'
+                    : 'bg-gray-100 text-gray-500 border-gray-200'
+                }`}
+              >
+                Space
+              </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={onNext}
+              disabled={isNextDisabled}
+              title={
+                aiWaitTime > 0
+                  ? `Đang chờ cooldown lõi AI (${aiWaitTime}s)`
+                  : isSkipGuardActive
+                  ? 'Khóa chống bấm đúp 0.3s'
+                  : 'Chuyển sang câu tiếp theo ngay'
+              }
+              className={`game-play-footer-btn flex-[2] py-2.5 sm:py-3.5 px-3 text-white font-bold text-sm sm:text-base rounded-xl shadow-lg flex justify-center items-center gap-1.5 sm:gap-2 transition-transform ${nextBtnColorClass} ${
+                isNextHardDisabled
+                  ? 'opacity-70 cursor-not-allowed'
+                  : isSkipGuardActive
+                  ? 'opacity-90 cursor-not-allowed'
+                  : 'active:scale-95'
+              }`}
+            >
+              {isGenerating ? (
+                <>
+                  <div className="w-4 h-4 sm:w-5 sm:h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>{' '}
+                  Đang tải...
+                </>
+              ) : (
+                <>
+                  Tiếp theo <Icons.ChevronRight size={19} className="sm:w-5 sm:h-5" />
+                </>
+              )}
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onSkip}
+            disabled={aiWaitTime > 0 || isGenerating || isLocked}
+            className={`game-play-footer-btn w-full py-2.5 sm:py-3.5 bg-gray-100 text-gray-600 font-bold text-xs sm:text-sm rounded-xl hover:bg-gray-200 transition-all border border-gray-200 flex items-center justify-center gap-2 ${
+              aiWaitTime > 0 || isGenerating || isLocked
+                ? 'opacity-50 cursor-not-allowed'
+                : 'active:scale-95'
+            }`}
+          >
+            Bỏ qua câu này <Icons.SkipForward size={17} className="sm:w-5 sm:h-5" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
+/* ==================== END FILE: src/features/games/quiz/QuizPlayChrome.jsx ==================== */
+
+/* ==================== START FILE: src/features/games/quiz/QuizQuestionPanel.jsx ==================== */
+// ============================================================================
+// FILE: src/features/games/quiz/QuizQuestionPanel.jsx
+// NGUỒN GỐC: Tầng 5 (Features/Games/Quiz — Giải phẫu từ QuizUI.jsx)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 23:58 (GMT+7)
+// NHIỆM VỤ: Khối cột câu hỏi của màn chơi Trắc Nghiệm (`QuizQuestionPanel`),
+//           bọc `React.memo` để cô lập hoàn toàn khỏi nhịp re-render 10Hz
+//           (`resultTimer`) và 1Hz (`timeLeft`), tối ưu cho 6 lớp thiết bị:
+//           1. Thanh Badge khóa chặt 1 dòng (`flex-nowrap overflow-x-auto
+//              no-scrollbar`) kết hợp `<DeckCycleBadge />` thích ứng 3 độ rộng
+//              và rút gọn nhãn `"Nguồn: "` trên Mobile (< 640px).
+//           2. Khung câu hỏi `.game-play-question-card` tương thích Split View
+//              khi xoay ngang điện thoại (`.game-play-question-col`), kích hoạt
+//              khóa trần `data-sentence-long="true"` (26dvh + cuộn nội bộ) cho
+//              cả câu văn dài lẫn chế độ Đảo ngược Nghe dài (> 55 ký tự).
+//           3. Dùng CSS Variables (`.game-play-q-text`) tôn trọng `settings`
+//              trên Desktop, bảo vệ nét chữ Hán ngắn trên Mobile, chống tràn
+//              chuỗi liền bằng duy nhất `[overflow-wrap:anywhere]` (sạch 0 cảnh
+//              báo `cssConflict` TailwindCSS IntelliSense) và thu gọn vùng nút
+//              Nghe trên màn hình thấp `<= 600px` (Sony XA1).
+//           Tuân thủ Cycle-free DAG (`0` `export default` thừa — sạch `tsc` & `Knip`).
+// ============================================================================
+
+import React from 'react';
+import { Icons } from '@/components/common/Icons';
+import { Utils } from '@/utils/helpers';
+import { DeckCycleBadge } from '../common/GameSharedUI';
+
+/**
+ * Khối Thanh Badge + Khung Câu hỏi Chính của màn chơi Trắc Nghiệm (được bọc `React.memo`).
+ * @param {Object} props
+ * @param {((key: string) => string) | undefined} [props.t=undefined]
+ * @param {string} [props.mainColor='blue']
+ * @param {Record<string, string>} [props.theme={}]
+ * @param {{
+ *   enabled?: boolean,
+ *   round?: number,
+ *   completedCount?: number,
+ *   totalCards?: number,
+ *   percent?: number,
+ *   isRetryCard?: boolean,
+ *   isRescuedCard?: boolean
+ * } | null} [props.deckCycleInfo=null]
+ * @param {boolean} [props.isRescued=false]
+ * @param {boolean} [props.isAiGenerated=false]
+ * @param {boolean} [props.showAmmoBadge=false]
+ * @param {number} [props.aiAmmoCount=0]
+ * @param {number} [props.aiWaitTime=0]
+ * @param {boolean} [props.hardMode=false]
+ * @param {boolean} [props.isLocked=false]
+ * @param {string} [props.gameMode='read']
+ * @param {boolean} [props.isChecking=false]
+ * @param {boolean} [props.isReverse=false]
+ * @param {boolean} [props.isReverseListen=false]
+ * @param {boolean} [props.isGenerating=false]
+ * @param {string} [props.questionText='...']
+ * @param {string} [props.pronunciation='']
+ * @param {boolean} [props.showPronunciation=false]
+ * @param {Record<string, any>} [props.settings={}]
+ * @param {boolean} [props.isLongSentence=false]
+ * @param {number} [props.questionChars=0]
+ * @param {string} [props.questionCardClass='p-4 sm:p-6 min-h-[82px] sm:min-h-[124px]']
+ * @param {string} [props.questionTextAlignClass='text-center']
+ * @param {boolean} [props.isAudioPlaying=false]
+ * @param {boolean} [props.isLimitedListen=false]
+ * @param {number} [props.remainingListens=2]
+ * @param {boolean} [props.isListenExhausted=false]
+ * @param {(() => void) | undefined} [props.playSequence=undefined]
+ * @param {((e: React.MouseEvent<HTMLButtonElement>) => void) | undefined} [props.onGiveUpListen=undefined]
+ */
+const QuizQuestionPanelBase = ({
+  t = undefined,
+  mainColor = 'blue',
+  theme = {},
+  deckCycleInfo = null,
+  isRescued = false,
+  isAiGenerated = false,
+  showAmmoBadge = false,
+  aiAmmoCount = 0,
+  aiWaitTime = 0,
+  hardMode = false,
+  isLocked = false,
+  gameMode = 'read',
+  isChecking = false,
+  isReverse = false,
+  isReverseListen = false,
+  isGenerating = false,
+  questionText = '...',
+  pronunciation = '',
+  showPronunciation = false,
+  settings = {},
+  isLongSentence = false,
+  questionChars = 0,
+  questionCardClass = 'p-4 sm:p-6 min-h-[82px] sm:min-h-[124px]',
+  questionTextAlignClass = 'text-center',
+  isAudioPlaying = false,
+  isLimitedListen = false,
+  remainingListens = 2,
+  isListenExhausted = false,
+  playSequence = undefined,
+  onGiveUpListen = undefined
+}) => {
+  // Khóa trần hộp câu hỏi (26dvh + cuộn nội bộ) cho câu văn dài hoặc Đảo ngược Nghe dài (> 55 ký tự)
+  const shouldClampQuestionCard = Boolean(
+    isLongSentence || (isReverseListen && !isChecking && questionChars > 55)
+  );
+
+  const listenBtnTheme =
+    theme.listenBtn || 'bg-white border-blue-100 hover:bg-blue-50 text-blue-600';
+
+  return (
+    <div className="game-play-question-col flex flex-col gap-1.5 sm:gap-2 min-w-0">
+      {/* 1. THANH TIẾN ĐỘ VÒNG THẺ (TRÁI) & HUY HIỆU NGUỒN / ĐỘ KHÓ (PHẢI) — KHÓA 1 DÒNG */}
+      <div className="w-full flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar shrink-0 py-0.5">
+        <div className="flex items-center shrink-0">
+          <DeckCycleBadge cycleInfo={deckCycleInfo} mainColor={mainColor} />
+        </div>
+
+        <div className="flex items-center shrink-0 gap-1 sm:gap-1.5 ml-auto">
+          {isRescued ? (
+            <span
+              className="shrink-0 whitespace-nowrap text-[9px] px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 bg-orange-100 text-orange-700 border border-orange-200 shadow-sm"
+              title="Sử dụng dữ liệu dự phòng do mất kết nối"
+            >
+              <Icons.AlertCircle size={11} className="text-orange-500 shrink-0" />
+              <span className="hidden sm:inline">Nguồn: </span>Dự phòng
+            </span>
+          ) : isAiGenerated ? (
+            <span
+              className="shrink-0 whitespace-nowrap text-[9px] px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 bg-indigo-100 text-indigo-700 border border-indigo-200 shadow-sm"
+              title="Câu hỏi hoặc đáp án được tạo bởi AI"
+            >
+              <Icons.Sparkles size={11} className="text-indigo-500 shrink-0" />
+              <span className="hidden sm:inline">Nguồn: </span>AI
+            </span>
+          ) : (
+            <span
+              className="shrink-0 whitespace-nowrap text-[9px] px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 bg-slate-100 text-slate-600 border border-slate-200 shadow-sm"
+              title="Trích xuất từ Bộ thẻ của bạn"
+            >
+              <Icons.Layers size={11} className="text-slate-400 shrink-0" />
+              <span className="hidden sm:inline">Nguồn: </span>Thẻ gốc
+            </span>
+          )}
+
+          {showAmmoBadge && aiAmmoCount > 0 && (
+            <span
+              className="shrink-0 whitespace-nowrap text-[9px] px-2 py-0.5 sm:py-1 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 shadow-sm bg-blue-50 text-blue-600 border border-blue-200 tabular-nums"
+              title={`Đã nạp sẵn ${aiAmmoCount} câu AI`}
+            >
+              <Icons.Database size={11} className="text-blue-500 shrink-0" />
+              <span className="hidden sm:inline">Đã nạp: </span>
+              {aiAmmoCount}
+            </span>
+          )}
+
+          {aiWaitTime > 0 && (
+            <span
+              className="shrink-0 whitespace-nowrap text-[9px] sm:text-[10px] px-2 py-0.5 sm:py-1 rounded-full font-bold uppercase tracking-wider flex items-center gap-1 shadow-sm bg-indigo-50 text-indigo-600 border border-indigo-200 animate-pulse tabular-nums"
+              title="Thời gian chờ an toàn theo cài đặt lõi AI"
+            >
+              <Icons.Clock size={11} className="text-indigo-500 shrink-0" /> {aiWaitTime}s
+            </span>
+          )}
+
+          <span
+            className={`shrink-0 whitespace-nowrap text-[9px] sm:text-[10px] px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full font-bold uppercase tracking-wider cursor-default ${
+              hardMode
+                ? 'bg-red-100 text-red-700 border border-red-200'
+                : 'bg-green-100 text-green-700 border border-green-200'
+            }`}
+          >
+            {hardMode ? 'Khó' : 'Cơ bản'}
+          </span>
+        </div>
+      </div>
+
+      {/* 2. KHUNG CÂU HỎI CHÍNH (THÍCH ỨNG HEIGHT-AWARE, CHỮ HÁN & SPLIT VIEW) */}
+      <div
+        data-sentence-long={shouldClampQuestionCard ? 'true' : undefined}
+        className={`game-play-question-card custom-scrollbar w-full bg-white rounded-2xl shadow-sm border border-gray-100 relative flex items-center justify-center animate-in transition-all duration-300 ${questionCardClass} ${
+          isLocked ? 'blur-md pointer-events-none select-none' : ''
+        }`}
+      >
+        <div className={`w-full px-1 sm:px-4 ${questionTextAlignClass}`}>
+          {gameMode === 'read' || isChecking || isReverseListen ? (
+            <div className="flex flex-col gap-1.5 sm:gap-2 animate-in fade-in items-center">
+              <div
+                className="game-play-q-text w-full text-gray-800 [overflow-wrap:anywhere]"
+                style={{
+                  fontWeight: settings?.fontWeight || 'bold',
+                  fontFamily: isReverse ? 'inherit' : Utils.getFontFamily(settings)
+                }}
+              >
+                {questionText}
+              </div>
+
+              {showPronunciation && pronunciation && (
+                <div className="text-sm sm:text-base text-gray-500 font-medium [overflow-wrap:anywhere]">
+                  {pronunciation}
+                </div>
+              )}
+
+              {/* Thanh điều khiển nghe & đếm lượt cho chế độ Đảo ngược + Luyện Nghe */}
+              {isReverseListen && !isChecking && (
+                <div className="flex flex-col items-center gap-1 sm:gap-1.5 mt-1.5 pt-1.5 [@media(max-height:600px)]:mt-1 [@media(max-height:600px)]:pt-1 border-t border-gray-100 w-full max-w-sm">
+                  <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
+                    <button
+                      type="button"
+                      onClick={() => !isLocked && playSequence && playSequence()}
+                      disabled={isAudioPlaying || isListenExhausted || isLocked}
+                      className={`flex items-center gap-1.5 px-3 py-1 sm:px-3.5 sm:py-1.5 rounded-full border text-[11px] sm:text-xs font-bold shadow-sm transition-all ${
+                        isListenExhausted || isLocked
+                          ? 'bg-gray-100 border-gray-200 text-gray-400 opacity-60 cursor-not-allowed'
+                          : isAudioPlaying
+                          ? 'opacity-60 cursor-not-allowed bg-blue-50 border-blue-200 text-blue-600'
+                          : `${listenBtnTheme} hover:scale-105 active:scale-95`
+                      }`}
+                    >
+                      <Icons.Volume2
+                        size={15}
+                        className={isAudioPlaying ? 'animate-pulse' : ''}
+                      />
+                      <span>{isAudioPlaying ? 'Đang phát...' : 'Nghe tất cả đáp án'}</span>
+                    </button>
+
+                    {isLimitedListen && (
+                      <span className="text-[11px] sm:text-xs text-gray-500 font-bold bg-gray-100 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full whitespace-nowrap">
+                        Lượt nghe: {remainingListens}/2
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onGiveUpListen}
+                    className="text-[10px] sm:text-xs text-gray-400 hover:text-red-500 underline font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    disabled={isLocked || isChecking || isGenerating}
+                  >
+                    Không nghe được? (Chấp nhận sai để xem chữ)
+                  </button>
+                </div>
+              )}
+
+              {gameMode === 'listen' && isChecking && (
+                <div className="text-[11px] sm:text-xs text-gray-400 italic mt-0.5">
+                  (Đáp án của âm thanh vừa nghe)
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center justify-center gap-2 sm:gap-3 [@media(max-height:600px)]:gap-1.5 animate-in fade-in">
+              <button
+                type="button"
+                onClick={() => !isLocked && playSequence && playSequence()}
+                disabled={isAudioPlaying || isListenExhausted || isLocked}
+                className={`game-play-listen-btn flex flex-col items-center gap-1 p-4 sm:p-5 rounded-full border-4 shadow-md transition-all ${
+                  isListenExhausted || isLocked
+                    ? 'bg-gray-100 border-gray-200 text-gray-400 opacity-60 cursor-not-allowed'
+                    : isAudioPlaying
+                    ? 'opacity-50 cursor-not-allowed bg-blue-50 border-blue-200 text-blue-500'
+                    : `${listenBtnTheme} hover:scale-105 active:scale-95`
+                }`}
+              >
+                <Icons.Volume2
+                  size={32}
+                  className={`sm:w-10 sm:h-10 [@media(max-height:600px)]:w-7 [@media(max-height:600px)]:h-7 ${
+                    isAudioPlaying ? 'animate-pulse' : ''
+                  }`}
+                />
+                <span className="text-[11px] sm:text-xs font-bold uppercase">
+                  {t ? t('startListen') : 'Nghe'}
+                </span>
+              </button>
+
+              {isLimitedListen && (
+                <div className="text-[11px] sm:text-xs text-gray-500 font-bold">
+                  Lượt nghe: {remainingListens}/2
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={onGiveUpListen}
+                className="text-[10px] sm:text-xs text-gray-400 hover:text-red-500 underline font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                disabled={isLocked || isChecking || isGenerating}
+              >
+                Không nghe được? (Chấp nhận sai để xem chữ)
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const QuizQuestionPanel = React.memo(QuizQuestionPanelBase);
+QuizQuestionPanel.displayName = 'QuizQuestionPanel';
+/* ==================== END FILE: src/features/games/quiz/QuizQuestionPanel.jsx ==================== */
+
+/* ==================== START FILE: src/features/games/quiz/QuizOptionsGrid.jsx ==================== */
+// ============================================================================
+// FILE: src/features/games/quiz/QuizOptionsGrid.jsx
+// NGUỒN GỐC: Tầng 5 (Features/Games/Quiz — Giải phẫu từ QuizUI.jsx)
+// PHIÊN BẢN: Ver 1.0
+// NGÀY GIỜ NÂNG CẤP: 21/12/2026 - 00:02 (GMT+7)
+// NHIỆM VỤ: Lưới 4 đáp án của màn chơi Trắc Nghiệm (`QuizOptionsGrid`), bọc
+//           `React.memo` để cách ly hoàn toàn khỏi nhịp re-render `10Hz`
+//           (`resultTimer`) và `1Hz` (`timeLeft`), tối ưu cho 6 lớp thiết bị:
+//           1. Lưới 2 chiều thông minh (`grid-cols-1 sm:grid-cols-2` /
+//              `grid-cols-1 lg:grid-cols-2` / `grid-cols-1`) kết hợp thuộc tính
+//              `data-landscape-single` cho Phone Landscape Split-Column và lớp
+//              `shrink-0` chống Safari iOS bóp chiều cao vùng cuộn.
+//           2. Hiển thị tối đa 2 nghĩa (`mainText`) + dòng phụ nghĩa 3+ (`subText`)
+//              và giải thích (`opt.meaning`) sau chốt; giữ nguyên 100% `opt.text`
+//              gốc khi gọi Loa hoặc lưu Sổ tay (`onBookmark`).
+//           3. Mở rộng nút Loa lên `w-10 h-10` (`40×40px`) kèm chặn nổi bọt
+//              `onClick`/`onPointerDown`/`onKeyDown` khi `isReverseListen && !isChecking`
+//              để chống bấm chọn nhầm đáp án trên màn hình nhỏ `360px` (Sony XA1).
+//           4. Dùng duy nhất `[overflow-wrap:anywhere]` (0 cảnh báo `cssConflict`),
+//              bảo vệ bộ gõ IME (`!e.isComposing`), Cycle-free DAG (`0` `export default`).
+// ============================================================================
+
+import React from 'react';
+import { Icons } from '@/components/common/Icons';
+import { Utils } from '@/utils/helpers';
+import { hasWrongIndex, normalizeNotebookKey } from './quizUiHelpers';
+
+/**
+ * @typedef {Object} PreparedQuizOption
+ * @property {Record<string, any>} opt
+ * @property {number} index
+ * @property {string} labelChar
+ * @property {string} mainText
+ * @property {string} subText
+ * @property {string} textToSpeak
+ * @property {string} foreignWord
+ * @property {string} vietnameseMeaning
+ */
+
+/**
+ * Xác định lớp `col-span-2` khớp đúng breakpoint cột của `optionsGridClass` khi số đáp án lẻ.
+ * @param {string} optionsGridClass
+ * @param {boolean} isLastAndOdd
  * @returns {string}
  */
-export const normalizeCompareKey = (str) => {
-  if (str === null || str === undefined) return '';
-  const compact = String(str).trim().replace(/\s+/g, ' ');
-  const normalized =
-    typeof compact.normalize === 'function' ? compact.normalize('NFC') : compact;
-  return normalized.toLowerCase();
-};
-
-/**
- * Đếm đơn vị hình thái ngoại ngữ (số chữ Hán cho ZH, số từ cho EN) dùng cân bằng chiều Ngược & Câu.
- * @param {string} text
- * @param {'en' | 'zh'} foreignLang
- * @returns {number}
- */
-export const countForeignUnits = (text, foreignLang) => {
-  const clean = String(text || '').trim();
-  if (!clean) return 0;
-  if (foreignLang === 'zh') {
-    const hanziMatches = clean.match(/[\u4e00-\u9fff]/g);
-    if (hanziMatches && hanziMatches.length > 0) return hanziMatches.length;
-    return Array.from(clean.replace(/\s+/g, '')).length;
-  }
-  const tokens = clean.split(/\s+/).filter(Boolean);
-  return tokens.length;
-};
-
-/**
- * Nhận diện quy ước viết hoa/thường cho từ/cụm Tiếng Anh (chống lộ đáp án chiều Đảo ngược).
- * @param {string} text
- * @returns {'upper' | 'capitalized' | 'lower' | 'other'}
- */
-export const detectEnglishCasingStyle = (text) => {
-  const clean = String(text || '').trim();
-  if (!clean) return 'other';
-  const letters = clean.match(/[A-Za-z]/g);
-  if (!letters || letters.length === 0) return 'other';
-  const joined = letters.join('');
-  if (joined.length > 1 && joined === joined.toUpperCase()) return 'upper';
-  const firstLetter = letters[0];
-  if (firstLetter === firstLetter.toUpperCase()) return 'capitalized';
-  if (joined === joined.toLowerCase()) return 'lower';
-  return 'other';
-};
-
-/**
- * Trích xuất dấu câu kết thúc câu văn (`?`, `!`, `.`), chuẩn hóa cả dấu CJK fullwidth.
- * @param {string} text
- * @returns {'?' | '!' | '.' | ''}
- */
-export const extractEndingPunctuation = (text) => {
-  const clean = String(text || '')
-    .trim()
-    .replace(/["'”’»)\]]+$/g, '')
-    .trim();
-  if (!clean) return '';
-  const lastChar = clean.charAt(clean.length - 1);
-  if (lastChar === '?' || lastChar === '？') return '?';
-  if (lastChar === '!' || lastChar === '！') return '!';
-  if (lastChar === '.' || lastChar === '。') return '.';
+const resolveOddSpanClass = (optionsGridClass, isLastAndOdd) => {
+  if (!isLastAndOdd) return '';
+  if (optionsGridClass.includes('lg:grid-cols-2')) return 'lg:col-span-2';
+  if (optionsGridClass.includes('sm:grid-cols-2')) return 'sm:col-span-2';
   return '';
 };
 
-// ============================================================================
-// 3. CHUẨN HÓA CẤP ĐỘ, CHỦ ĐỀ (ARRAY ARMOR) & NHẬN DIỆN SONG NGỮ 4 TẦNG
-// ============================================================================
-
 /**
- * Trích xuất chuỗi cấp độ đầu tiên hợp lệ từ chuỗi hoặc mảng Multi-select.
- * @param {any} level
- * @returns {string}
+ * Lưới đáp án Trắc Nghiệm đa thiết bị (bọc `React.memo`).
+ * @param {Object} props
+ * @param {PreparedQuizOption[]} [props.preparedOptions=[]]
+ * @param {Record<string, string>} [props.theme={}]
+ * @param {string} [props.contentBlurClass='']
+ * @param {string} [props.optionsGridClass='grid-cols-1 sm:grid-cols-2']
+ * @param {boolean} [props.isLandscapeSingleCol=false]
+ * @param {string} [props.optionButtonClass='px-3 py-2.5 sm:px-4 sm:py-3.5 min-h-[48px] sm:min-h-[58px]']
+ * @param {string} [props.optionRowAlignClass='items-center']
+ * @param {string} [props.optionLabelClass='w-7 h-7 sm:w-8 sm:h-8 text-xs sm:text-sm mr-2.5 sm:mr-3']
+ * @param {Record<string, any>} [props.settings={}]
+ * @param {string} [props.gameMode='read']
+ * @param {boolean} [props.isReverse=false]
+ * @param {boolean} [props.isReverseListen=false]
+ * @param {boolean} [props.isChecking=false]
+ * @param {boolean} [props.isLocked=false]
+ * @param {boolean} [props.isGenerating=false]
+ * @param {boolean} [props.hasStartedListening=true]
+ * @param {boolean} [props.isListenExhausted=false]
+ * @param {number | null} [props.selectedOptionIndex=null]
+ * @param {Set<number> | number[]} [props.clickedWrongIndices=new Set()]
+ * @param {Set<string>} [props.notebookKeySet=new Set()]
+ * @param {((idx: number, isCorrect: boolean) => void) | undefined} [props.handleAnswer=undefined]
+ * @param {((e: React.MouseEvent<HTMLButtonElement>, textToSpeak: string, optIndex: number) => void) | undefined} [props.onOptionSpeak=undefined]
+ * @param {((payload: Record<string, any>) => void) | undefined} [props.onBookmark=undefined]
  */
-const extractRawLevel = (level) => {
-  if (Array.isArray(level)) {
-    const firstValid = level.find(
-      (item) => item !== null && item !== undefined && String(item).trim() !== ''
-    );
-    return firstValid !== undefined ? String(firstValid).trim() : '';
-  }
-  return level !== null && level !== undefined ? String(level).trim() : '';
-};
+const QuizOptionsGridBase = ({
+  preparedOptions = [],
+  theme = {},
+  contentBlurClass = '',
+  optionsGridClass = 'grid-cols-1 sm:grid-cols-2',
+  isLandscapeSingleCol = false,
+  optionButtonClass = 'px-3 py-2.5 sm:px-4 sm:py-3.5 min-h-[48px] sm:min-h-[58px]',
+  optionRowAlignClass = 'items-center',
+  optionLabelClass = 'w-7 h-7 sm:w-8 sm:h-8 text-xs sm:text-sm mr-2.5 sm:mr-3',
+  settings = {},
+  gameMode = 'read',
+  isReverse = false,
+  isReverseListen = false,
+  isChecking = false,
+  isLocked = false,
+  isGenerating = false,
+  hasStartedListening = true,
+  isListenExhausted = false,
+  selectedOptionIndex = null,
+  clickedWrongIndices = new Set(),
+  notebookKeySet = new Set(),
+  handleAnswer = undefined,
+  onOptionSpeak = undefined,
+  onBookmark = undefined
+}) => {
+  const totalOptions = Array.isArray(preparedOptions) ? preparedOptions.length : 0;
+  const isOddOptions = totalOptions % 2 !== 0;
+  const isListenLocked = gameMode === 'listen' && !hasStartedListening && !isReverseListen;
+  const focusRingClass = theme.focusRing || 'focus:ring-blue-300';
+  const defaultSpeakerClass =
+    theme.speaker || 'text-blue-600 bg-blue-50 hover:bg-blue-100 border-blue-200';
 
-/**
- * Chuẩn hóa mã cấp độ (hỗ trợ cả Array từ bộ chọn Multi-select và mã legacy).
- * @param {any} level
- * @param {'en' | 'zh'} [fallbackLang='en']
- * @returns {string}
- */
-export const normalizeLevelKey = (level, fallbackLang = 'en') => {
-  const rawLevel = extractRawLevel(level);
-  if (!rawLevel) {
-    return fallbackLang === 'zh' ? 'zh_level_4' : 'en_level_4';
-  }
-
-  const mapped = OLD_TO_NEW_LEVEL_MAP[rawLevel] || rawLevel;
-  if (!mapped.includes('level_')) {
-    return fallbackLang === 'zh' ? 'zh_level_4' : 'en_level_4';
-  }
-  return mapped;
-};
-
-/**
- * Chuẩn hóa tham số chủ đề (Vắc-xin Đa nhiệm Array Armor).
- * @param {any} topic
- * @returns {string}
- */
-export const normalizeTopic = (topic) => {
-  if (Array.isArray(topic)) {
-    const valid = topic
-      .map((item) => (item !== null && item !== undefined ? String(item).trim() : ''))
-      .filter(Boolean);
-    return valid.length > 0 ? valid.join(', ') : '';
-  }
-  return topic !== null && topic !== undefined ? String(topic).trim() : '';
-};
-
-/**
- * Nhận diện chính xác ngôn ngữ ngoại ngữ gốc của thẻ (4 tầng ưu tiên):
- * 1. Tham số `explicitLang` nếu là 'zh' hoặc 'en'
- * 2. Trường `language` trên đối tượng thẻ (`cardOrText.language`)
- * 3. Chuỗi cấp độ (`level`) chứa 'zh' hoặc 'hsk'
- * 4. Tự động phát hiện ký tự Hán trong `term` (cứu hộ khi caller truyền '' + level cũ)
- *
- * @param {any} cardOrText
- * @param {any} [explicitLang='']
- * @param {any} [level='']
- * @returns {'en' | 'zh'}
- */
-export const resolveForeignLang = (cardOrText, explicitLang = '', level = '') => {
-  const cleanExplicit = String(explicitLang || '').trim().toLowerCase();
-  if (cleanExplicit === 'zh' || cleanExplicit === 'en') {
-    return cleanExplicit;
-  }
-
-  if (cardOrText && typeof cardOrText === 'object') {
-    const cardLang = String(cardOrText.language || '').trim().toLowerCase();
-    if (cardLang === 'zh' || cardLang === 'en') {
-      return cardLang;
+  /**
+   * Tính bộ lớp màu nền / viền / con trỏ cho từng nút đáp án.
+   * @param {Record<string, any>} opt
+   * @param {number} idx
+   * @returns {string}
+   */
+  const getOptionClass = (opt, idx) => {
+    if (isListenLocked) {
+      return 'bg-gray-50 border-gray-200 text-gray-400 opacity-80 cursor-not-allowed select-none';
     }
-  }
+    if (isChecking) {
+      if (opt.isCorrect) {
+        return 'bg-green-100 border-green-500 text-green-900 shadow-md sm:scale-[1.01] font-bold cursor-default';
+      }
+      if (idx === selectedOptionIndex && !opt.isCorrect) {
+        return 'bg-red-100 border-red-500 text-red-900 font-bold cursor-default';
+      }
+      return 'bg-gray-50 border-gray-100 text-gray-300 opacity-60 cursor-default';
+    }
+    if (isGenerating) {
+      return 'bg-gray-50 border-gray-200 text-gray-400 opacity-70 cursor-not-allowed select-none';
+    }
+    if (hasWrongIndex(clickedWrongIndices, idx)) {
+      return 'bg-red-50 border-red-200 text-red-300 opacity-80 cursor-not-allowed';
+    }
+    return 'bg-white border-gray-200 text-gray-700 hover:bg-blue-50 hover:border-blue-200 hover:shadow-md active:scale-[0.98] cursor-pointer';
+  };
 
-  const levelStr = (Array.isArray(level) ? level.join(',') : String(level || '')).toLowerCase();
-  if (levelStr.includes('zh') || levelStr.includes('hsk')) {
-    return 'zh';
-  }
+  /**
+   * Tính lớp màu nhãn chữ cái A/B/C/D.
+   * @param {Record<string, any>} opt
+   * @param {number} idx
+   * @returns {string}
+   */
+  const getLabelClass = (opt, idx) => {
+    if (isChecking && opt.isCorrect) return 'bg-green-200 text-green-800';
+    if (isChecking && idx === selectedOptionIndex && !opt.isCorrect) {
+      return 'bg-red-200 text-red-800';
+    }
+    return 'bg-gray-50 text-gray-500 border border-gray-100';
+  };
 
-  const rawTerm = typeof cardOrText === 'string' ? cardOrText : String(cardOrText?.term || '');
-  if (HANZI_REGEX.test(rawTerm)) {
-    return 'zh';
-  }
-
-  return 'en';
-};
-
-// ============================================================================
-// 4. TƯỜNG LỬA KIỂM ĐỊNH RÒ RỈ NGÔN NGỮ 2 CHIỀU (EN / ZH / VI)
-// ============================================================================
-
-/**
- * Kiểm tra rò rỉ ký tự phiên âm IPA cho Tiếng Anh
- * (Chặn IPA, [...], /.../, (/.../) nhưng bảo toàn "and/or", "he/she", "24/7", "in / on / at").
- * @param {string} text
- * @returns {boolean}
- */
-const hasEnglishPhoneticLeak = (text) => {
-  if (!text) return false;
   return (
-    ENGLISH_IPA_CHAR_REGEX.test(text) ||
-    ENGLISH_BRACKET_REGEX.test(text) ||
-    ENGLISH_SLASH_PHONETIC_REGEX.test(text)
+    <div
+      className={`game-play-options-col custom-scrollbar flex flex-col w-full min-w-0 transition-all duration-300 ${contentBlurClass}`}
+    >
+      <div
+        data-landscape-single={isLandscapeSingleCol ? 'true' : undefined}
+        className={`game-play-options-grid shrink-0 grid gap-2 sm:gap-3 w-full ${optionsGridClass}`}
+      >
+        {preparedOptions.map((item) => {
+          const {
+            opt,
+            index: i,
+            labelChar,
+            mainText,
+            subText,
+            textToSpeak,
+            foreignWord,
+            vietnameseMeaning
+          } = item;
+
+          const isClickedWrong = hasWrongIndex(clickedWrongIndices, i);
+          const btnClass = getOptionClass(opt, i);
+          const oddSpanClass = resolveOddSpanClass(
+            optionsGridClass,
+            isOddOptions && i === totalOptions - 1
+          );
+
+          const statusIcon =
+            isChecking && opt.isCorrect ? (
+              <Icons.CheckCircle size={19} className="text-green-700 shrink-0" />
+            ) : (isChecking && i === selectedOptionIndex && !opt.isCorrect) || isClickedWrong ? (
+              <Icons.X
+                size={19}
+                className={`shrink-0 ${isClickedWrong ? 'text-red-300' : 'text-red-700'}`}
+              />
+            ) : null;
+
+          const showOptionSpeaker =
+            Boolean(textToSpeak) && ((isReverseListen && !isChecking) || isChecking);
+          const isOptionSpeakerDisabled =
+            isLocked || (isReverseListen && !isChecking && isListenExhausted);
+          const isLargeTouchSpeaker = isReverseListen && !isChecking;
+
+          let speakerColorClass = defaultSpeakerClass;
+          if (isOptionSpeakerDisabled) {
+            speakerColorClass =
+              'text-gray-400 bg-gray-100 border-gray-200 opacity-50 cursor-not-allowed';
+          } else if (isChecking) {
+            if (opt.isCorrect) {
+              speakerColorClass =
+                'text-green-700 bg-green-200 hover:bg-green-300 border-green-300';
+            } else if (i === selectedOptionIndex && !opt.isCorrect) {
+              speakerColorClass = 'text-red-700 bg-red-200 hover:bg-red-300 border-red-300';
+            } else {
+              speakerColorClass =
+                'text-gray-500 bg-gray-100 hover:bg-gray-200 border-gray-200 opacity-80';
+            }
+          }
+
+          const isOptInNotebook =
+            Boolean(foreignWord) && notebookKeySet.has(normalizeNotebookKey(foreignWord));
+          const isDisabled =
+            isChecking || isClickedWrong || isListenLocked || isLocked || isGenerating;
+
+          const mainTextToneClass =
+            isReverseListen && !isChecking
+              ? 'italic text-gray-500'
+              : isReverse
+              ? 'text-gray-800'
+              : '';
+
+          return (
+            <div
+              key={i}
+              role="button"
+              tabIndex={isDisabled ? -1 : 0}
+              aria-disabled={isDisabled}
+              onClick={() => {
+                if (!isDisabled && handleAnswer) {
+                  handleAnswer(i, Boolean(opt.isCorrect));
+                }
+              }}
+              onKeyDown={(e) => {
+                // Chặn nổi bọt từ nút con (Loa / Bookmark) & bảo vệ bộ gõ IME
+                if (e.target !== e.currentTarget || e.nativeEvent?.isComposing) return;
+                if (!isDisabled && handleAnswer && (e.key === 'Enter' || e.key === ' ')) {
+                  e.preventDefault();
+                  handleAnswer(i, Boolean(opt.isCorrect));
+                }
+              }}
+              className={`game-play-option-btn w-full border-2 rounded-xl shadow-sm transition-all text-left flex justify-between gap-2 outline-none focus:ring-2 ${focusRingClass} ${optionButtonClass} ${optionRowAlignClass} ${btnClass} ${oddSpanClass}`}
+            >
+              <div className={`flex w-full min-w-0 ${optionRowAlignClass}`}>
+                <span
+                  className={`rounded-lg flex items-center justify-center font-bold flex-none shadow-inner ${optionLabelClass} ${getLabelClass(
+                    opt,
+                    i
+                  )}`}
+                >
+                  {labelChar}
+                </span>
+
+                <div className="flex flex-col flex-1 min-w-0">
+                  <span
+                    className={`game-play-opt-text [overflow-wrap:anywhere] ${
+                      isClickedWrong ? 'line-through' : ''
+                    } ${mainTextToneClass}`}
+                    style={{
+                      fontWeight: settings?.fontWeight || 'normal',
+                      fontFamily:
+                        isReverse && !isReverseListen ? Utils.getFontFamily(settings) : 'inherit'
+                    }}
+                  >
+                    {mainText}
+                  </span>
+
+                  {subText && isChecking && (
+                    <span
+                      className={`text-[11px] sm:text-xs mt-0.5 font-medium opacity-70 animate-in fade-in slide-in-from-top-1 [overflow-wrap:anywhere] ${
+                        isClickedWrong ? 'line-through' : ''
+                      }`}
+                    >
+                      {subText}
+                    </span>
+                  )}
+
+                  {isChecking && opt.meaning && (
+                    <span className="text-xs sm:text-sm text-gray-500 italic mt-0.5 animate-in fade-in slide-in-from-top-1 font-medium [overflow-wrap:anywhere]">
+                      {opt.meaning}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {(showOptionSpeaker || (isChecking && foreignWord) || statusIcon) && (
+                <div className="flex items-center shrink-0 gap-1 sm:gap-1.5 ml-1">
+                  {showOptionSpeaker && (
+                    <button
+                      type="button"
+                      disabled={isOptionSpeakerDisabled}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => onOptionSpeak && onOptionSpeak(e, textToSpeak, i)}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      className={`rounded-full flex-none flex items-center justify-center transition-transform border shadow-sm ${
+                        isLargeTouchSpeaker ? 'w-10 h-10 ml-1' : 'w-8 h-8 sm:w-9 sm:h-9'
+                      } ${isOptionSpeakerDisabled ? '' : 'active:scale-90 cursor-pointer'} ${speakerColorClass}`}
+                      title={
+                        isOptionSpeakerDisabled
+                          ? 'Đã hết lượt nghe ở Chế độ Khó'
+                          : 'Nghe phát âm'
+                      }
+                    >
+                      <Icons.Volume2 size={isLargeTouchSpeaker ? 19 : 17} />
+                    </button>
+                  )}
+
+                  {isChecking && foreignWord && (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (onBookmark) {
+                          onBookmark({
+                            isSmartTarget: true,
+                            display: foreignWord,
+                            save: foreignWord,
+                            analysis: vietnameseMeaning
+                          });
+                        }
+                      }}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full flex-none flex items-center justify-center transition-transform active:scale-90 border shadow-sm cursor-pointer ${
+                        isOptInNotebook
+                          ? 'text-yellow-600 bg-yellow-100 hover:bg-yellow-200 border-yellow-300'
+                          : 'text-gray-400 bg-gray-50 hover:bg-gray-100 border-gray-200 hover:text-yellow-500'
+                      }`}
+                      title={isOptInNotebook ? 'Đã lưu trong Sổ tay' : 'Lưu vào Sổ tay'}
+                    >
+                      <Icons.Bookmark
+                        size={17}
+                        fill={isOptInNotebook ? 'currentColor' : 'none'}
+                      />
+                    </button>
+                  )}
+
+                  {statusIcon && <div className="flex-none">{statusIcon}</div>}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 };
 
-/**
- * Kiểm tra rò rỉ ngôn ngữ trong trường Tiếng Anh (`foreignText` / `wrongWord` / `targetWord`):
- * Chặn IPA, dấu Tiếng Việt, chữ Hán và dấu thanh điệu Pinyin.
- * @param {string} text
- * @returns {boolean}
- */
-export const hasEnglishLanguageLeak = (text) => {
-  if (!text) return true;
-  if (hasEnglishPhoneticLeak(text)) return true;
-  if (VI_DIACRITIC_REGEX.test(text)) return true;
-  if (HANZI_REGEX.test(text)) return true;
-  if (PINYIN_TONE_REGEX.test(text)) return true;
-  return false;
-};
+export const QuizOptionsGrid = React.memo(QuizOptionsGridBase);
+QuizOptionsGrid.displayName = 'QuizOptionsGrid';
+/* ==================== END FILE: src/features/games/quiz/QuizOptionsGrid.jsx ==================== */
 
-/**
- * Kiểm tra rò rỉ Pinyin/Tiếng Anh trong đáp án Tiếng Trung:
- * - Bắt buộc có ít nhất 1 chữ Hán.
- * - Luôn chặn nguyên âm Pinyin có dấu thanh điệu và chú thích ngoặc chứa chữ Latin
- *   ngay cả khi từ gốc là từ vay mượn chứa chữ Latin (VD: "T恤", "KTV").
- * - Nếu từ gốc không chứa chữ Latin, cấm tuyệt đối mọi ký tự ASCII a-z/A-Z.
- *
- * @param {string} text
- * @param {string} [sourceTerm='']
- * @returns {boolean}
- */
-export const hasChineseLeak = (text, sourceTerm = '') => {
-  if (!text) return true;
-  if (!HANZI_REGEX.test(text)) return true;
-  if (PINYIN_TONE_REGEX.test(text) || CHINESE_PAREN_LATIN_REGEX.test(text)) {
-    return true;
-  }
-  const sourceHasLatin = ASCII_LATIN_REGEX.test(sourceTerm);
-  if (!sourceHasLatin && ASCII_LATIN_REGEX.test(text)) {
-    return true;
-  }
-  return false;
-};
-
-/**
- * Nhận diện dấu vân tay hình thái Tiếng Anh trên chuỗi không dấu Tiếng Việt.
- * Bảo toàn 100% từ/cụm Tiếng Việt không dấu (VD: "Con voi", "Hoa sen", "Xanh lam", "Con ong").
- * @param {string} text
- * @returns {boolean}
- */
-const hasEnglishMorphologyFingerprint = (text) => {
-  const str = String(text || '').trim();
-  if (!str) return false;
-  if (VI_DIACRITIC_REGEX.test(str) || HANZI_REGEX.test(str)) return false;
-
-  const tokens = str.match(/[A-Za-z]+/g);
-  if (!tokens || tokens.length === 0) return false;
-
-  for (let i = 0; i < tokens.length; i++) {
-    const lower = tokens[i].toLowerCase();
-    if (VI_LOAN_EXEMPTIONS.has(lower)) continue;
-
-    if (EN_FUNCTION_WORDS.has(lower)) return true;
-    if (EN_NON_VI_LETTER_REGEX.test(lower)) return true;
-    if (EN_DOUBLE_CONSONANT_REGEX.test(lower)) return true;
-    if (lower.length >= 3 && EN_ONSET_CLUSTER_REGEX.test(lower)) return true;
-    if (lower.length >= 4 && EN_SUFFIX_REGEX.test(lower)) return true;
-    if (lower.length >= 2 && EN_NON_VI_CODA_REGEX.test(lower)) return true;
-    if (lower.length >= 4 && EN_MULTI_SYLLABLE_REGEX.test(lower)) return true;
-  }
-
-  return false;
-};
-
-/**
- * Kiểm tra rò rỉ ngôn ngữ trong trường nghĩa Tiếng Việt (`vietnameseText`):
- * - Chặn chữ Hán, Pinyin, IPA.
- * - Chặn AI sao chép nguyên `foreignText` sang `vietnameseText` (trừ từ vay mượn hợp lệ).
- * - Chặn chuỗi Tiếng Anh thuần hoặc câu văn không có dấu Tiếng Việt.
- *
- * @param {string} vText
- * @param {string} fText
- * @param {'en' | 'zh'} foreignLang
- * @param {string} [dataType='word']
- * @returns {boolean}
- */
-export const hasVietnameseMeaningLeak = (vText, fText, foreignLang, dataType = 'word') => {
-  const cleanV = String(vText || '').trim();
-  if (!cleanV) return true;
-  if (HANZI_REGEX.test(cleanV) || PINYIN_TONE_REGEX.test(cleanV)) return true;
-  if (hasEnglishPhoneticLeak(cleanV)) return true;
-
-  const vKey = normalizeCompareKey(cleanV);
-  const fKey = normalizeCompareKey(fText);
-  if (vKey && fKey && vKey === fKey && !VI_LOAN_EXEMPTIONS.has(vKey)) {
-    return true;
-  }
-
-  // Nếu chuỗi không mang bất kỳ dấu thanh/mũ Tiếng Việt nào -> kiểm định hình thái Tiếng Anh
-  if (!VI_DIACRITIC_REGEX.test(cleanV)) {
-    if (hasEnglishMorphologyFingerprint(cleanV)) {
-      return true;
-    }
-    const latinTokens = cleanV.match(/[A-Za-z]+/g) || [];
-    if (dataType === 'sentence' && latinTokens.length >= 3) {
-      return true;
-    }
-    if (foreignLang === 'zh' && latinTokens.length >= 2) {
-      const nonLoanCount = latinTokens.filter(
-        (tok) => !VI_LOAN_EXEMPTIONS.has(tok.toLowerCase())
-      ).length;
-      if (nonLoanCount >= 2 && hasEnglishMorphologyFingerprint(cleanV)) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-};
-
+/* ==================== START FILE: src/features/games/quiz/QuizPlayScreen.jsx ==================== */
 // ============================================================================
-// 5. GIẢI MÃ JSON AN TOÀN, NGỮ CẢNH TRÌNH ĐỘ & BỘ ĐỊNH TUYẾN MICRO-PROMPT MỜ
+// FILE: src/features/games/quiz/QuizPlayScreen.jsx
+// NGUỒN GỐC: Tầng 5 (Features/Games/Quiz — Giải phẫu từ QuizUI.jsx)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 21/12/2026 - 00:14 (GMT+7)
+// NHIỆM VỤ: Bộ điều phối mỏng (Thin Orchestrator) cho màn chơi Trắc Nghiệm
+//           (`GamePlayScreen`), lắp ráp 3 mô-đun giao diện siêu gọn:
+//           - `QuizPlayChrome.jsx` (`QuizPlayOverlays`, `QuizPlayHeader`,
+//             `QuizPlayFooter` — cô lập nhịp `timeLeft` 1Hz & `resultTimer` 10Hz).
+//           - `QuizQuestionPanel.jsx` (`React.memo` — 0 re-render thừa khi đếm ngược).
+//           - `QuizOptionsGrid.jsx` (`React.memo` — 0 re-render thừa khi đếm ngược).
+//           Tối ưu Kiến trúc Hiển thị Đa Thiết bị (6 lớp thiết bị):
+//           1. Kết nối `computeQuizLayoutDensity` (`quizUiHelpers.js`) và bộ lớp
+//              `.game-play-*` (`src/index.css Ver 1.1`) + gắn `shrink-0 my-auto`
+//              lên `.game-play-stage` chống Safari iOS bóp chiều cao vùng cuộn.
+//           2. Full-bleed không viền thừa trên Mobile & Phone Landscape; bo góc
+//              sắc nét trên Tablet & Desktop trong vỏ trần `max-w-5xl`.
+//           3. Bảo toàn 100% hợp đồng 49 Props từ `QuizGame.jsx`, Trắc Nghiệm
+//              2 nghĩa (`splitVocabMeanings`), đồng bộ `isSentenceQuestion`,
+//              Rules of Hooks, bảo vệ IME, Cycle-free DAG (`0` `export default`
+//              thừa — sạch `tsc` & `Knip`).
 // ============================================================================
 
-/**
- * Phân tích phản hồi JSON từ Gemini an toàn, không bao giờ ném lỗi null-reference.
- * @param {any} res
- * @returns {Record<string, any> | null}
- */
-export const safeParseGeminiResult = (res) => {
-  if (!res || typeof res.text !== 'string' || !res.text.trim()) {
-    return null;
-  }
-  try {
-    const parsed = /** @type {any} */ (parseAiJson(res.text));
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch (err) {
-    console.warn('[GameAiEngine] Lỗi giải mã JSON từ AI:', err);
-    return null;
-  }
-};
-
-/**
- * Dựng chỉ dẫn ngữ cảnh trình độ (CEFR / HSK 3.0) kèm quy tắc mở rộng khi sinh bẫy.
- * @param {any} level
- * @param {boolean} [isForDistractor=false]
- * @param {string} [forcedLang='']
- * @returns {string}
- */
-export const getLevelContext = (level, isForDistractor = false, forcedLang = '') => {
-  if (!level) return '';
-  const rawLevel = extractRawLevel(level);
-  if (!rawLevel) return '';
-
-  const mappedKey = OLD_TO_NEW_LEVEL_MAP[rawLevel] || rawLevel;
-  const isZh =
-    forcedLang === 'zh' ||
-    mappedKey.toLowerCase().includes('zh') ||
-    mappedKey.toLowerCase().includes('hsk');
-
-  // Ghi đè ngữ cảnh hệ thống, ép chuẩn HSK 3.0 cho Tiếng Trung
-  let contextDesc = '';
-  if (isZh) {
-    contextDesc = 'Chuẩn HSK 3.0 mới';
-  } else {
-    contextDesc =
-      SafeIoeDataEngine && SafeIoeDataEngine.GRADE_CONTEXTS
-        ? SafeIoeDataEngine.GRADE_CONTEXTS[mappedKey] || 'CEFR Standard'
-        : 'CEFR Standard';
-  }
-
-  let instruction = `\n[TRÌNH ĐỘ]: ${mappedKey} (${contextDesc}).`;
-
-  // Cởi trói cho AI khi tạo bẫy
-  if (isForDistractor) {
-    instruction +=
-      ' [QUY TẮC MỞ RỘNG]: Được phép dùng từ vựng vượt cấp để tạo bẫy. TUYỆT ĐỐI KHÔNG lặp lại từ gốc khi bí ý tưởng!';
-  } else {
-    instruction += ' Ưu tiên từ vựng/ngữ pháp chuẩn cấp độ này.';
-  }
-  return instruction;
-};
-
-/**
- * Bộ định tuyến Micro-Prompt mờ xuyên cấp độ nhưng khóa cứng ngôn ngữ nguồn (EN vs ZH).
- * @param {any} card
- * @param {string} gameType
- * @returns {string}
- */
-export const getFuzzyMicroPrompt = (card, gameType) => {
-  const pool = SafeMicroPrompts?.[gameType] || SafeIoeDataEngine?.MICRO_PROMPTS?.[gameType];
-  if (!pool) return '';
-
-  /** @param {any} item */
-  const extractPrompt = (item) => {
-    if (!item) return '';
-    return typeof item === 'object' ? item.prompt || '' : String(item);
-  };
-
-  /** @type {Record<string, string>} */
-  const fallbacks = {
-    quiz: 'general_trap',
-    spot_mistake: 'general_mistake',
-    fill_blank: 'general_blank',
-    scramble: 'general_noise'
-  };
-  const defaultFallback = pool[fallbacks[gameType]] || '';
-
-  if (!card || !card.grammar_type) return extractPrompt(defaultFallback);
-
-  let tags = card.grammar_type;
-  if (typeof tags === 'string') {
-    tags = tags
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-  }
-  if (!Array.isArray(tags) || tags.length === 0) return extractPrompt(defaultFallback);
-
-  const targetTag = String(tags[Math.floor(Math.random() * tags.length)] || '').trim();
-  if (!targetTag) return extractPrompt(defaultFallback);
-
-  // BƯỚC 1: EXACT MATCH
-  if (pool[targetTag]) return extractPrompt(pool[targetTag]);
-
-  // BƯỚC 2: LANGUAGE-AWARE FUZZY MATCH
-  const isChinese = targetTag.startsWith('zh_');
-  const isEnglish = targetTag.startsWith('eng_') || targetTag.startsWith('pre_a1_');
-  const coreTrap = targetTag.replace(/^(zh_hsk\d*_|eng_a\d+p?_|pre_a1_)/, '');
-
-  if (coreTrap) {
-    const possibleKeys = Object.keys(pool).filter((key) => {
-      const isCorrectLang = isChinese
-        ? key.startsWith('zh_')
-        : isEnglish
-          ? key.startsWith('eng_') || key.startsWith('pre_')
-          : true;
-      return isCorrectLang && key.includes(coreTrap);
-    });
-
-    if (possibleKeys.length > 0) {
-      return extractPrompt(pool[possibleKeys[Math.floor(Math.random() * possibleKeys.length)]]);
-    }
-  }
-
-  // BƯỚC 3: LƯỚI CỨU HỘ CUỐI CÙNG
-  return extractPrompt(defaultFallback);
-};
-/* ==================== END FILE: src/engines/ai/aiLanguageGuard.js ==================== */
-
-/* ==================== START FILE: src/engines/aiFactory.js ==================== */
-// ============================================================================
-// FILE: src/engines/aiFactory.js
-// NGUỒN GỐC: Tầng 3 (Engines) — Vỏ Facade mỏng (Giải phẫu AiFactoryEngine 1.445 dòng)
-// PHIÊN BẢN: Ver 2.0
-// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 11:10 (GMT+7)
-// NHIỆM VỤ: Vỏ Facade mỏng điều phối và bảo toàn 100% hợp đồng API gốc của
-//           `AiFactoryEngine` (`batchEnrich`, `getHistoryPrompt`, `_buildSystemPrompt`,
-//           `_getMasterSchema`, `_executeForgeCall`, `forgeBaseCard`, `forgeMatrix`,
-//           `forgeContext`) và 5 named exports tương thích, lắp ráp 3 mô-đun
-//           chuyên trách theo đồ thị Cycle-free DAG trong `src/engines/factory/*`:
-//           - `aiFactoryUtils.js`: Chuẩn hóa EN/ZH, CEFR/HSK, POS threshold,
-//             timeout động, Token an toàn (R05 = 0), ảnh sạch & lịch sử chống lặp.
-//           - `aiFactoryPrompts.js`: Bộ dựng System Prompt nâng cấp `Same-Arity`,
-//             chống đồng nghĩa 2 chiều, cân bằng câu văn ±25% & `hardMode`.
-//           - `aiFactorySchemas.js`: Bộ dựng JSON Schema khóa ngôn ngữ 2 chiều,
-//             `Same-Arity` & `hardMode`.
-//           - Vá triệt để cạm bẫy `args[8]` trên named export `forgeContext` để
-//             truyền trọn vẹn cờ `hardMode` cho chế độ AI Thuần (`ai_pure`).
-// ============================================================================
-
-import { parseAiJson, shuffleArray } from '../utils/helpers.js';
-import { callGeminiApi } from '../services/geminiApi.js';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { Icons } from '@/components/common/Icons';
+import { GlobalLoadingScreen } from '@/components/common/GlobalLoadingScreen';
+import { splitVocabMeanings } from '@/engines/gameOfflineEngine';
+import { isSentenceText } from './quizPayloadNormalizer';
 import {
-  normalizeForgeLang,
-  resolveDynamicTimeout,
-  safeAddTotalTokens,
-  buildSafeFactoryImage,
-  buildHistoryPrompt,
-  logFactoryEvent
-} from './factory/aiFactoryUtils.js';
-import { buildForgeSystemPrompt } from './factory/aiFactoryPrompts.js';
-import { getForgeMasterSchema } from './factory/aiFactorySchemas.js';
+  getQuizThemeStyle,
+  normalizeNotebookKey,
+  formatLevelBadge,
+  computeQuizLayoutDensity
+} from './quizUiHelpers';
+import { QuizPlayOverlays, QuizPlayHeader, QuizPlayFooter } from './QuizPlayChrome';
+import { QuizQuestionPanel } from './QuizQuestionPanel';
+import { QuizOptionsGrid } from './QuizOptionsGrid';
 
-export const AiFactoryEngine = {
-  // ==========================================================================
-  // 1. CÁC HÀM TIỆN ÍCH DÙNG CHUNG (BATCH ENRICH & HISTORY)
-  // ==========================================================================
+/**
+ * Màn hình chơi Trắc Nghiệm đa thiết bị (bảo toàn đủ 49 Props từ `QuizGame.jsx`).
+ * @param {Object} props
+ */
+export const GamePlayScreen = ({
+  t = undefined,
+  mainColor = 'blue',
+  currentQuestionData = /** @type {Record<string, any> | null} */ (null),
+  streak = 0,
+  gameMode = 'read',
+  // Giữ prop setGameMode để tương thích ngược chữ ký (không gọi tắt vĩnh viễn chế độ Luyện nghe)
+  setGameMode: _setGameMode = undefined,
+  isAudioPlaying = false,
+  playSequence = undefined,
+  onBookmark = undefined,
+  isInNotebook = false,
+  onPlay = undefined,
+  onPlayOption = undefined,
+  selectedOptionIndex = /** @type {number | null} */ (null),
+  isChecking = false,
+  clickedWrongIndices = /** @type {Set<number>} */ (new Set()),
+  hasStartedListening = true,
+  handleAnswer = undefined,
+  isAiMode = false,
+  showChanceToast = false,
+  isGenerating = false,
+  timerMode = false,
+  timeLeft = 30,
+  totalTime = 30,
+  isRoundStarted = true,
+  onStartRound = undefined,
+  onEndGame = undefined,
+  onPause = undefined,
+  onBack = undefined,
+  feedbackType = /** @type {string | null} */ (null),
+  isPaused = false,
+  correctCount = 0,
+  wrongCount = 0,
+  onSkip = undefined,
+  settings = /** @type {Record<string, any>} */ ({}),
+  askMode = 'term',
+  showPronun = false,
+  hardMode = false,
+  listenPlayCount = 0,
+  sourceMode = undefined,
+  config = /** @type {Record<string, any>} */ ({}),
+  aiWaitTime = 0,
+  resultTimer = 0,
+  isResultPaused = false,
+  toggleResultPause = undefined,
+  isSkipGuardActive = false,
+  onNext = undefined,
+  aiAmmoCount = 0,
+  notebook = /** @type {any[]} */ ([]),
+  deckCycleInfo = /** @type {{
+    enabled?: boolean,
+    round?: number,
+    completedCount?: number,
+    totalCards?: number,
+    percent?: number,
+    isRetryCard?: boolean,
+    isRescuedCard?: boolean
+  } | null} */ (null)
+}) => {
+  const theme = getQuizThemeStyle(mainColor);
+  const [showConfirmEnd, setShowConfirmEnd] = useState(false);
 
-  /**
-   * Làm giàu hàng loạt định nghĩa Tiếng Việt cho các thẻ đang thiếu nghĩa.
-   * @param {any[]} cards
-   * @param {number[]} queueIndices
-   * @param {number} maxCount
-   * @param {any} lang
-   * @param {string} apiKey
-   */
-  batchEnrich: async function (cards, queueIndices, maxCount, lang, apiKey) {
-    if (!Array.isArray(cards) || !apiKey || typeof callGeminiApi !== 'function') {
-      return { updatedCards: Array.isArray(cards) ? cards : [], hasUpdates: false };
-    }
-
-    const safeLang = normalizeForgeLang(lang);
-    const updatedCards = [...cards];
-    let hasUpdates = false;
-    /** @type {{ idx: number, term: string }[]} */
-    const batchTargets = [];
-    const safeIndices = Array.isArray(queueIndices) ? queueIndices : [];
-    const safeMax = Math.max(0, Number(maxCount) || 0);
-
-    for (let i = 0; i < safeIndices.length; i++) {
-      if (batchTargets.length >= safeMax) break;
-      const cardIdx = safeIndices[i];
-      const c = updatedCards[cardIdx];
-      if (
-        c &&
-        typeof c.term === 'string' &&
-        c.term.trim() &&
-        (!c.definition || String(c.definition).trim() === '')
-      ) {
-        batchTargets.push({ idx: cardIdx, term: String(c.term).trim() });
+  // Đóng Modal xác nhận thoát bằng phím Escape (bảo vệ bộ gõ IME trên DOM KeyboardEvent)
+  useEffect(() => {
+    if (!showConfirmEnd) return undefined;
+    /** @param {KeyboardEvent} e */
+    const handleEscape = (e) => {
+      if (e.key === 'Escape' && !e.isComposing) {
+        setShowConfirmEnd(false);
       }
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [showConfirmEnd]);
+
+  // Thống nhất nguồn sourceMode dùng xuyên suốt màn hình chơi
+  const effectiveSourceMode = sourceMode || config?.sourceMode || 'card';
+
+  // Tập chỉ mục Sổ tay chuẩn hóa Unicode NFC giúp tra cứu O(1) chính xác
+  const notebookKeySet = useMemo(() => {
+    /** @type {Set<string>} */
+    const set = new Set();
+    if (Array.isArray(notebook)) {
+      notebook.forEach((n) => {
+        const key = normalizeNotebookKey(n?.term);
+        if (key) set.add(key);
+      });
     }
+    return set;
+  }, [notebook]);
 
-    if (batchTargets.length > 0) {
-      /** @type {any} */
-      let timeoutId = null;
-      try {
-        const targetLangName = safeLang === 'zh' ? 'Tiếng Trung' : 'Tiếng Anh';
-        let prompt =
-          'Cung cấp bản dịch Tiếng Việt trực tiếp và chuẩn xác nhất cho ' +
-          batchTargets.length +
-          ' từ/cụm từ ' +
-          targetLangName +
-          " sau. TUYỆT ĐỐI KHÔNG giải nghĩa kiểu từ điển bách khoa (VD: 'Day' dịch là 'Ngày', KHÔNG dịch là 'Khoảng thời gian 24 giờ'; 'Music' là 'Âm nhạc', KHÔNG dịch là 'Nghệ thuật âm thanh'). Ưu tiên bản dịch cực ngắn (1-3 từ, trừ thành ngữ).\nDanh sách:\n";
-        prompt += batchTargets.map((b, i) => i + 1 + '. ' + b.term).join('\n');
-        prompt +=
-          "\n\nBẮT BUỘC trả về chính xác một JSON object chứa mảng 'translations'.\nĐịnh dạng: {\"translations\": [\"nghĩa 1\", \"nghĩa 2\", ...]}";
+  const isLocked = (timerMode && !isRoundStarted) || isPaused;
+  const isReverse = askMode === 'def';
+  const isReverseListen = gameMode === 'listen' && isReverse;
+  const isSentenceMode = config?.dataMode === 'sentence';
 
-        const schema = {
-          type: 'OBJECT',
-          properties: {
-            translations: { type: 'ARRAY', items: { type: 'STRING' } }
-          },
-          required: ['translations']
-        };
+  const isLimitedListen = gameMode === 'listen' && hardMode && !timerMode;
+  const remainingListens = Math.max(0, 2 - (Number(listenPlayCount) || 0));
+  const isListenExhausted = isLimitedListen && remainingListens <= 0;
 
-        const aiPromise = callGeminiApi(prompt, schema, apiKey);
-        const dynamicTimeout = resolveDynamicTimeout(30000);
+  // Chuỗi ngoại ngữ chính dùng đồng nhất cho hiển thị, Bookmark & tra cứu Sổ tay
+  const primaryForeignText =
+    isSentenceMode && currentQuestionData?.question?.displaySentence
+      ? String(currentQuestionData.question.displaySentence).trim()
+      : String(currentQuestionData?.question?.term || '').trim();
 
-        const timeoutPromise = new Promise((_, reject) => {
-          timeoutId = setTimeout(() => reject(new Error('Timeout')), dynamicTimeout);
+  // Đồng bộ nhận diện Câu văn khớp 1:1 với quizQuestionFactory.js
+  const isSentenceQuestion = isSentenceMode || isSentenceText(primaryForeignText);
+  const shouldFormatVocabMeanings = !isReverse && !isSentenceQuestion && !isReverseListen;
+
+  const questionText = isReverse
+    ? String(currentQuestionData?.question?.definition || primaryForeignText || '...')
+    : primaryForeignText || '...';
+
+  // Tiền xử lý danh sách phương án (tối đa 2 nghĩa cho Từ Vựng chiều xuôi + bảo toàn opt.text gốc)
+  const preparedOptions = useMemo(() => {
+    const rawList = Array.isArray(currentQuestionData?.options)
+      ? currentQuestionData.options
+      : [];
+
+    return rawList.map((opt, index) => {
+      const labelChar = String.fromCharCode(65 + index);
+      const optionDisplayText =
+        isReverseListen && !isChecking ? `Đáp án ${labelChar}` : String(opt?.text || '');
+
+      let mainText = optionDisplayText;
+      let subText = '';
+      if (shouldFormatVocabMeanings && optionDisplayText) {
+        const parsedMeanings = splitVocabMeanings(optionDisplayText, 2, {
+          capitalizeFirst: true
         });
-
-        const res = await Promise.race([aiPromise, timeoutPromise]);
-        const parsed = /** @type {any} */ (parseAiJson(res?.text));
-
-        if (parsed && Array.isArray(parsed.translations)) {
-          const limit = Math.min(parsed.translations.length, batchTargets.length);
-          let appliedCount = 0;
-          for (let i = 0; i < limit; i++) {
-            const rawTrans = parsed.translations[i];
-            if (typeof rawTrans !== 'string') continue;
-            const cleanTrans = rawTrans.trim();
-            if (!cleanTrans) continue;
-            const b = batchTargets[i];
-            updatedCards[b.idx] = { ...updatedCards[b.idx], definition: cleanTrans };
-            appliedCount += 1;
-          }
-          if (appliedCount > 0) {
-            hasUpdates = true;
-          }
-          safeAddTotalTokens(res?.tokenMetadata);
+        if (parsedMeanings.mainText) {
+          mainText = parsedMeanings.mainText;
         }
-      } catch (e) {
-        console.warn('Pre-flight Batch enrich error:', e);
-        logFactoryEvent('Lỗi tự động điền từ (Batch Enrich) sập', e);
-      } finally {
-        if (timeoutId) clearTimeout(timeoutId);
-      }
-    }
-
-    return { updatedCards, hasUpdates };
-  },
-
-  /**
-   * Tạo khối chỉ dẫn lịch sử chống lặp từ mảng từ/câu đã học gần đây.
-   * @param {any[]} historyArray
-   * @returns {string}
-   */
-  getHistoryPrompt: function (historyArray) {
-    return buildHistoryPrompt(historyArray);
-  },
-
-  // ==========================================================================
-  // 2. MASTER PROMPT BUILDER, SCHEMAS & LÕI GỌI LÒ ĐÚC CHUNG
-  // ==========================================================================
-
-  /**
-   * Dựng System Prompt chuẩn sư phạm hỗ trợ đủ `isReverse` & `hardMode`.
-   * @param {any} forgeType
-   * @param {any} subType
-   * @param {any} level
-   * @param {any} lang
-   * @param {any} topic
-   * @param {string} [dataMode='vocab']
-   * @param {boolean} [isReverse=false]
-   * @param {boolean} [hardMode=false]
-   * @returns {string}
-   */
-  _buildSystemPrompt: function (
-    forgeType,
-    subType,
-    level,
-    lang,
-    topic,
-    dataMode = 'vocab',
-    isReverse = false,
-    hardMode = false
-  ) {
-    return buildForgeSystemPrompt(
-      forgeType,
-      subType,
-      level,
-      lang,
-      topic,
-      dataMode,
-      isReverse,
-      hardMode
-    );
-  },
-
-  /**
-   * Dựng JSON Schema có khóa ngôn ngữ đầu ra trực tiếp theo `lang`, `isReverse` & `hardMode`.
-   * @param {any} forgeType
-   * @param {any} subType
-   * @param {string} [dataMode='vocab']
-   * @param {any} [level='']
-   * @param {any} [lang='en']
-   * @param {boolean} [isReverse=false]
-   * @param {boolean} [hardMode=false]
-   * @returns {Record<string, any> | null}
-   */
-  _getMasterSchema: function (
-    forgeType,
-    subType,
-    dataMode = 'vocab',
-    level = '',
-    lang = 'en',
-    isReverse = false,
-    hardMode = false
-  ) {
-    return getForgeMasterSchema(
-      forgeType,
-      subType,
-      dataMode,
-      level,
-      lang,
-      isReverse,
-      hardMode
-    );
-  },
-
-  /**
-   * Lõi gọi chung cho 3 Lò đúc: Prompt + Schema khóa ngôn ngữ + Timeout + Null-Safety + Dọn Timer.
-   * @param {any} params
-   */
-  _executeForgeCall: async function ({
-    forgeType,
-    subType = null,
-    level,
-    lang,
-    apiKey,
-    topic = '',
-    historyPrompt = '',
-    dataMode = 'vocab',
-    isReverse = false,
-    hardMode = false,
-    defaultTimeoutMs = 32000,
-    extraTimeoutMs = 0,
-    timeoutLabel = 'AI Forge Timeout'
-  }) {
-    /** @type {any} */
-    let timeoutId = null;
-    try {
-      const safeLang = normalizeForgeLang(lang);
-      const actualIsReverse = Boolean(isReverse);
-      const isHardMode = Boolean(hardMode);
-
-      let prompt = AiFactoryEngine._buildSystemPrompt(
-        forgeType,
-        subType,
-        level,
-        safeLang,
-        topic,
-        dataMode,
-        actualIsReverse,
-        isHardMode
-      );
-      if (historyPrompt) prompt += historyPrompt;
-      const schema = AiFactoryEngine._getMasterSchema(
-        forgeType,
-        subType,
-        dataMode,
-        level,
-        safeLang,
-        actualIsReverse,
-        isHardMode
-      );
-
-      const aiPromise = callGeminiApi(prompt, schema, apiKey);
-      const dynamicTimeout = resolveDynamicTimeout(defaultTimeoutMs, extraTimeoutMs);
-
-      const timeoutPromise = new Promise((_, reject) => {
-        timeoutId = setTimeout(
-          () => reject(new Error(timeoutLabel)),
-          dynamicTimeout
-        );
-      });
-
-      const res = await Promise.race([aiPromise, timeoutPromise]);
-      const parsed = /** @type {any} */ (parseAiJson(res?.text));
-
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error(
-          `AI trả về dữ liệu JSON rỗng hoặc sai cấu trúc (${timeoutLabel})`
-        );
+        if (parsedMeanings.subText) {
+          subText = `+ ${parsedMeanings.subText}`;
+        }
       }
 
-      return { parsed, tokenMetadata: res?.tokenMetadata || null };
-    } finally {
-      if (timeoutId) clearTimeout(timeoutId);
-    }
-  },
-
-  // ==========================================================================
-  // 3. LÒ ĐÚC 1: LÒ ĐÚC CƠ SỞ (FORGE BASE CARD)
-  // ==========================================================================
-
-  /**
-   * @param {any} level
-   * @param {any} lang
-   * @param {string} apiKey
-   * @param {any} [topic='']
-   * @param {string} [historyPrompt='']
-   * @param {string} [dataMode='vocab']
-   * @param {boolean} [isReverse=false]
-   */
-  forgeBaseCard: async function (
-    level,
-    lang,
-    apiKey,
-    topic = '',
-    historyPrompt = '',
-    dataMode = 'vocab',
-    isReverse = false
-  ) {
-    const safeLang = normalizeForgeLang(lang);
-    try {
-      const { parsed, tokenMetadata } = await AiFactoryEngine._executeForgeCall({
-        forgeType: 'base_card',
-        subType: null,
-        level,
-        lang: safeLang,
-        apiKey,
-        topic,
-        historyPrompt,
-        dataMode,
-        isReverse,
-        hardMode: false,
-        defaultTimeoutMs: 32000,
-        timeoutLabel: 'AI Base Card Timeout'
-      });
-
-      const { image_keyword, image } = buildSafeFactoryImage(
-        parsed.image_keyword,
-        parsed.term,
-        safeLang,
-        dataMode
-      );
+      const foreignWord = String((isReverse ? opt?.text : opt?.meaning) || '');
+      const vietnameseMeaning = String((isReverse ? opt?.meaning : opt?.text) || '');
 
       return {
-        term: parsed.term || '',
-        definition: parsed.definition || '',
-        image: image,
-        image_keyword: image_keyword,
-        cefr_level: parsed.cefr_level || '',
-        grammar_type: Array.isArray(parsed.grammar_type) ? parsed.grammar_type : [],
-        partOfSpeech:
-          parsed.partOfSpeech || (dataMode === 'sentence' ? 'Câu văn' : ''),
-        example: parsed.example || '',
-        language: safeLang,
-        isAiGenerated: true,
-        _tokenUsage: tokenMetadata
+        opt: opt || {},
+        index,
+        labelChar,
+        mainText,
+        subText,
+        textToSpeak: foreignWord,
+        foreignWord,
+        vietnameseMeaning
       };
-    } catch (e) {
-      console.error('forgeBaseCard Error:', e);
-      logFactoryEvent('Lò Đúc Cơ Sở (Base Card) sập', e);
-      throw e;
-    }
-  },
+    });
+  }, [
+    currentQuestionData?.options,
+    isReverse,
+    isReverseListen,
+    isChecking,
+    shouldFormatVocabMeanings
+  ]);
 
-  // ==========================================================================
-  // 4. LÒ ĐÚC 2: LÒ ĐÚC MA TRẬN (FORGE MATRIX)
-  // ==========================================================================
-
-  /**
-   * @param {any} subType
-   * @param {any} level
-   * @param {any} lang
-   * @param {string} apiKey
-   * @param {any} [topic='']
-   * @param {string} [historyPrompt='']
-   * @param {string} [dataMode='vocab']
-   * @param {boolean} [isReverse=false]
-   */
-  forgeMatrix: async function (
-    subType,
-    level,
-    lang,
-    apiKey,
-    topic = '',
-    historyPrompt = '',
-    dataMode = 'vocab',
-    isReverse = false
-  ) {
-    const safeLang = normalizeForgeLang(lang);
-    try {
-      const { parsed, tokenMetadata } = await AiFactoryEngine._executeForgeCall({
-        forgeType: 'matrix',
-        subType,
-        level,
-        lang: safeLang,
-        apiKey,
-        topic,
-        historyPrompt,
-        dataMode,
+  // Tính toán mật độ nội dung, lưới 2 chiều & CSS Variables Typography cho 6 lớp thiết bị
+  const layoutDensity = useMemo(
+    () =>
+      computeQuizLayoutDensity({
+        questionText,
+        optionDisplayTexts: preparedOptions.map((item) => item.mainText),
+        isSentenceQuestion,
         isReverse,
-        hardMode: false,
-        defaultTimeoutMs: 35000,
-        timeoutLabel: 'AI Matrix Timeout'
-      });
+        isReverseListen,
+        isChecking,
+        gameMode,
+        settings
+      }),
+    [
+      questionText,
+      preparedOptions,
+      isSentenceQuestion,
+      isReverse,
+      isReverseListen,
+      isChecking,
+      gameMode,
+      settings
+    ]
+  );
 
-      /** @type {Record<string, any>} */
-      const result = {
-        ...parsed,
-        language: safeLang,
-        isAiGenerated: true,
-        type: subType,
-        _tokenUsage: tokenMetadata
-      };
-
-      if (subType === 'odd_one_out' && Array.isArray(result.words)) {
-        result.words = shuffleArray(result.words);
-      }
-      if (subType === 'pronunciation' && Array.isArray(result.options)) {
-        result.options = shuffleArray(result.options);
-      }
-      if (subType === 'match' && Array.isArray(result.items)) {
-        result.items = shuffleArray(result.items);
-      }
-      if (subType === 'match_hard' && Array.isArray(result.correctPairs)) {
-        result.correctPairs = shuffleArray(result.correctPairs);
-      }
-
-      return result;
-    } catch (e) {
-      console.error(`forgeMatrix [${subType}] Error:`, e);
-      logFactoryEvent(`Lò Đúc Ma Trận (${subType}) sập`, e);
-      throw e;
-    }
-  },
-
-  // ==========================================================================
-  // 5. LÒ ĐÚC 3: LÒ ĐÚC NGỮ CẢNH (FORGE CONTEXT — HỖ TRỢ `isReverse` & `hardMode`)
-  // ==========================================================================
-
-  /**
-   * @param {any} subType
-   * @param {any} level
-   * @param {any} lang
-   * @param {string} apiKey
-   * @param {any} [topic='']
-   * @param {string} [historyPrompt='']
-   * @param {string} [dataMode='vocab']
-   * @param {boolean} [isReverse=false]
-   * @param {boolean} [hardMode=false]
-   */
-  forgeContext: async function (
-    subType,
-    level,
-    lang,
-    apiKey,
-    topic = '',
-    historyPrompt = '',
-    dataMode = 'vocab',
-    isReverse = false,
-    hardMode = false
-  ) {
-    const safeLang = normalizeForgeLang(lang);
-    const actualIsReverse = Boolean(isReverse);
-    const isHardMode = Boolean(hardMode);
+  // Các callback ổn định (`useCallback`) giữ sạch `React.memo` của `QuizQuestionPanel` & `QuizOptionsGrid`
+  const stopBrowserSpeech = useCallback(() => {
     try {
-      const isReading = subType === 'reading_passage';
-      const { parsed, tokenMetadata } = await AiFactoryEngine._executeForgeCall({
-        forgeType: 'context',
-        subType,
-        level,
-        lang: safeLang,
-        apiKey,
-        topic,
-        historyPrompt,
-        dataMode,
-        isReverse: actualIsReverse,
-        hardMode: isHardMode,
-        defaultTimeoutMs: isReading ? 42000 : 35000,
-        extraTimeoutMs: isReading ? 5000 : 0,
-        timeoutLabel: `AI Context Timeout (${subType})`
-      });
-
-      /** @type {Record<string, any>} */
-      const result = {
-        ...parsed,
-        language: safeLang,
-        _requestedIsReverse: actualIsReverse,
-        _requestedHardMode: isHardMode,
-        isAiGenerated: true,
-        type: subType,
-        _tokenUsage: tokenMetadata
-      };
-
-      if (
-        subType === 'listening' ||
-        subType === 'grammar_mcq' ||
-        subType === 'vocab_mcq'
-      ) {
-        if (Array.isArray(result.options)) {
-          result.options = shuffleArray(result.options);
-        }
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
       }
-
-      if (subType === 'vocab_mcq' || subType === 'grammar_mcq') {
-        const effectiveMode =
-          dataMode === 'sentence' || subType === 'grammar_mcq'
-            ? 'sentence'
-            : 'vocab';
-        const { image_keyword, image } = buildSafeFactoryImage(
-          parsed.image_keyword,
-          parsed.term,
-          safeLang,
-          effectiveMode
-        );
-        result.image_keyword = image_keyword;
-        if (image) {
-          result.image = image;
-        }
-      }
-
-      return result;
-    } catch (e) {
-      console.error(`forgeContext [${subType}] Error:`, e);
-      logFactoryEvent(`Lò Đúc Ngữ Cảnh (${subType}) sập`, e);
-      throw e;
-    }
-  }
-};
-
-// Named Exports tương thích trực tiếp với Mapping.md (đã vá trọn bẫy `args[8]` cho `forgeContext`)
-/** @param {any[]} args */
-export const batchEnrich = (...args) =>
-  AiFactoryEngine.batchEnrich(args[0], args[1], args[2], args[3], args[4]);
-/** @param {any[]} args */
-export const getHistoryPrompt = (...args) =>
-  AiFactoryEngine.getHistoryPrompt(args[0]);
-/** @param {any[]} args */
-export const forgeBaseCard = (...args) =>
-  AiFactoryEngine.forgeBaseCard(
-    args[0],
-    args[1],
-    args[2],
-    args[3],
-    args[4],
-    args[5],
-    args[6]
-  );
-/** @param {any[]} args */
-export const forgeMatrix = (...args) =>
-  AiFactoryEngine.forgeMatrix(
-    args[0],
-    args[1],
-    args[2],
-    args[3],
-    args[4],
-    args[5],
-    args[6],
-    args[7]
-  );
-/** @param {any[]} args */
-export const forgeContext = (...args) =>
-  AiFactoryEngine.forgeContext(
-    args[0],
-    args[1],
-    args[2],
-    args[3],
-    args[4],
-    args[5],
-    args[6],
-    args[7],
-    args[8]
-  );
-
-if (typeof window !== 'undefined') {
-  /** @type {any} */ (window).AiFactoryEngine = AiFactoryEngine;
-}
-
-export default AiFactoryEngine;
-/* ==================== END FILE: src/engines/aiFactory.js ==================== */
-
-/* ==================== START FILE: src/engines/queueEngine.js ==================== */
-// ============================================================================
-// FILE 20/85: src/engines/queueEngine.js
-// NGUỒN GỐC: Tầng 2 - Block 2.5 (Queue Engine)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 28/11/2026 - 05:19 (GMT+7)
-// NHIỆM VỤ: Động cơ nạp đạn ngầm bất đồng bộ (Sequential Early Resolve,
-//           Batch Queue Coordinator & Mock Test Chunking), tự động cắt tiến
-//           trình treo (_triggerZombieKiller / _disarmZombieKiller) và quản lý
-//           an toàn vòng đời AbortController + Timer.
-//           Nâng cấp Ver 1.0 (Giai đoạn 5 - Lượt 5.1 - Diệt 11M Radar & 0 tsc):
-//           1. Diệt 11/11 MEDIUM Radar (11x R06B): Import ES Module chuẩn
-//              AiFactoryEngine thay cho window.AiFactoryEngine; đọc fc_ai_config
-//              an toàn qua safeJsonParse.
-//           2. Diệt Q1 & S3: Bổ sung _disarmZombieKiller() tự động gỡ phong ấn
-//              ngay khi khởi tạo Coordinator mới (chống StrictMode / mở game mới
-//              trong 1.5s bị bắn chết oan), vẫn giữ cờ window.__zombieKillerActive.
-//           3. Diệt S1 (Lỗi đơ 22 giây giữa ván): Chỉ ép enforcedWaitMs khi
-//              Boolean(isInitial) && isQueueEmptyStart && !isOfflineFastTrack;
-//              truyền tiếp _lastOfflineFastTrack từ pop() -> maintain() và đồng
-//              bộ cờ _isRearmed giúp đánh thức ngay nhánh chờ re-arm giữa ván.
-//           4. Diệt Q2, Q3 & S2: Thêm timeout bảo vệ cho BatchCoordinator nhánh
-//              re-arm, giới hạn MAX_CONSECUTIVE_ERRORS = 4 chống vòng lặp lỗi
-//              10s vô hạn, dọn sạch mọi timer & giải phóng Promise khi destroy(),
-//              và kiểm tra đúng chủ sở hữu AbortController trước khi abort/kill.
-// ============================================================================
-
-import { safeJsonParse } from '../utils/helpers.js';
-import { AiFactoryEngine } from './aiFactory.js';
-
-const MAX_CONSECUTIVE_ERRORS = 4;
-const ERROR_RETRY_DELAY_MS = 10000;
-const ZOMBIE_KILLER_DURATION_MS = 1500;
-
-/**
- * Đọc cấu hình lõi AI (fc_ai_config) an toàn kèm biên hợp lệ.
- * @param {number} defaultMaxConcurrent
- * @returns {{ loadingTime: number, delayMs: number, maxAmmo: number }}
- */
-const readQueueAiConfig = (defaultMaxConcurrent) => {
-  const fallbackAmmo = Math.max(1, Number(defaultMaxConcurrent) || 4);
-  const aiConfig = {
-    loadingTime: 22,
-    delayMs: 2500,
-    maxAmmo: fallbackAmmo
-  };
-
-  try {
-    const cfg = safeJsonParse('fc_ai_config', null);
-    if (cfg && typeof cfg === 'object') {
-      const loadingTime = Number(cfg.loadingTime);
-      const delayMs = Number(cfg.delayMs);
-      const maxAmmo = Number(cfg.maxAmmo);
-
-      if (Number.isFinite(loadingTime) && loadingTime >= 0) {
-        aiConfig.loadingTime = loadingTime;
-      }
-      if (Number.isFinite(delayMs) && delayMs >= 0) {
-        aiConfig.delayMs = delayMs;
-      }
-      if (Number.isFinite(maxAmmo) && maxAmmo >= 1) {
-        aiConfig.maxAmmo = Math.floor(maxAmmo);
-      }
-    }
-  } catch (e) {
-    console.warn('[QueueEngine] Lỗi đọc fc_ai_config:', e);
-  }
-
-  return aiConfig;
-};
-
-/**
- * Trích xuất thông điệp lỗi an toàn từ unknown.
- * @param {any} err
- * @returns {string}
- */
-const getErrorMessage = (err) => {
-  if (!err) return 'Unknown error';
-  if (typeof err === 'string') return err;
-  if (err instanceof Error) return err.message || String(err);
-  if (typeof err === 'object' && typeof err.message === 'string') return err.message;
-  return String(err);
-};
-
-/**
- * Kiểm tra lỗi có phải do hủy chủ động (AbortError / User exited) hay không.
- * @param {any} err
- * @returns {boolean}
- */
-const isAbortLikeError = (err) => {
-  if (!err) return false;
-  const name = typeof err === 'object' ? String(err.name || '') : '';
-  const msg = getErrorMessage(err);
-  return (
-    name === 'AbortError' ||
-    msg.includes('User exited') ||
-    msg.includes('Zombies Terminated')
-  );
-};
-
-/**
- * Tạo đối tượng AbortError chuẩn (tương thích mọi môi trường trình duyệt & jsdom).
- * @returns {Error | DOMException}
- */
-const createZombieAbortError = () => {
-  if (typeof DOMException !== 'undefined') {
-    return new DOMException('Zombies Terminated', 'AbortError');
-  }
-  const err = new Error('Zombies Terminated');
-  err.name = 'AbortError';
-  return err;
-};
-
-/**
- * Gắn AbortController mới cho phiên chơi hiện tại, hủy controller cũ nếu còn.
- * @param {string} reason
- * @returns {AbortController}
- */
-const registerActiveAbortController = (reason) => {
-  if (typeof window !== 'undefined') {
-    const win = /** @type {any} */ (window);
-    if (win.__currentGameAbortController) {
-      try {
-        win.__currentGameAbortController.abort(reason);
-      } catch {
-        // Bỏ qua lỗi abort controller cũ
-      }
-    }
-  }
-
-  const abortCtrl = new AbortController();
-  if (typeof window !== 'undefined') {
-    /** @type {any} */ (window).__currentGameAbortController = abortCtrl;
-  }
-  return abortCtrl;
-};
-
-/**
- * Chỉ abort và kích hoạt Zombie Killer nếu controller này vẫn là phiên đang chạy
- * (tránh game cũ unmount muộn bắn chết game mới vừa khởi tạo).
- * @param {AbortController | null} ownAbortCtrl
- * @param {() => void} onTriggerKiller
- */
-const releaseOwnedAbortController = (ownAbortCtrl, onTriggerKiller) => {
-  let isStillOwner = true;
-
-  if (ownAbortCtrl) {
-    try {
-      ownAbortCtrl.abort('User exited');
     } catch {
-      // Bỏ qua lỗi abort
+      // Bỏ qua an toàn
     }
+  }, []);
+
+  const handleExitOrAbort = useCallback(() => {
+    stopBrowserSpeech();
+    if (typeof onBack === 'function') {
+      onBack();
+      return;
+    }
+    if (typeof onEndGame === 'function') {
+      onEndGame();
+    }
+  }, [stopBrowserSpeech, onBack, onEndGame]);
+
+  const handleOpenConfirmEnd = useCallback(() => {
+    setShowConfirmEnd(true);
+  }, []);
+
+  const handleCloseConfirmEnd = useCallback(() => {
+    setShowConfirmEnd(false);
+  }, []);
+
+  // Xác nhận kết thúc ván chơi: KHÔNG truyền statsOverride cũ để QuizGame.jsx tự áp án phạt +1 sai
+  const handleConfirmExit = useCallback(() => {
+    setShowConfirmEnd(false);
+    stopBrowserSpeech();
+    if (typeof onEndGame === 'function') {
+      onEndGame();
+    }
+  }, [stopBrowserSpeech, onEndGame]);
+
+  const handleBookmarkQuestion = useCallback(() => {
+    if (currentQuestionData?.question && primaryForeignText && typeof onBookmark === 'function') {
+      onBookmark({
+        isSmartTarget: true,
+        display: primaryForeignText,
+        save: primaryForeignText,
+        analysis: currentQuestionData.question.definition
+      });
+    }
+  }, [currentQuestionData?.question, primaryForeignText, onBookmark]);
+
+  const handleOptionSpeak = useCallback(
+    /**
+     * @param {React.MouseEvent<HTMLButtonElement>} e
+     * @param {string} textToSpeak
+     * @param {number} optIndex
+     */
+    (e, textToSpeak, optIndex) => {
+      e.stopPropagation();
+      if (isLocked || !textToSpeak) return;
+      if (isReverseListen && !isChecking && isListenExhausted) return;
+
+      if (typeof onPlayOption === 'function') {
+        onPlayOption(textToSpeak, optIndex, { isChecking, isReverseListen });
+      } else if (typeof onPlay === 'function') {
+        onPlay(textToSpeak);
+      }
+    },
+    [isLocked, isReverseListen, isChecking, isListenExhausted, onPlayOption, onPlay]
+  );
+
+  // Chấp nhận sai để xem chữ (KHÔNG tắt vĩnh viễn chế độ Luyện nghe)
+  const handleGiveUpListen = useCallback(
+    /** @param {React.MouseEvent<HTMLButtonElement>} e */
+    (e) => {
+      e.stopPropagation();
+      if (isLocked || isChecking || isGenerating) return;
+      if (typeof handleAnswer === 'function') {
+        handleAnswer(999, false, false, true);
+      }
+    },
+    [isLocked, isChecking, isGenerating, handleAnswer]
+  );
+
+  // ==========================================================================
+  // EARLY RETURNS: ĐANG NẠP / LỖI NẠP DỮ LIỆU (SAU TOÀN BỘ HOOKS)
+  // ==========================================================================
+  if (isGenerating && !currentQuestionData) {
+    if (effectiveSourceMode === 'card' && !isAiMode) {
+      return (
+        <div className="w-full h-full bg-gray-50 flex items-center justify-center pointer-events-none"></div>
+      );
+    }
+
+    return (
+      <GlobalLoadingScreen
+        duration={22}
+        onComplete={undefined}
+        onCancel={handleExitOrAbort}
+        queueLength={aiAmmoCount}
+        text={
+          effectiveSourceMode === 'ai_pure'
+            ? 'AI đang sáng tác câu đố...'
+            : 'Đang thiết lập trò chơi...'
+        }
+        subText={
+          effectiveSourceMode === 'ai_pure'
+            ? 'Đang nạp câu hỏi từ động cơ AI...'
+            : 'Vui lòng chờ trong giây lát...'
+        }
+        mainColor={mainColor}
+        levelStr={effectiveSourceMode === 'ai_pure' ? formatLevelBadge(config?.level) : ''}
+      />
+    );
   }
 
-  if (typeof window !== 'undefined') {
-    const win = /** @type {any} */ (window);
-    if (win.__currentGameAbortController) {
-      if (win.__currentGameAbortController === ownAbortCtrl) {
-        try {
-          win.__currentGameAbortController.abort('User exited');
-        } catch {
-          // Bỏ qua lỗi abort
-        }
-        win.__currentGameAbortController = null;
-        isStillOwner = true;
-      } else {
-        // Đã có Coordinator mới thay thế — tuyệt đối không phá phiên mới
-        isStillOwner = false;
-      }
-    }
+  if (!isGenerating && !currentQuestionData) {
+    return (
+      <div className="w-full h-full bg-gray-50 sm:rounded-2xl sm:shadow-xl flex flex-col sm:border-2 sm:border-gray-200 items-center justify-center animate-in fade-in p-6 text-center">
+        <Icons.AlertCircle size={48} className="text-red-500 mb-4" />
+        <h3 className="text-xl font-bold text-gray-800 mb-2">Lỗi nạp dữ liệu</h3>
+        <p className="text-gray-600 mb-6 text-sm max-w-sm">
+          Hệ thống không thể tải được câu hỏi. Vui lòng kiểm tra lại kết nối mạng hoặc thử lại.
+        </p>
+        <button
+          type="button"
+          onClick={handleExitOrAbort}
+          className="px-6 py-3 bg-red-600 text-white font-bold rounded-xl shadow-lg hover:bg-red-700 transition-colors"
+        >
+          Thoát về Menu
+        </button>
+      </div>
+    );
   }
 
-  if (isStillOwner && typeof onTriggerKiller === 'function') {
-    onTriggerKiller();
-  }
+  // ==========================================================================
+  // TÍNH TOÁN CỜ HIỂN THỊ CHO MÀN CHƠI HIỆN HÀNH
+  // ==========================================================================
+  const contentBlurClass = isLocked ? 'blur-sm opacity-50 pointer-events-none select-none' : '';
+  const isCurrentExposedUnanswered = Boolean(
+    currentQuestionData && (!timerMode || isRoundStarted) && !isChecking
+  );
+  const isBookmarkLocked = !isChecking && (askMode === 'def' || gameMode === 'listen');
+  const isQuestionInNotebook = Boolean(
+    isInNotebook ||
+      notebookKeySet.has(normalizeNotebookKey(primaryForeignText)) ||
+      notebookKeySet.has(normalizeNotebookKey(currentQuestionData?.question?.term))
+  );
+  const pronunciationText = String(currentQuestionData?.question?.pronunciation || '');
+  const showPronunciation = Boolean(!isReverse && showPronun && pronunciationText);
+  const isRescued = Boolean(
+    currentQuestionData?.question?._isRescued || currentQuestionData?._isRescued
+  );
+  const isAiGenerated = Boolean(currentQuestionData?.isAiGenerated);
+  const showAmmoBadge = Boolean(isAiMode || effectiveSourceMode === 'ai_pure');
+
+  return (
+    <div className="game-play-shell w-full h-full bg-gray-50 rounded-none border-0 shadow-none sm:rounded-2xl sm:shadow-xl sm:border-2 sm:border-gray-200 [@media(orientation:landscape)_and_(max-height:500px)]:rounded-none [@media(orientation:landscape)_and_(max-height:500px)]:border-0 [@media(orientation:landscape)_and_(max-height:500px)]:shadow-none flex flex-col animate-in overflow-hidden relative">
+      {/* 1. LỚP PHỦ OVERLAYS (DIALOG THOÁT, TOAST CƠ HỘI 2, HẾT GIỜ, TẠM DỪNG) */}
+      <QuizPlayOverlays
+        showConfirmEnd={showConfirmEnd}
+        isCurrentExposedUnanswered={isCurrentExposedUnanswered}
+        onCancelEnd={handleCloseConfirmEnd}
+        onConfirmEnd={handleConfirmExit}
+        showChanceToast={showChanceToast}
+        feedbackType={feedbackType}
+        isPaused={isPaused}
+        onPause={onPause}
+        t={t}
+        theme={theme}
+      />
+
+      {/* 2. THANH HUD ĐỈNH (CÔ LẬP `timeLeft` 1HZ) */}
+      <QuizPlayHeader
+        t={t}
+        onBack={onBack}
+        onPause={onPause}
+        isPaused={isPaused}
+        streak={streak}
+        correctCount={correctCount}
+        wrongCount={wrongCount}
+        timerMode={timerMode}
+        timeLeft={timeLeft}
+        totalTime={totalTime}
+        isBookmarkLocked={isBookmarkLocked}
+        isQuestionInNotebook={isQuestionInNotebook}
+        gameMode={gameMode}
+        onBookmarkQuestion={handleBookmarkQuestion}
+      />
+
+      {/* 3. KHU VỰC SÂN KHẤU CHÍNH (HEIGHT-AWARE · SPLIT VIEW LANDSCAPE · SAFE-CENTERING) */}
+      <div className="game-play-body flex-1 min-h-0 overflow-y-auto custom-scrollbar flex flex-col p-3 sm:p-5 relative">
+        {isLocked && !isPaused && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-white/10 backdrop-blur-[2px]">
+            <button
+              type="button"
+              onClick={onStartRound}
+              className={`group relative flex items-center justify-center w-24 h-24 text-white rounded-full shadow-2xl hover:scale-110 active:scale-95 transition-all duration-300 border-4 border-white ring-4 animate-in zoom-in ${theme.startRing}`}
+            >
+              <Icons.Play size={40} fill="currentColor" className="ml-1" />
+              <span className="absolute -bottom-8 font-bold text-gray-600 bg-white px-3 py-1 rounded-full shadow text-sm">
+                BẮT ĐẦU
+              </span>
+            </button>
+          </div>
+        )}
+
+        <div
+          className={`game-play-stage shrink-0 w-full mx-auto my-auto flex flex-col gap-2.5 sm:gap-3.5 ${layoutDensity.stageMaxWidthClass}`}
+          style={/** @type {React.CSSProperties} */ (layoutDensity.cssVars)}
+        >
+          <QuizQuestionPanel
+            t={t}
+            mainColor={mainColor}
+            theme={theme}
+            deckCycleInfo={deckCycleInfo}
+            isRescued={isRescued}
+            isAiGenerated={isAiGenerated}
+            showAmmoBadge={showAmmoBadge}
+            aiAmmoCount={aiAmmoCount}
+            aiWaitTime={aiWaitTime}
+            hardMode={hardMode}
+            isLocked={isLocked}
+            gameMode={gameMode}
+            isChecking={isChecking}
+            isReverse={isReverse}
+            isReverseListen={isReverseListen}
+            isGenerating={isGenerating}
+            questionText={questionText}
+            pronunciation={pronunciationText}
+            showPronunciation={showPronunciation}
+            settings={settings}
+            isLongSentence={layoutDensity.isLongSentence}
+            questionChars={layoutDensity.metrics.questionChars}
+            questionCardClass={layoutDensity.questionCardClass}
+            questionTextAlignClass={layoutDensity.questionTextAlignClass}
+            isAudioPlaying={isAudioPlaying}
+            isLimitedListen={isLimitedListen}
+            remainingListens={remainingListens}
+            isListenExhausted={isListenExhausted}
+            playSequence={playSequence}
+            onGiveUpListen={handleGiveUpListen}
+          />
+
+          <QuizOptionsGrid
+            preparedOptions={preparedOptions}
+            theme={theme}
+            contentBlurClass={contentBlurClass}
+            optionsGridClass={layoutDensity.optionsGridClass}
+            isLandscapeSingleCol={layoutDensity.isLandscapeSingleCol}
+            optionButtonClass={layoutDensity.optionButtonClass}
+            optionRowAlignClass={layoutDensity.optionRowAlignClass}
+            optionLabelClass={layoutDensity.optionLabelClass}
+            settings={settings}
+            gameMode={gameMode}
+            isReverse={isReverse}
+            isReverseListen={isReverseListen}
+            isChecking={isChecking}
+            isLocked={isLocked}
+            isGenerating={isGenerating}
+            hasStartedListening={hasStartedListening}
+            isListenExhausted={isListenExhausted}
+            selectedOptionIndex={selectedOptionIndex}
+            clickedWrongIndices={clickedWrongIndices}
+            notebookKeySet={notebookKeySet}
+            handleAnswer={handleAnswer}
+            onOptionSpeak={handleOptionSpeak}
+            onBookmark={onBookmark}
+          />
+        </div>
+      </div>
+
+      {/* 4. THANH ĐIỀU KHIỂN ĐÁY (CÔ LẬP `resultTimer` 10HZ & `isResultPaused`) */}
+      <QuizPlayFooter
+        onRequestEnd={handleOpenConfirmEnd}
+        isChecking={isChecking}
+        isResultPaused={isResultPaused}
+        toggleResultPause={toggleResultPause}
+        resultTimer={resultTimer}
+        onNext={onNext}
+        isSkipGuardActive={isSkipGuardActive}
+        isGenerating={isGenerating}
+        aiWaitTime={aiWaitTime}
+        feedbackType={feedbackType}
+        theme={theme}
+        onSkip={onSkip}
+        isLocked={isLocked}
+      />
+    </div>
+  );
 };
-
-/**
- * Tạo bộ quản lý Timer cục bộ cho mỗi Coordinator để dọn sạch 100% khi destroy().
- */
-const createTimerRegistry = () => {
-  /** @type {Set<ReturnType<typeof setTimeout>>} */
-  const timers = new Set();
-  /** @type {Set<() => void>} */
-  const sleepResolvers = new Set();
-
-  /**
-   * @param {() => void} fn
-   * @param {number} ms
-   * @returns {ReturnType<typeof setTimeout>}
-   */
-  const schedule = (fn, ms) => {
-    const safeMs = Math.max(0, Number(ms) || 0);
-    const id = setTimeout(() => {
-      timers.delete(id);
-      fn();
-    }, safeMs);
-    timers.add(id);
-    return id;
-  };
-
-  /**
-   * @param {ReturnType<typeof setTimeout> | null | undefined} id
-   */
-  const cancel = (id) => {
-    if (id !== null && id !== undefined) {
-      clearTimeout(id);
-      timers.delete(id);
-    }
-  };
-
-  /**
-   * Ngủ có thể bị hủy tức thì khi clearAll() chạy.
-   * @param {number} ms
-   * @returns {Promise<void>}
-   */
-  const sleep = (ms) => {
-    const safeMs = Math.max(0, Number(ms) || 0);
-    if (safeMs === 0) return Promise.resolve();
-    return new Promise((resolve) => {
-      /** @type {ReturnType<typeof setTimeout> | null} */
-      let timerId = null;
-      const done = () => {
-        if (timerId !== null) {
-          clearTimeout(timerId);
-          timers.delete(timerId);
-          timerId = null;
-        }
-        sleepResolvers.delete(done);
-        resolve(undefined);
-      };
-      sleepResolvers.add(done);
-      timerId = setTimeout(done, safeMs);
-      timers.add(timerId);
-    });
-  };
-
-  const clearAll = () => {
-    timers.forEach((id) => clearTimeout(id));
-    timers.clear();
-    const pendingResolvers = Array.from(sleepResolvers);
-    sleepResolvers.clear();
-    pendingResolvers.forEach((fn) => {
-      try {
-        fn();
-      } catch {
-        // Bỏ qua lỗi giải phóng sleep
-      }
-    });
-  };
-
-  return { schedule, cancel, sleep, clearAll };
-};
-
-// Trạng thái nội bộ của bộ tiêu diệt tiến trình treo (Zombie Killer)
-/** @type {{ active: boolean, timerId: ReturnType<typeof setTimeout> | null, origContext: any, origMatrix: any, origBase: any }} */
-const zombieKillerState = {
-  active: false,
-  timerId: null,
-  origContext: null,
-  origMatrix: null,
-  origBase: null
-};
-
-export const QueueEngine = {
-  // GỠ PHONG ẤN NGAY LẬP TỨC KHI MỞ PHIÊN CHƠI MỚI (Chống StrictMode / mở lại game trong 1.5s)
-  _disarmZombieKiller: function () {
-    if (zombieKillerState.timerId !== null) {
-      clearTimeout(zombieKillerState.timerId);
-      zombieKillerState.timerId = null;
-    }
-
-    const factory = /** @type {any} */ (AiFactoryEngine);
-    if (zombieKillerState.active && factory) {
-      if (typeof zombieKillerState.origContext === 'function') {
-        factory.forgeContext = zombieKillerState.origContext;
-      }
-      if (typeof zombieKillerState.origMatrix === 'function') {
-        factory.forgeMatrix = zombieKillerState.origMatrix;
-      }
-      if (typeof zombieKillerState.origBase === 'function') {
-        factory.forgeBaseCard = zombieKillerState.origBase;
-      }
-    }
-
-    zombieKillerState.active = false;
-    zombieKillerState.origContext = null;
-    zombieKillerState.origMatrix = null;
-    zombieKillerState.origBase = null;
-
-    if (typeof window !== 'undefined') {
-      /** @type {any} */ (window).__zombieKillerActive = false;
-    }
-  },
-
-  // ĐỘNG CƠ TIÊU DIỆT THÂY MA NGẦM (ZOMBIE KILLER INJECTION - ES Module thuần, 0x R06B)
-  _triggerZombieKiller: function () {
-    const factory = /** @type {any} */ (AiFactoryEngine);
-    if (!factory || zombieKillerState.active) return;
-
-    zombieKillerState.active = true;
-    zombieKillerState.origContext = factory.forgeContext;
-    zombieKillerState.origMatrix = factory.forgeMatrix;
-    zombieKillerState.origBase = factory.forgeBaseCard;
-
-    if (typeof window !== 'undefined') {
-      /** @type {any} */ (window).__zombieKillerActive = true;
-    }
-
-    // Thuốc độc bóp chết mọi nỗ lực gọi AI của vòng lặp Retry cũ
-    /** @type {any} */
-    const killSwitch = async () => {
-      throw createZombieAbortError();
-    };
-
-    factory.forgeContext = killSwitch;
-    factory.forgeMatrix = killSwitch;
-    factory.forgeBaseCard = killSwitch;
-
-    // Giải phóng phong ấn sau 1.5 giây (hoặc sớm hơn khi _disarmZombieKiller được gọi)
-    zombieKillerState.timerId = setTimeout(() => {
-      QueueEngine._disarmZombieKiller();
-    }, ZOMBIE_KILLER_DURATION_MS);
-  },
-
-  // ĐỘNG CƠ ĐA LUỒNG (Kiến trúc Sequential Early Resolve - Boomerang Principle)
-  /**
-   * @param {(count: number) => Promise<any>} fetchDataFn
-   * @param {number} [defaultMaxConcurrent=4]
-   */
-  createQueueCoordinator: function (fetchDataFn, defaultMaxConcurrent = 4) {
-    QueueEngine._disarmZombieKiller();
-    const aiConfig = readQueueAiConfig(defaultMaxConcurrent);
-    const maxConcurrent = aiConfig.maxAmmo;
-    const abortCtrl = registerActiveAbortController('New coordinator initialized');
-    const timerReg = createTimerRegistry();
-
-    const coordinator = {
-      /** @type {any[]} */
-      queue: [],
-      isFetching: false,
-      isActive: true,
-      isBankrupt: false,
-      /** @type {Promise<void> | null} */
-      _currentPromise: null,
-      _isResolved: false,
-      _isRearmed: false,
-      /** @type {(() => void) | null} */
-      _resolveEarly: null,
-      _lastOfflineFastTrack: false,
-      _abortCtrl: abortCtrl,
-
-      /**
-       * @param {boolean} [isInitial=false]
-       * @param {number} [timeoutMs=22000]
-       * @param {boolean} [isOfflineFastTrack=false]
-       * @returns {Promise<void>}
-       */
-      maintain: function (isInitial = false, timeoutMs = 22000, isOfflineFastTrack = false) {
-        if (!this.isActive || this.isBankrupt) return Promise.resolve();
-        if (this.queue.length >= maxConcurrent) return Promise.resolve();
-
-        if (isInitial || isOfflineFastTrack) {
-          this._lastOfflineFastTrack = Boolean(isOfflineFastTrack);
-        }
-
-        const safeTimeoutMs = Math.max(1000, Number(timeoutMs) || 22000);
-        const isQueueEmptyStart = this.queue.length === 0;
-
-        if (this.isFetching) {
-          if (this.queue.length === 0 && this._isResolved) {
-            this._isResolved = false;
-            this._isRearmed = true;
-            this._currentPromise = new Promise((resolve) => {
-              /** @type {ReturnType<typeof setTimeout> | null} */
-              let rearmTimer = null;
-              this._resolveEarly = () => {
-                if (!this._isResolved) {
-                  this._isResolved = true;
-                  this._isRearmed = false;
-                  timerReg.cancel(rearmTimer);
-                  rearmTimer = null;
-                  resolve(undefined);
-                }
-              };
-              rearmTimer = timerReg.schedule(() => {
-                if (this._resolveEarly) this._resolveEarly();
-              }, safeTimeoutMs);
-            });
-          }
-          return this._currentPromise || Promise.resolve();
-        }
-
-        this.isFetching = true;
-        this._isResolved = false;
-        this._isRearmed = false;
-
-        this._currentPromise = new Promise((resolveOuter) => {
-          /** @type {ReturnType<typeof setTimeout> | null} */
-          let hardTimeoutId = null;
-
-          this._resolveEarly = () => {
-            if (!this._isResolved) {
-              this._isResolved = true;
-              this._isRearmed = false;
-              timerReg.cancel(hardTimeoutId);
-              hardTimeoutId = null;
-              resolveOuter(undefined);
-            }
-          };
-
-          const runBackground = async () => {
-            let consecutiveErrors = 0;
-            try {
-              while (this.queue.length < maxConcurrent && this.isActive && !this.isBankrupt) {
-                try {
-                  const data = await fetchDataFn(1);
-                  if (!this.isActive) break;
-
-                  if (data) {
-                    consecutiveErrors = 0;
-                    if (Array.isArray(data)) {
-                      this.queue.push(...data);
-                    } else {
-                      this.queue.push(data);
-                    }
-                    // Đánh thức ngay nhánh chờ giữa ván hoặc re-arm (không chờ 22s)
-                    if (
-                      (!isInitial || this._isRearmed) &&
-                      this.queue.length >= 1 &&
-                      !this._isResolved &&
-                      this._resolveEarly
-                    ) {
-                      this._resolveEarly();
-                    }
-                    if (this.queue.length < maxConcurrent && this.isActive && !this.isBankrupt) {
-                      await timerReg.sleep(aiConfig.delayMs);
-                    }
-                  } else {
-                    break;
-                  }
-                } catch (e) {
-                  if (isAbortLikeError(e) || !this.isActive) break;
-                  consecutiveErrors += 1;
-                  console.warn(
-                    `[QueueEngine] Tạm ngưng 10s do API lỗi (${consecutiveErrors}/${MAX_CONSECUTIVE_ERRORS}):`,
-                    getErrorMessage(e)
-                  );
-                  if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
-                    break;
-                  }
-                  await timerReg.sleep(ERROR_RETRY_DELAY_MS);
-                }
-              }
-            } finally {
-              this.isFetching = false;
-              if (
-                !this._isResolved &&
-                this._resolveEarly &&
-                (!this.isActive || this.isBankrupt || !isInitial || this._isRearmed)
-              ) {
-                this._resolveEarly();
-              }
-            }
-          };
-
-          runBackground();
-
-          const ammoPromise = new Promise((resolveAmmo) => {
-            const checkAmmo = () => {
-              if (
-                !this.isActive ||
-                this._isResolved ||
-                this.queue.length >= 1 ||
-                !this.isFetching ||
-                this.isBankrupt
-              ) {
-                resolveAmmo(undefined);
-              } else {
-                timerReg.schedule(checkAmmo, 200);
-              }
-            };
-            checkAmmo();
-          });
-
-          // [S1] Chỉ ép thời gian chờ loadingTime ở lượt khởi tạo ban đầu (isInitial === true)
-          const enforcedWaitMs =
-            Boolean(isInitial) && isQueueEmptyStart && !isOfflineFastTrack
-              ? aiConfig.loadingTime * 1000
-              : 0;
-          const timerPromise = timerReg.sleep(enforcedWaitMs);
-
-          Promise.all([ammoPromise, timerPromise]).then(() => {
-            if (this._resolveEarly) this._resolveEarly();
-          });
-
-          hardTimeoutId = timerReg.schedule(() => {
-            if (this._resolveEarly) this._resolveEarly();
-          }, enforcedWaitMs + safeTimeoutMs);
-        });
-
-        return this._currentPromise;
-      },
-
-      pop: function () {
-        const item = this.queue.shift();
-        this.maintain(false, 22000, this._lastOfflineFastTrack);
-        return item;
-      },
-
-      peek: function () {
-        return this.queue.length > 0 ? this.queue[0] : null;
-      },
-
-      destroy: function () {
-        this.isActive = false;
-        this.isFetching = false;
-        this.queue = [];
-        timerReg.clearAll();
-        if (this._resolveEarly) {
-          this._resolveEarly();
-        }
-        releaseOwnedAbortController(this._abortCtrl, () => {
-          QueueEngine._triggerZombieKiller();
-        });
-      },
-
-      length: function () {
-        return this.queue.length;
-      },
-
-      getPendingItems: function () {
-        return [...this.queue];
-      }
-    };
-
-    return coordinator;
-  },
-
-  // ĐỘNG CƠ BATCH COORDINATOR (Dành cho Match Game)
-  /**
-   * @param {() => Promise<any>} fetchDataFn
-   * @param {number} [defaultMaxConcurrent=2]
-   */
-  createBatchQueueCoordinator: function (fetchDataFn, defaultMaxConcurrent = 2) {
-    QueueEngine._disarmZombieKiller();
-    const aiConfig = readQueueAiConfig(defaultMaxConcurrent);
-    const maxConcurrent = aiConfig.maxAmmo;
-    const abortCtrl = registerActiveAbortController('New coordinator initialized');
-    const timerReg = createTimerRegistry();
-
-    const coordinator = {
-      /** @type {any[]} */
-      queue: [],
-      isFetching: false,
-      isActive: true,
-      isBankrupt: false,
-      /** @type {Promise<void> | null} */
-      _currentPromise: null,
-      _isResolved: false,
-      _isRearmed: false,
-      /** @type {(() => void) | null} */
-      _resolveEarly: null,
-      _lastOfflineFastTrack: false,
-      _abortCtrl: abortCtrl,
-
-      /**
-       * @param {boolean} [isInitial=false]
-       * @param {number} [timeoutMs=22000]
-       * @param {boolean} [isOfflineFastTrack=false]
-       * @returns {Promise<void>}
-       */
-      maintain: function (isInitial = false, timeoutMs = 22000, isOfflineFastTrack = false) {
-        if (!this.isActive || this.isBankrupt) return Promise.resolve();
-        if (this.queue.length >= maxConcurrent) return Promise.resolve();
-
-        if (isInitial || isOfflineFastTrack) {
-          this._lastOfflineFastTrack = Boolean(isOfflineFastTrack);
-        }
-
-        const safeTimeoutMs = Math.max(1000, Number(timeoutMs) || 22000);
-        const isQueueEmptyStart = this.queue.length === 0;
-
-        if (this.isFetching) {
-          if (this.queue.length === 0 && this._isResolved) {
-            this._isResolved = false;
-            this._isRearmed = true;
-            this._currentPromise = new Promise((resolve) => {
-              /** @type {ReturnType<typeof setTimeout> | null} */
-              let rearmTimer = null;
-              this._resolveEarly = () => {
-                if (!this._isResolved) {
-                  this._isResolved = true;
-                  this._isRearmed = false;
-                  timerReg.cancel(rearmTimer);
-                  rearmTimer = null;
-                  resolve(undefined);
-                }
-              };
-              // [Q2] Thêm timeout bảo vệ nhánh re-arm tránh treo Promise vô hạn
-              rearmTimer = timerReg.schedule(() => {
-                if (this._resolveEarly) this._resolveEarly();
-              }, safeTimeoutMs);
-            });
-          }
-          return this._currentPromise || Promise.resolve();
-        }
-
-        this.isFetching = true;
-        this._isResolved = false;
-        this._isRearmed = false;
-
-        this._currentPromise = new Promise((resolveOuter) => {
-          /** @type {ReturnType<typeof setTimeout> | null} */
-          let hardTimeoutId = null;
-
-          this._resolveEarly = () => {
-            if (!this._isResolved) {
-              this._isResolved = true;
-              this._isRearmed = false;
-              timerReg.cancel(hardTimeoutId);
-              hardTimeoutId = null;
-              resolveOuter(undefined);
-            }
-          };
-
-          const runBackground = async () => {
-            let consecutiveErrors = 0;
-            try {
-              while (this.queue.length < maxConcurrent && this.isActive && !this.isBankrupt) {
-                try {
-                  const data = await fetchDataFn();
-                  if (!this.isActive) break;
-
-                  if (data) {
-                    consecutiveErrors = 0;
-                    this.queue.push(data);
-                    if (
-                      (!isInitial || this._isRearmed) &&
-                      this.queue.length >= 1 &&
-                      !this._isResolved &&
-                      this._resolveEarly
-                    ) {
-                      this._resolveEarly();
-                    }
-                    if (this.queue.length < maxConcurrent && this.isActive && !this.isBankrupt) {
-                      await timerReg.sleep(aiConfig.delayMs);
-                    }
-                  } else {
-                    break;
-                  }
-                } catch (e) {
-                  if (isAbortLikeError(e) || !this.isActive) break;
-                  consecutiveErrors += 1;
-                  console.warn(
-                    `[QueueEngine] Batch tạm ngưng 10s do API lỗi (${consecutiveErrors}/${MAX_CONSECUTIVE_ERRORS}):`,
-                    getErrorMessage(e)
-                  );
-                  if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
-                    break;
-                  }
-                  await timerReg.sleep(ERROR_RETRY_DELAY_MS);
-                }
-              }
-            } finally {
-              this.isFetching = false;
-              if (
-                !this._isResolved &&
-                this._resolveEarly &&
-                (!this.isActive || this.isBankrupt || !isInitial || this._isRearmed)
-              ) {
-                this._resolveEarly();
-              }
-            }
-          };
-
-          runBackground();
-
-          const ammoPromise = new Promise((resolveAmmo) => {
-            const checkAmmo = () => {
-              if (
-                !this.isActive ||
-                this._isResolved ||
-                this.queue.length >= 1 ||
-                !this.isFetching ||
-                this.isBankrupt
-              ) {
-                resolveAmmo(undefined);
-              } else {
-                timerReg.schedule(checkAmmo, 200);
-              }
-            };
-            checkAmmo();
-          });
-
-          // [S1] Chỉ ép thời gian chờ loadingTime ở lượt khởi tạo ban đầu (isInitial === true)
-          const enforcedWaitMs =
-            Boolean(isInitial) && isQueueEmptyStart && !isOfflineFastTrack
-              ? aiConfig.loadingTime * 1000
-              : 0;
-          const timerPromise = timerReg.sleep(enforcedWaitMs);
-
-          Promise.all([ammoPromise, timerPromise]).then(() => {
-            if (this._resolveEarly) this._resolveEarly();
-          });
-
-          hardTimeoutId = timerReg.schedule(() => {
-            if (this._resolveEarly) this._resolveEarly();
-          }, enforcedWaitMs + safeTimeoutMs);
-        });
-
-        return this._currentPromise;
-      },
-
-      pop: function () {
-        const item = this.queue.shift();
-        this.maintain(false, 22000, this._lastOfflineFastTrack);
-        return item;
-      },
-
-      peek: function () {
-        return this.queue.length > 0 ? this.queue[0] : null;
-      },
-
-      destroy: function () {
-        this.isActive = false;
-        this.isFetching = false;
-        this.queue = [];
-        timerReg.clearAll();
-        if (this._resolveEarly) {
-          this._resolveEarly();
-        }
-        releaseOwnedAbortController(this._abortCtrl, () => {
-          QueueEngine._triggerZombieKiller();
-        });
-      },
-
-      length: function () {
-        return this.queue.length;
-      },
-
-      getPendingItems: function () {
-        return [...this.queue];
-      }
-    };
-
-    return coordinator;
-  },
-
-  // ĐỘNG CƠ NẠP ĐỢT CHO BÀI THI TỔNG HỢP (MOCK TEST CHUNKING)
-  /**
-   * @param {(chunkSize: number) => Promise<any[]>} fetchChunkFn
-   * @param {number} [chunkSize=10]
-   * @param {number} [prefetchThreshold=3]
-   */
-  createMockTestCoordinator: function (fetchChunkFn, chunkSize = 10, prefetchThreshold = 3) {
-    QueueEngine._disarmZombieKiller();
-    const abortCtrl = registerActiveAbortController('New mock test initialized');
-    const timerReg = createTimerRegistry();
-
-    const coordinator = {
-      /** @type {any[]} */
-      queue: [],
-      isFetching: false,
-      isActive: true,
-      isBankrupt: false,
-      /** @type {Promise<void> | null} */
-      _currentPromise: null,
-      /** @type {(() => void) | null} */
-      _resolveEarly: null,
-      totalLoaded: 0,
-      _abortCtrl: abortCtrl,
-
-      maintain: function () {
-        if (!this.isActive || this.isBankrupt) return Promise.resolve();
-        if (this.queue.length > prefetchThreshold) return Promise.resolve();
-        if (this.isFetching && this._currentPromise) return this._currentPromise;
-
-        this.isFetching = true;
-        this._currentPromise = new Promise((resolveOuter) => {
-          let settled = false;
-          const finish = () => {
-            if (!settled) {
-              settled = true;
-              resolveOuter(undefined);
-            }
-          };
-          this._resolveEarly = finish;
-
-          const runBackground = async () => {
-            try {
-              const chunkData = await fetchChunkFn(chunkSize);
-              if (chunkData && Array.isArray(chunkData) && this.isActive) {
-                this.queue.push(...chunkData);
-                this.totalLoaded += chunkData.length;
-              }
-            } catch (e) {
-              if (!isAbortLikeError(e) && this.isActive) {
-                console.warn(
-                  '[QueueEngine] MockTest tạm ngưng 10s do API lỗi:',
-                  getErrorMessage(e)
-                );
-                await timerReg.sleep(ERROR_RETRY_DELAY_MS);
-              }
-            } finally {
-              this.isFetching = false;
-              finish();
-            }
-          };
-
-          runBackground();
-        }).finally(() => {
-          this._currentPromise = null;
-          this._resolveEarly = null;
-        });
-
-        return this._currentPromise;
-      },
-
-      pop: function () {
-        const item = this.queue.shift();
-        this.maintain();
-        return item;
-      },
-
-      peek: function () {
-        return this.queue.length > 0 ? this.queue[0] : null;
-      },
-
-      destroy: function () {
-        this.isActive = false;
-        this.isFetching = false;
-        this.queue = [];
-        timerReg.clearAll();
-        if (this._resolveEarly) {
-          this._resolveEarly();
-        }
-        releaseOwnedAbortController(this._abortCtrl, () => {
-          QueueEngine._triggerZombieKiller();
-        });
-      },
-
-      length: function () {
-        return this.queue.length;
-      },
-
-      getTotalLoaded: function () {
-        return this.totalLoaded;
-      },
-
-      getPendingItems: function () {
-        return [...this.queue];
-      }
-    };
-
-    return coordinator;
-  }
-};
-
-// Named Exports chuẩn ES Module theo Mapping.md
-/**
- * @param {(count: number) => Promise<any>} fetchDataFn
- * @param {number} [defaultMaxConcurrent=4]
- */
-export const createQueueCoordinator = (fetchDataFn, defaultMaxConcurrent = 4) =>
-  QueueEngine.createQueueCoordinator(fetchDataFn, defaultMaxConcurrent);
-
-/**
- * @param {() => Promise<any>} fetchDataFn
- * @param {number} [defaultMaxConcurrent=2]
- */
-export const createBatchQueueCoordinator = (fetchDataFn, defaultMaxConcurrent = 2) =>
-  QueueEngine.createBatchQueueCoordinator(fetchDataFn, defaultMaxConcurrent);
-
-/**
- * @param {(chunkSize: number) => Promise<any[]>} fetchChunkFn
- * @param {number} [chunkSize=10]
- * @param {number} [prefetchThreshold=3]
- */
-export const createMockTestCoordinator = (
-  fetchChunkFn,
-  chunkSize = 10,
-  prefetchThreshold = 3
-) => QueueEngine.createMockTestCoordinator(fetchChunkFn, chunkSize, prefetchThreshold);
-
+/* ==================== END FILE: src/features/games/quiz/QuizPlayScreen.jsx ==================== */
+
+/* ==================== START FILE: src/features/games/QuizUI.jsx ==================== */
+// ============================================================================
+// FILE: src/features/games/QuizUI.jsx
+// NGUỒN GỐC: Tầng 5 (Features/Games — Thin Facade giải phẫu từ Ver 1.6)
+// PHIÊN BẢN: Ver 2.0
+// NGÀY GIỜ NÂNG CẤP: 21/12/2026 - 00:16 (GMT+7)
+// NHIỆM VỤ: Vỏ Facade mỏng (Thin Facade) cho hệ sinh thái giao diện Trắc Nghiệm,
+//           lắp ráp trọn bộ cụm mô-đun con siêu gọn trong `src/features/games/quiz/`:
+//           - `quizUiHelpers.js`: Pure JS hằng số, bảng màu tĩnh, lưu cấu hình
+//             & động cơ bố cục đa thiết bị `computeQuizLayoutDensity` (6 lớp thiết bị).
+//           - `QuizSetupAndResult.jsx`: Màn hình Cài đặt (`QuizSetup`) & Tổng kết (`GameResult`).
+//           - `QuizPlayChrome.jsx`: Lớp phủ (`QuizPlayOverlays`), HUD đỉnh (`QuizPlayHeader`)
+//             & thanh điều khiển đáy (`QuizPlayFooter`) cô lập nhịp 1Hz/10Hz.
+//           - `QuizQuestionPanel.jsx` & `QuizOptionsGrid.jsx`: Vùng câu hỏi & lưới đáp án
+//             bọc `React.memo` chống re-render thừa trên di động đời cũ.
+//           - `QuizPlayScreen.jsx`: Bộ điều phối màn chơi (`GamePlayScreen` — đủ 49 Props).
+//           Đóng Nợ Kỹ Thuật #01 (`1.634` dòng -> `~45` dòng) · Zero Breaking Changes.
+// ============================================================================
+
+import { QuizSetup, GameResult } from './quiz/QuizSetupAndResult';
+import { GamePlayScreen } from './quiz/QuizPlayScreen';
+
+export { QuizSetup, GameResult, GamePlayScreen };
+
+// Gắn vào window để bảo toàn 100% tương thích ngược
 if (typeof window !== 'undefined') {
-  /** @type {any} */ (window).QueueEngine = QueueEngine;
+  /** @type {any} */ (window).Block5_5_QuizSetup = QuizSetup;
+  /** @type {any} */ (window).QuizSetup = QuizSetup;
+  /** @type {any} */ (window).Block5_5_GameResult = GameResult;
+  /** @type {any} */ (window).GameResult = GameResult;
+  /** @type {any} */ (window).Block5_5_GamePlayScreen = GamePlayScreen;
+  /** @type {any} */ (window).GamePlayScreen = GamePlayScreen;
 }
 
-export default QueueEngine;
-/* ==================== END FILE: src/engines/queueEngine.js ==================== */
+export default GamePlayScreen;
+/* ==================== END FILE: src/features/games/QuizUI.jsx ==================== */
 
-/* ==================== START FILE: tests/unit/engines.test.js ==================== */
+/* ==================== START FILE: tests/unit/quizUiLayout.test.js ==================== */
 // ============================================================================
-// FILE: tests/unit/engines.test.js
-// NGUỒN GỐC: Bước 3A — Bộ Kiểm định Động cơ Sư phạm, Khảo thí & Trò chơi
-// PHIÊN BẢN: Ver 1.3
-// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 11:50 (GMT+7)
-// NHIỆM VỤ: Tự động phát hiện và kiểm định toàn bộ tệp trong src/engines/**
-//           (bao gồm trọn cụm 6 mô-đun trong src/engines/offline/, 3 mô-đun
-//           trong src/engines/ai/ và 3 mô-đun trong src/engines/factory/):
-//           (1) Smoke Load 100% module engines không lỗi cú pháp/import,
-//           (2) Vắc-xin Đa nhiệm Mảng (Multi-select Array Armor) cho IoeDataEngine,
-//           (3) Sinh Blueprint đầy đủ cho tất cả bộ đề chuẩn trong ExamProfiles,
-//           (4) Động cơ Game Ngoại tuyến (GameAlgoEngine / FallbackDataEngine),
-//           (5) Khởi tạo và hủy sạch bộ điều phối QueueEngine không rò rỉ,
-//           (6) Tách nghĩa Từ Vựng tối đa 2 nghĩa (`splitVocabMeanings` 7 ca biên),
-//               Two-Tier Same-Arity (`1-vs-1` & `2-vs-2`), Meaning-Atom Gatekeeper,
-//               bảo vệ Câu Văn và bảo toàn đủ 9 exports Facade `Ver 2.0`,
-//           (7) Kiến trúc `Deck-First Fallback` (hóa giải bẫy `needed + 4`),
-//               cứu hộ RAM Mirror 0ms cho Sổ tay nhỏ + Chốt 2.1 + chống Homograph,
-//               `resolveEnrichedAnchorCard` / `inferDeckLevelSet` bất biến,
-//               `OddOneOut` Deck-First và `Dual-Signature O(9)` Pure Read-Only,
-//           (8) Kiểm định Chiến dịch Trắc Nghiệm AI & Giải phẫu `ai/*` + `factory/*`:
-//               - Toàn vẹn nạp module & hợp đồng Facade `GameAiEngine Ver 2.0`
-//                 và `AiFactoryEngine Ver 2.0` (đủ 6 named/default exports),
-//               - Tường lửa ngôn ngữ 2 chiều EN/ZH/VI, nhận diện 4 tầng,
-//                 bảo toàn Tiếng Việt không dấu và đo hình thái/dấu câu CJK,
-//               - Khóa `Same-Arity`, chống đồng nghĩa 2 chiều, cân bằng câu văn
-//                 ±25% và kích hoạt `hardMode` trên Prompt + JSON Schema AI Thuần,
-//               - Xác minh vá trọn bẫy `args[8]` (`hardMode`) trên named export
-//                 `forgeContext` và truyền thông xuống `_executeForgeCall`.
+// FILE: tests/unit/quizUiLayout.test.js
+// NGUỒN GỐC: Kiểm định Đơn vị (Unit Tests — Vitest) cho Cụm Quiz UI Đa Thiết bị
+// PHIÊN BẢN: Ver 1.0
+// NGÀY GIỜ NÂNG CẤP: 21/12/2026 - 00:18 (GMT+7)
+// NHIỆM VỤ: Kiểm định toàn diện mô-đun Pure JS `src/features/games/quiz/quizUiHelpers.js`:
+//           1. Động cơ `computeQuizLayoutDensity`:
+//              - Phân loại chuẩn 4 mức mật độ (`compact_vocab`, `vocab_extended`,
+//                `sentence_medium`, `sentence_long`).
+//              - Bảo vệ sắc nét chữ Hán ngắn (`顾客`) trên Mobile & chữ Hán ở
+//                đáp án chiều Đảo ngược (`isReverse`).
+//              - Lưới đáp án 2 chiều thông minh (`sm:grid-cols-2`, `lg:grid-cols-2`,
+//                `grid-cols-1` > 125 ký tự) & cờ `isLandscapeSingleCol`.
+//              - Khóa sàn đọc tối thiểu `>= 13px` (`0.8125rem`) và tôn trọng
+//                `settings.fontSize` / `settings.backFontSize` trên Desktop.
+//              - Đồng bộ căn hàng `isChecking` (`items-start`) và căn lề câu hỏi
+//                giữa `read` vs `listen`.
+//           2. Toàn bộ hàm tiện ích Pure JS: `getQuizThemeStyle`, `normalizeNotebookKey`
+//              (Unicode NFC), `formatResultCountdown`, `hasWrongIndex` (Set & Array),
+//              `sanitizeTimeLimit`, `formatLevelBadge` (Array Armor) và lưu/đọc
+//              cấu hình `saveQuizConfig` / `getSavedQuizConfig`.
 // ============================================================================
 
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
-import * as HelpersModule from '@/utils/helpers';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
-  setMasterDataCache,
-  hasMasterDataCache,
-  clearMasterDataCache
-} from '@/utils/helpers';
-import GameAlgoDefault, {
-  splitVocabMeanings,
-  GameOfflineEngine,
-  GameAlgoEngine,
-  OptionsEngine,
-  DistortionEngine,
-  ClozeEngine,
-  ScrambleNoiseEngine,
-  OddOneOutEngine
-} from '@/engines/gameOfflineEngine';
-import {
-  getMasterPool,
-  partitionCardPools,
-  resolveEnrichedAnchorCard,
-  inferDeckLevelSet
-} from '@/engines/offline/offlineMasterPool';
-import GameAiDefault, { GameAiEngine } from '@/engines/gameAiEngine';
-import {
-  resolveForeignLang,
-  normalizeLevelKey,
-  normalizeTopic,
-  hasChineseLeak,
-  hasEnglishLanguageLeak,
-  hasVietnameseMeaningLeak,
-  countForeignUnits,
-  detectEnglishCasingStyle,
-  extractEndingPunctuation
-} from '@/engines/ai/aiLanguageGuard';
-import AiFactoryDefault, {
-  AiFactoryEngine,
-  batchEnrich,
-  getHistoryPrompt,
-  forgeBaseCard,
-  forgeMatrix,
-  forgeContext
-} from '@/engines/aiFactory';
-import {
-  normalizeForgeLang,
-  resolvePosThreshold,
-  buildSafeFactoryImage
-} from '@/engines/factory/aiFactoryUtils';
-import { buildForgeSystemPrompt } from '@/engines/factory/aiFactoryPrompts';
-import { getForgeMasterSchema } from '@/engines/factory/aiFactorySchemas';
-
-// Tự động phát hiện toàn bộ tệp Engine bất kể cấu trúc thư mục con trong src/engines/
-const engineLoaders = import.meta.glob('../../src/engines/**/*.{js,jsx}');
-const loadedModules = new Map();
-const loadErrors = [];
+  VALID_TIME_LIMITS,
+  getQuizThemeStyle,
+  normalizeNotebookKey,
+  formatResultCountdown,
+  hasWrongIndex,
+  sanitizeTimeLimit,
+  getSavedQuizConfig,
+  saveQuizConfig,
+  formatLevelBadge,
+  computeQuizLayoutDensity
+} from '../../src/features/games/quiz/quizUiHelpers.js';
 
 /**
- * Tìm kiếm một Engine symbol từ exports của các module vừa nạp hoặc cầu nối window.*
- *
- * @param {string} symbolName
- * @returns {any}
+ * Tạo bộ giả lập localStorage nhẹ trong RAM khi môi trường chạy test là Node thuần.
  */
-function resolveEngineSymbol(symbolName) {
-  for (const mod of loadedModules.values()) {
-    if (mod && mod[symbolName]) return mod[symbolName];
-    if (mod?.default && typeof mod.default === 'object' && mod.default[symbolName]) {
-      return mod.default[symbolName];
+const createMemoryStorage = () => {
+  /** @type {Map<string, string>} */
+  const store = new Map();
+  return {
+    /** @param {string} key */
+    getItem: (key) => (store.has(key) ? store.get(key) ?? null : null),
+    /**
+     * @param {string} key
+     * @param {string} val
+     */
+    setItem: (key, val) => {
+      store.set(String(key), String(val));
+    },
+    /** @param {string} key */
+    removeItem: (key) => {
+      store.delete(String(key));
+    },
+    clear: () => {
+      store.clear();
     }
-  }
-  if (typeof window !== 'undefined' && /** @type {any} */ (window)[symbolName]) {
-    return /** @type {any} */ (window)[symbolName];
-  }
-  return null;
-}
+  };
+};
 
-describe('Tầng Engines — Kiểm định Toàn diện src/engines/**', () => {
-  beforeAll(async () => {
-    // Gắn sẵn Utils tối thiểu lên window cho các engine còn dùng cầu nối fallback
-    if (typeof window !== 'undefined') {
-      const win = /** @type {any} */ (window);
-      win.Utils = HelpersModule.Utils || HelpersModule.default || win.Utils;
-      win.OfflineDistractorEngine =
-        /** @type {any} */ (HelpersModule).OfflineDistractorEngine || win.OfflineDistractorEngine;
-    }
+describe('quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity', () => {
+  it('phân loại compact_vocab và bảo vệ nét chữ Hán ngắn (顾客) trên Mobile & Desktop', () => {
+    const res = computeQuizLayoutDensity({
+      questionText: '顾客',
+      optionDisplayTexts: ['Khách hàng', 'Nhân viên', 'Giám đốc', 'Người bán'],
+      isSentenceQuestion: false,
+      isReverse: false,
+      isReverseListen: false,
+      isChecking: false,
+      gameMode: 'read',
+      settings: { fontSize: 2.2, backFontSize: 1.15 }
+    });
 
-    const entries = Object.entries(engineLoaders).sort(([a], [b]) => a.localeCompare(b));
-    for (const [relPath, loader] of entries) {
-      try {
-        const mod = await loader();
-        loadedModules.set(relPath, mod);
-      } catch (err) {
-        loadErrors.push({
-          file: relPath,
-          error: err instanceof Error ? err.message : String(err)
-        });
-      }
-    }
+    expect(res.densityMode).toBe('compact_vocab');
+    expect(res.isSentenceLayout).toBe(false);
+    expect(res.isLongSentence).toBe(false);
+    expect(res.optionsGridClass).toBe('grid-cols-1 sm:grid-cols-2');
+    expect(res.stageMaxWidthClass).toBe('max-w-3xl');
+    expect(res.isLandscapeSingleCol).toBe(false);
+    expect(res.optionRowAlignClass).toBe('items-center');
+    expect(res.metrics.questionHasHanzi).toBe(true);
+
+    // Chữ Hán ngắn phải được giữ trong dải sắc nét [1.75rem, 2.5rem] trên Mobile
+    expect(res.fontSizes.qSizeMobileRem).toBeGreaterThanOrEqual(1.75);
+    expect(res.fontSizes.qSizeMobileRem).toBeLessThanOrEqual(2.5);
+    // Desktop tôn trọng settings.fontSize (2.2rem)
+    expect(res.fontSizes.qSizeDesktopRem).toBe(2.2);
+    expect(res.cssVars['--game-q-size-desktop']).toBe('2.2rem');
+    expect(res.cssVars['--game-q-size-mobile']).toBe(`${res.fontSizes.qSizeMobileRem}rem`);
   });
 
-  // --------------------------------------------------------------------------
-  // 1. KIỂM ĐỊNH TOÀN VẸN NẠP MODULE (ENGINE INTEGRITY SMOKE)
-  // --------------------------------------------------------------------------
-  describe('1. Toàn vẹn Nạp Module (Zero Load/Import Errors)', () => {
-    it('phát hiện được toàn bộ tệp trong src/engines/** (kể cả offline/, ai/, factory/) và nạp 100% không lỗi', () => {
-      const discoveredPaths = Object.keys(engineLoaders);
-      expect(discoveredPaths.length).toBeGreaterThan(0);
-      expect(discoveredPaths.some((p) => p.includes('/offline/offlineMasterPool.js'))).toBe(true);
-      expect(discoveredPaths.some((p) => p.includes('/offline/offlineOptionsEngine.js'))).toBe(true);
-      expect(discoveredPaths.some((p) => p.includes('/ai/aiLanguageGuard.js'))).toBe(true);
-      expect(discoveredPaths.some((p) => p.includes('/ai/aiQuizOptionsEngine.js'))).toBe(true);
-      expect(discoveredPaths.some((p) => p.includes('/ai/aiWordGamesEngine.js'))).toBe(true);
-      expect(discoveredPaths.some((p) => p.includes('/factory/aiFactoryUtils.js'))).toBe(true);
-      expect(discoveredPaths.some((p) => p.includes('/factory/aiFactoryPrompts.js'))).toBe(true);
-      expect(discoveredPaths.some((p) => p.includes('/factory/aiFactorySchemas.js'))).toBe(true);
-      expect(loadErrors).toEqual([]);
+  it('bảo vệ cỡ chữ Hán ở đáp án khi bật Chế độ Đảo ngược (isReverse = true)', () => {
+    const res = computeQuizLayoutDensity({
+      questionText: 'Khách hàng',
+      optionDisplayTexts: ['顾客', '老板', '朋友', '老师'],
+      isReverse: true,
+      isReverseListen: false,
+      settings: { fontSize: 1.8, backFontSize: 1.1 }
     });
+
+    expect(res.densityMode).toBe('compact_vocab');
+    expect(res.metrics.anyOptionHasHanzi).toBe(true);
+    expect(res.fontSizes.optSizeMobileRem).toBeGreaterThanOrEqual(1.05);
+    expect(res.fontSizes.optSizeDesktopRem).toBeGreaterThanOrEqual(1.125);
   });
 
-  // --------------------------------------------------------------------------
-  // 2. VẮC-XIN ĐA NHIỆM MẢNG (MULTI-SELECT ARRAY ARMOR — PEDAGOGY ENGINE)
-  // --------------------------------------------------------------------------
-  describe('2. IoeDataEngine / Pedagogy Matrix (Multi-select Array Armor)', () => {
-    it('xử lý an toàn Mảng nhiều cấp độ, Mảng rỗng, Chuỗi đơn và null/undefined', () => {
-      const IoeDataEngine = resolveEngineSymbol('IoeDataEngine');
-      const PedagogyEngine = resolveEngineSymbol('PedagogyEngine');
-      const targetEngine = IoeDataEngine || PedagogyEngine;
-
-      // Bắt buộc dự án phải có động cơ sư phạm
-      expect(targetEngine).toBeTruthy();
-
-      const testInputs = [
-        ['en_level_1', 'en_level_4'],
-        ['zh_level_1', 'zh_level_3'],
-        [],
-        'en_level_4',
-        'zh_level_2',
-        null,
-        undefined
-      ];
-
-      if (typeof targetEngine.getSafeLevelString === 'function') {
-        for (const input of testInputs) {
-          const safeStr = targetEngine.getSafeLevelString(input);
-          expect(typeof safeStr).toBe('string');
-        }
-      }
-
-      if (typeof targetEngine.getPedagogyMatrixRule === 'function') {
-        for (const input of testInputs) {
-          const langGuess = (Array.isArray(input) ? input[0] : input)
-            ?.toString()
-            .startsWith('zh')
-            ? 'zh'
-            : 'en';
-          expect(() => targetEngine.getPedagogyMatrixRule(input, langGuess)).not.toThrow();
-          const rule = targetEngine.getPedagogyMatrixRule(input, langGuess);
-          expect(rule).toBeDefined();
-        }
-      }
+  it('nhận diện đúng vocab_extended cho từ vựng 2 nghĩa dài (29–55 ký tự)', () => {
+    const res = computeQuizLayoutDensity({
+      questionText: 'Responsibility',
+      optionDisplayTexts: [
+        'Trách nhiệm cá nhân, bổn phận xã hội',
+        'Sự tự do cá nhân, quyền lựa chọn',
+        'Kinh nghiệm thực tế, kỹ năng nghề',
+        'Khả năng sáng tạo, tư duy độc lập'
+      ],
+      isSentenceQuestion: false
     });
+
+    expect(res.densityMode).toBe('vocab_extended');
+    expect(res.isSentenceLayout).toBe(false);
+    expect(res.stageMaxWidthClass).toBe('max-w-4xl');
+    expect(res.optionsGridClass).toBe('grid-cols-1 sm:grid-cols-2');
+    expect(res.isLandscapeSingleCol).toBe(false);
   });
 
-  // --------------------------------------------------------------------------
-  // 3. KHẢO THÍ 6 BỘ ĐỀ (EXAM PROFILES & BLUEPRINT GENERATOR)
-  // --------------------------------------------------------------------------
-  describe('3. ExamProfiles — Sinh Blueprint cho toàn bộ bộ đề chuẩn', () => {
-    it('sinh Blueprint hợp lệ cho mọi profile (IOE, HSK, IELTS — Std & Mini) với cả chuỗi và mảng Level', () => {
-      const ExamProfiles = resolveEngineSymbol('ExamProfiles');
-      expect(ExamProfiles).toBeTruthy();
-      expect(ExamProfiles.PROFILES).toBeTruthy();
-      expect(typeof ExamProfiles.generateBlueprint).toBe('function');
-
-      const profileIds = Object.keys(ExamProfiles.PROFILES);
-      expect(profileIds.length).toBeGreaterThanOrEqual(4);
-
-      for (const profileId of profileIds) {
-        const isHsk = profileId.toLowerCase().includes('hsk');
-        const singleLevel = isHsk ? 'zh_level_2' : 'en_level_4';
-        const multiLevel = isHsk ? ['zh_level_1', 'zh_level_2'] : ['en_level_3', 'en_level_4'];
-
-        for (const lvl of [singleLevel, multiLevel]) {
-          const blueprint = ExamProfiles.generateBlueprint(profileId, lvl, ['General']);
-          expect(Array.isArray(blueprint)).toBe(true);
-          expect(blueprint.length).toBeGreaterThan(0);
-
-          // Đảm bảo không sinh phần tử undefined / khuyết trường cốt lõi
-          blueprint.forEach((item, idx) => {
-            expect(item, `Blueprint "${profileId}" phần tử #${idx} bị rỗng`).toBeTruthy();
-            expect(item.id || item.type).toBeTruthy();
-            expect(item.type).toBeTruthy();
-          });
-        }
-      }
+  it('nhận diện sentence_medium và bật isLandscapeSingleCol khi đáp án vượt 48 ký tự', () => {
+    const res = computeQuizLayoutDensity({
+      questionText: 'I usually drink a cup of coffee before starting my work.',
+      optionDisplayTexts: [
+        'Tôi thường uống một tách cà phê trước khi bắt đầu làm việc.',
+        'Tôi luôn đi dạo công viên sau khi hoàn thành bài tập ở nhà.',
+        'Anh ấy hiếm khi ăn sáng ở nhà vào những ngày cuối tuần.',
+        'Chúng tôi đang chuẩn bị kế hoạch cho chuyến du lịch mùa hè.'
+      ],
+      isSentenceQuestion: true
     });
+
+    expect(res.densityMode).toBe('sentence_medium');
+    expect(res.isSentenceLayout).toBe(true);
+    expect(res.isLongSentence).toBe(false);
+    expect(res.optionsGridClass).toBe('grid-cols-1 sm:grid-cols-2');
+    expect(res.isLandscapeSingleCol).toBe(true);
+    expect(res.optionRowAlignClass).toBe('items-start');
   });
 
-  // --------------------------------------------------------------------------
-  // 4. ĐỘNG CƠ GAME NGOẠI TUYẾN & DỮ LIỆU DỰ PHÒNG (OFFLINE GAME ENGINES)
-  // --------------------------------------------------------------------------
-  describe('4. GameAlgoEngine & FallbackDataEngine (Offline Resilience)', () => {
-    const sampleEnDeck = [
-      {
-        term: 'apple',
-        pronunciation: '/ˈæp.əl/',
-        definition: 'quả táo',
-        example: 'She eats a red apple every morning.',
-        topic: 'Food',
-        partOfSpeech: 'noun'
-      },
-      {
-        term: 'banana',
-        pronunciation: '/bəˈnɑː.nə/',
-        definition: 'quả chuối',
-        example: 'Monkeys love yellow bananas.',
-        topic: 'Food',
-        partOfSpeech: 'noun'
-      },
-      {
-        term: 'library',
-        pronunciation: '/ˈlaɪ.brər.i/',
-        definition: 'thư viện',
-        example: 'We study quietly in the school library.',
-        topic: 'School',
-        partOfSpeech: 'noun'
-      },
-      {
-        term: 'quickly',
-        pronunciation: '/ˈkwɪk.li/',
-        definition: 'một cách nhanh chóng',
-        example: 'He finished his homework quickly.',
-        topic: 'Daily',
-        partOfSpeech: 'adverb'
-      },
-      {
-        term: 'beautiful',
-        pronunciation: '/ˈbjuː.tɪ.fəl/',
-        definition: 'xinh đẹp',
-        example: 'The sunset looks very beautiful today.',
-        topic: 'Nature',
-        partOfSpeech: 'adjective'
-      }
-    ];
-
-    const sampleZhDeck = [
-      {
-        term: '苹果',
-        pronunciation: 'píngguǒ',
-        definition: 'quả táo',
-        example: '我每天吃一个苹果。',
-        topic: 'Food',
-        partOfSpeech: 'noun'
-      },
-      {
-        term: '图书馆',
-        pronunciation: 'túshūguǎn',
-        definition: 'thư viện',
-        example: '我在图书馆看书。',
-        topic: 'School',
-        partOfSpeech: 'noun'
-      },
-      {
-        term: '高兴',
-        pronunciation: 'gāoxìng',
-        definition: 'vui vẻ',
-        example: '认识你我很高兴。',
-        topic: 'Emotion',
-        partOfSpeech: 'adjective'
-      },
-      {
-        term: '学习',
-        pronunciation: 'xuéxí',
-        definition: 'học tập',
-        example: '我们一起学习汉语。',
-        topic: 'School',
-        partOfSpeech: 'verb'
-      },
-      {
-        term: '北京',
-        pronunciation: 'Běijīng',
-        definition: 'Bắc Kinh',
-        example: '北京是中国的首都。',
-        topic: 'Place',
-        partOfSpeech: 'noun'
-      }
-    ];
-
-    it('FallbackDataEngine có dữ liệu dự phòng hợp lệ nếu được khai báo', () => {
-      const FallbackDataEngine = resolveEngineSymbol('FallbackDataEngine');
-      if (!FallbackDataEngine) return;
-
-      expect(typeof FallbackDataEngine).toBe('object');
-      if (typeof FallbackDataEngine.getFallbackCards === 'function') {
-        const enCards = FallbackDataEngine.getFallbackCards('en');
-        const zhCards = FallbackDataEngine.getFallbackCards('zh');
-        expect(Array.isArray(enCards)).toBe(true);
-        expect(Array.isArray(zhCards)).toBe(true);
-      }
+  it('chuyển lưới 1 cột trên Tablet dọc (lg:grid-cols-2) cho sentence_long 81–125 ký tự', () => {
+    const res = computeQuizLayoutDensity({
+      questionText:
+        'Although the weather forecast predicted heavy rain throughout the weekend, our team still decided to continue the field trip.',
+      optionDisplayTexts: [
+        'Mặc dù dự báo thời tiết nói sẽ có mưa lớn suốt cuối tuần, nhóm chúng tôi vẫn quyết định tiếp tục chuyến đi thực tế.',
+        'Bởi vì cơn bão lớn bất ngờ đổ bộ vào tối thứ Sáu, toàn bộ kế hoạch tham quan ngoài trời đã phải hủy bỏ khẩn cấp.',
+        'Ngay khi mặt trời ló dạng sau cơn mưa rào buổi sáng, mọi người đều háo hức thu dọn hành lý để khởi hành sớm.',
+        'Nếu thời tiết ngày mai thuận lợi và không có gió mạnh, chúng tôi sẽ tổ chức buổi dã ngoại tại công viên trung tâm.'
+      ],
+      isSentenceQuestion: true
     });
 
-    it('GameAlgoEngine / GameOfflineEngine vận hành ổn định không crash trên bộ thẻ EN & ZH', () => {
-      expect(() =>
-        OptionsEngine.offline_generateOptions('quả táo', sampleEnDeck, 'en', 'word', 3, false)
-      ).not.toThrow();
-      expect(() =>
-        OptionsEngine.offline_generateOptions('quả táo', sampleZhDeck, 'zh', 'word', 3, false)
-      ).not.toThrow();
-      expect(() =>
-        ClozeEngine.offline_mask('We study quietly in the school library.', 'en', 'sentence', sampleEnDeck)
-      ).not.toThrow();
-      expect(() => OddOneOutEngine.offline_generate(sampleEnDeck, 'en')).not.toThrow();
-      expect(() => OddOneOutEngine.offline_generate(sampleZhDeck, 'zh')).not.toThrow();
-      expect(() =>
-        ScrambleNoiseEngine.offline_getNoise('library', sampleEnDeck, 'en', 'word', 2)
-      ).not.toThrow();
-    });
+    expect(res.densityMode).toBe('sentence_long');
+    expect(res.isLongSentence).toBe(true);
+    expect(res.optionsGridClass).toBe('grid-cols-1 lg:grid-cols-2');
+    expect(res.gridColumnsDesktop).toBe(2);
+    expect(res.isLandscapeSingleCol).toBe(true);
+    expect(res.questionTextAlignClass).toBe('text-left sm:text-center');
   });
 
-  // --------------------------------------------------------------------------
-  // 5. HÀNG ĐỢI ĐIỀU PHỐI BÀI THI (QUEUE ENGINE LIFECYCLE)
-  // --------------------------------------------------------------------------
-  describe('5. QueueEngine — Khởi tạo & Hủy sạch không rò rỉ', () => {
-    it('createQueueCoordinator khởi tạo, nạp thử và destroy() an toàn', async () => {
-      const QueueEngine = resolveEngineSymbol('QueueEngine');
-      if (!QueueEngine || typeof QueueEngine.createQueueCoordinator !== 'function') return;
+  it('ép 1 cột xuyên suốt mọi thiết bị (grid-cols-1) cho câu siêu dài > 125 ký tự', () => {
+    const ultraLongOpt =
+      'Các nhà nghiên cứu môi trường quốc tế đã công bố báo cáo chuyên sâu khẳng định rằng việc chuyển đổi sang năng lượng tái tạo sẽ giảm mạnh khí thải trong hai thập kỷ tới.';
 
-      let counter = 0;
-      const fakeFetchTask = async () => {
-        counter += 1;
-        return {
-          id: `mock_q_${counter}`,
-          metadata: { index: counter - 1 },
-          content: { term: `Question ${counter}`, isAiGenerated: true }
-        };
-      };
-
-      const coordinator = QueueEngine.createQueueCoordinator(fakeFetchTask, 2);
-      expect(coordinator).toBeTruthy();
-      expect(typeof coordinator.destroy).toBe('function');
-
-      if (typeof coordinator.maintain === 'function') {
-        await Promise.race([
-          coordinator.maintain(true, 1000),
-          new Promise((r) => setTimeout(r, 1200))
-        ]);
-      }
-
-      expect(() => coordinator.destroy()).not.toThrow();
+    const res = computeQuizLayoutDensity({
+      questionText: 'Choose the most accurate translation of the academic statement below.',
+      optionDisplayTexts: [ultraLongOpt, 'Đáp án ngắn B', 'Đáp án ngắn C', 'Đáp án ngắn D'],
+      isSentenceQuestion: true
     });
+
+    expect(res.densityMode).toBe('sentence_long');
+    expect(res.optionsGridClass).toBe('grid-cols-1');
+    expect(res.gridColumnsDesktop).toBe(1);
+    expect(res.isLandscapeSingleCol).toBe(true);
   });
 
-  // --------------------------------------------------------------------------
-  // 6. TÁCH NGHĨA TỐI ĐA 2 NGHĨA (7 CA BIÊN) & CHỐNG LỘ ĐÁP ÁN TRẮC NGHIỆM
-  // --------------------------------------------------------------------------
-  describe('6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity', () => {
-    beforeEach(() => {
-      clearMasterDataCache();
-      if (typeof localStorage !== 'undefined') localStorage.clear();
+  it('khóa sàn đọc tối thiểu >= 13px (0.8125rem) ngay cả khi settings cực nhỏ', () => {
+    const res = computeQuizLayoutDensity({
+      questionText:
+        'This is an intentionally very long sentence designed to verify that option readability never drops below the 13px floor on compact mobile screens.',
+      optionDisplayTexts: [
+        'Đây là một phương án rất dài dùng để kiểm chứng sàn cỡ chữ tối thiểu không bao giờ tụt dưới 13px trên điện thoại nhỏ.',
+        'Phương án nhiễu số hai với độ dài tương đương nhằm giữ cân bằng hiển thị.',
+        'Phương án nhiễu số ba với độ dài tương đương nhằm giữ cân bằng hiển thị.',
+        'Phương án nhiễu số bốn với độ dài tương đương nhằm giữ cân bằng hiển thị.'
+      ],
+      isSentenceQuestion: true,
+      settings: { fontSize: 0.4, backFontSize: 0.4 }
     });
 
-    afterEach(() => {
-      clearMasterDataCache();
-      if (typeof localStorage !== 'undefined') localStorage.clear();
-    });
-
-    it('6.1 xử lý chuẩn xác trọn bộ 7 ca biên ngôn ngữ Việt/CJK trong splitVocabMeanings', () => {
-      // Ca 1: Bảo vệ dấu phân cách bên trong ngoặc (), [], （）, 【】
-      const bracketRes = splitVocabMeanings('Vé (tàu, xe), phiếu [giấy, điện tử], chứng từ', 2);
-      expect(bracketRes.meanings).toEqual(['Vé (tàu, xe)', 'phiếu [giấy, điện tử]', 'chứng từ']);
-      expect(bracketRes.shownCount).toBe(2);
-      expect(bracketRes.mainText).toBe('Vé (tàu, xe), phiếu [giấy, điện tử]');
-      expect(bracketRes.subText).toBe('chứng từ');
-
-      // Ca 2: Hỗ trợ đầy đủ dấu phân cách CJK full-width (、 ， ； ／)
-      const cjkRes = splitVocabMeanings('Vui vẻ、vui mừng，hạnh phúc；phấn khởi', 2);
-      expect(cjkRes.meaningCount).toBe(4);
-      expect(cjkRes.shownCount).toBe(2);
-      expect(cjkRes.mainText).toBe('Vui vẻ, vui mừng');
-      expect(cjkRes.subText).toBe('hạnh phúc, phấn khởi');
-
-      // Ca 3: Bảo vệ số học (1,000), phân số (1/2) và đơn vị đo (km/h)
-      const numUnitRes = splitVocabMeanings('1,000 đồng, 1/2 lít, tốc độ 60 km/h', 2);
-      expect(numUnitRes.meanings).toEqual(['1,000 đồng', '1/2 lít', 'tốc độ 60 km/h']);
-      expect(numUnitRes.mainText).toBe('1,000 đồng, 1/2 lít');
-      expect(numUnitRes.subText).toBe('tốc độ 60 km/h');
-
-      // Ca 4: Dọn tiền tố đánh số mục ("1.", "2)", "•")
-      const numberedRes = splitVocabMeanings('1. Vé; 2) Phiếu; • Hóa đơn', 2);
-      expect(numberedRes.meanings).toEqual(['Vé', 'Phiếu', 'Hóa đơn']);
-      expect(numberedRes.mainText).toBe('Vé, Phiếu');
-
-      // Ca 5: Khử trùng nghĩa con theo chuẩn Unicode NFC + lowercase
-      const dupRes = splitVocabMeanings('Vé, vé, VÉ, phiếu', 2);
-      expect(dupRes.meaningCount).toBe(2);
-      expect(dupRes.mainMeanings).toEqual(['Vé', 'phiếu']);
-
-      // Ca 6 & 7: Viết hoa chữ đầu hiển thị & bảo toàn camelCase ("iPhone")
-      const capRes = splitVocabMeanings('vé', 2, { capitalizeFirst: true });
-      expect(capRes.shownCount).toBe(1);
-      expect(capRes.mainText).toBe('Vé');
-      expect(capRes.subText).toBe('');
-
-      const camelRes = splitVocabMeanings('iPhone, điện thoại', 2, { capitalizeFirst: true });
-      expect(camelRes.mainText).toBe('iPhone, điện thoại');
-    });
-
-    it('6.2 phân tầng Two-Tier Same-Arity (1-vs-1 & 2-vs-2) và giữ nguyên c.definition gốc', () => {
-      const mixedDeck = [
-        // 4 thẻ 1 nghĩa
-        { term: '票', definition: 'vé', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
-        { term: '火车', definition: 'Tàu hỏa', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
-        { term: '机场', definition: 'Sân bay', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
-        { term: '公共汽车', definition: 'Xe buýt', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
-        // 4 thẻ >= 2 nghĩa (có thẻ 3 nghĩa để xác minh giữ nguyên bản definition gốc)
-        { term: '好听', definition: 'Nghe hay, dễ nghe, êm tai', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' },
-        { term: '高兴', definition: 'Vui vẻ, phấn khởi, hân hoan', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' },
-        { term: '不对', definition: 'Không đúng, sai rồi', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' },
-        { term: '漂亮', definition: 'Xinh đẹp, đẹp đẽ', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' }
-      ];
-
-      // Hỏi từ 2+ nghĩa -> 3 nhiễu phải đều có >= 2 nghĩa và giữ nguyên chuỗi definition gốc
-      const twoMeaningOpts = OptionsEngine.offline_generateOptions(
-        'Nghe hay, dễ nghe, êm tai',
-        mixedDeck,
-        'zh',
-        'word',
-        3,
-        false
-      );
-      expect(twoMeaningOpts).toHaveLength(3);
-      twoMeaningOpts.forEach((opt) => {
-        expect(splitVocabMeanings(opt, 2).shownCount).toBe(2);
-      });
-      // Bảo toàn nguyên vẹn chuỗi gốc 3 nghĩa để lookupCardMetadata khớp 100%
-      expect(twoMeaningOpts).toContain('Vui vẻ, phấn khởi, hân hoan');
-
-      // Hỏi từ 1 nghĩa -> 3 nhiễu phải đều là thẻ 1 nghĩa (không lẫn thẻ 2 nghĩa)
-      const oneMeaningOpts = OptionsEngine.offline_generateOptions(
-        'vé',
-        mixedDeck,
-        'zh',
-        'word',
-        3,
-        false
-      );
-      expect(oneMeaningOpts).toHaveLength(3);
-      oneMeaningOpts.forEach((opt) => {
-        expect(splitVocabMeanings(opt, 2).shownCount).toBe(1);
-      });
-    });
-
-    it('6.3 Trạm gác Meaning-Atom cấm trùng nghĩa đơn với đáp án đúng & ưu tiên lọc mềm giữa các nhiễu', () => {
-      const collisionDeck = [
-        { term: '高兴', definition: 'Vui vẻ, vui mừng', partOfSpeech: 'adj', topic: 'Emotion', level: 'zh_level_2' },
-        // 2 bẫy trùng nghĩa đơn với đáp án đúng ("Vui vẻ" và "vui mừng") -> PHẢI BỊ CHẶN TUYỆT ĐỐI
-        { term: '开心', definition: 'Vui vẻ, thú vị', partOfSpeech: 'adj', topic: 'Emotion', level: 'zh_level_2' },
-        { term: '欢喜', definition: 'Hân hoan, vui mừng', partOfSpeech: 'adj', topic: 'Emotion', level: 'zh_level_2' },
-        // 3 thẻ sạch không trùng nghĩa đơn với đáp án đúng
-        { term: '难过', definition: 'Buồn bã, khó chịu', partOfSpeech: 'adj', topic: 'Emotion', level: 'zh_level_2' },
-        { term: '生气', definition: 'Tức giận, bực mình', partOfSpeech: 'adj', topic: 'Emotion', level: 'zh_level_2' },
-        { term: '紧张', definition: 'Căng thẳng, hồi hộp', partOfSpeech: 'adj', topic: 'Emotion', level: 'zh_level_2' }
-      ];
-
-      const opts = OptionsEngine.offline_generateOptions(
-        'Vui vẻ, vui mừng',
-        collisionDeck,
-        'zh',
-        'word',
-        3,
-        false
-      );
-      expect(opts).toHaveLength(3);
-      expect(opts).not.toContain('Vui vẻ, thú vị');
-      expect(opts).not.toContain('Hân hoan, vui mừng');
-      expect(new Set(opts)).toEqual(
-        new Set(['Buồn bã, khó chịu', 'Tức giận, bực mình', 'Căng thẳng, hồi hộp'])
-      );
-
-      // Kiểm chứng lọc mềm chống 2 đáp án nhiễu trùng nghĩa con đứng cạnh nhau
-      const softOverlapDeck = [
-        { term: '好听', definition: 'Nghe hay, dễ nghe', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' },
-        { term: '炎热', definition: 'Nóng nực, oi bức', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' },
-        { term: '闷热', definition: 'Nóng nực, ngột ngạt', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' },
-        { term: '凉快', definition: 'Mát mẻ, dễ chịu', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' },
-        { term: '寒冷', definition: 'Lạnh lẽo, giá rét', partOfSpeech: 'adj', topic: 'Daily', level: 'zh_level_2' }
-      ];
-
-      const softOpts = OptionsEngine.offline_generateOptions(
-        'Nghe hay, dễ nghe',
-        softOverlapDeck,
-        'zh',
-        'word',
-        3,
-        false
-      );
-      expect(softOpts).toHaveLength(3);
-      const hotCount = softOpts.filter((o) => o.startsWith('Nóng nực')).length;
-      expect(hotCount).toBe(1);
-    });
-
-    it('6.4 xử lý an toàn Mixed-Arity Fallback & bảo vệ nguyên vẹn nhánh Câu Văn', () => {
-      // Chỉ có 1 thẻ 2 nghĩa + 3 thẻ 1 nghĩa -> mở Tầng C lấy đủ 3 nhiễu không crash
-      const smallMixedDeck = [
-        { term: '好听', definition: 'Nghe hay, dễ nghe', partOfSpeech: 'adj' },
-        { term: '火车', definition: 'Tàu hỏa', partOfSpeech: 'noun' },
-        { term: '机场', definition: 'Sân bay', partOfSpeech: 'noun' },
-        { term: '公共汽车', definition: 'Xe buýt', partOfSpeech: 'noun' }
-      ];
-
-      const fallbackOpts = OptionsEngine.offline_generateOptions(
-        'Nghe hay, dễ nghe',
-        smallMixedDeck,
-        'zh',
-        'word',
-        3,
-        false
-      );
-      expect(fallbackOpts).toHaveLength(3);
-      expect(new Set(fallbackOpts)).toEqual(new Set(['Tàu hỏa', 'Sân bay', 'Xe buýt']));
-
-      // Nhánh Câu Văn: giữ nguyên mệnh đề có dấu phẩy
-      const sentenceDeck = [
-        { term: '如果下雨，我就待在家里。', definition: 'Nếu trời mưa, tôi sẽ ở nhà.' },
-        { term: '今天很冷，你要多穿衣服。', definition: 'Hôm nay rất lạnh, bạn nên mặc nhiều áo.' },
-        { term: '因为太忙，他没去参加会议。', definition: 'Vì quá bận, anh ấy không đi họp.' },
-        { term: '虽然很累，但是我们都很开心。', definition: 'Tuy rất mệt, nhưng chúng tôi đều vui.' }
-      ];
-
-      const sentOpts = OptionsEngine.offline_generateOptions(
-        'Nếu trời mưa, tôi sẽ ở nhà.',
-        sentenceDeck,
-        'zh',
-        'sentence',
-        3,
-        false
-      );
-      expect(sentOpts).toHaveLength(3);
-      sentOpts.forEach((s) => {
-        expect(s).toContain(',');
-      });
-    });
-
-    it('6.5 Vỏ Facade gameOfflineEngine.js (Ver 2.0) bảo toàn 100% 9 exports gốc', () => {
-      expect(typeof splitVocabMeanings).toBe('function');
-      expect(GameOfflineEngine).toBeTruthy();
-      expect(GameAlgoEngine).toBeTruthy();
-      expect(GameAlgoDefault).toBe(GameAlgoEngine);
-      expect(OptionsEngine).toBe(GameAlgoEngine.OptionsEngine);
-      expect(DistortionEngine).toBe(GameAlgoEngine.DistortionEngine);
-      expect(ClozeEngine).toBe(GameAlgoEngine.ClozeEngine);
-      expect(ScrambleNoiseEngine).toBe(GameAlgoEngine.ScrambleNoiseEngine);
-      expect(OddOneOutEngine).toBe(GameAlgoEngine.OddOneOutEngine);
-      expect(typeof GameOfflineEngine._getMasterPool).toBe('function');
-      expect(typeof GameOfflineEngine.offline_generateOptions).toBe('function');
-    });
+    expect(res.fontSizes.optSizeMobileRem).toBeGreaterThanOrEqual(0.8125);
+    expect(res.fontSizes.optSizeDesktopRem).toBeGreaterThanOrEqual(0.8125);
+    expect(res.cssVars['--game-opt-size-mobile']).toMatch(/rem$/);
+    expect(res.cssVars['--game-opt-size-desktop']).toMatch(/rem$/);
   });
 
-  // --------------------------------------------------------------------------
-  // 7. KIẾN TRÚC DECK-FIRST, RAM MIRROR 0ms, BÙ METADATA & DUAL-SIGNATURE O(9)
-  // --------------------------------------------------------------------------
-  describe('7. Kiến trúc Deck-First Fallback & Cầu nối RAM Mirror 0ms (Ver 2.0)', () => {
-    beforeEach(() => {
-      clearMasterDataCache();
-      if (typeof localStorage !== 'undefined') localStorage.clear();
+  it('căn trên (items-start) khi isChecking=true và căn giữa câu hỏi khi gameMode=listen', () => {
+    const checkingVocab = computeQuizLayoutDensity({
+      questionText: 'Apple',
+      optionDisplayTexts: ['Quả táo', 'Quả cam', 'Quả lê', 'Quả xoài'],
+      isChecking: true
     });
+    expect(checkingVocab.optionRowAlignClass).toBe('items-start');
 
-    afterEach(() => {
-      clearMasterDataCache();
-      if (typeof localStorage !== 'undefined') localStorage.clear();
+    const listenLong = computeQuizLayoutDensity({
+      questionText: 'A'.repeat(100),
+      optionDisplayTexts: ['B'.repeat(90), 'C'.repeat(90)],
+      isSentenceQuestion: true,
+      gameMode: 'listen'
     });
-
-    it('7.1 cách ly Deck-First 100% trên bộ thẻ đủ dùng & hóa giải bẫy needed + 4', () => {
-      // Nạp 6 thẻ HSK 6 vào RAM Mirror
-      const masterHsk6Cards = [
-        { term: '宏观', definition: 'Vĩ mô', partOfSpeech: 'noun', topic: 'Economy', level: 'zh_level_6' },
-        { term: '微观', definition: 'Vi mô', partOfSpeech: 'noun', topic: 'Economy', level: 'zh_level_6' },
-        { term: '通货', definition: 'Tiền tệ', partOfSpeech: 'noun', topic: 'Economy', level: 'zh_level_6' },
-        { term: '预算', definition: 'Ngân sách', partOfSpeech: 'noun', topic: 'Economy', level: 'zh_level_6' },
-        { term: '赤字', definition: 'Thâm hụt', partOfSpeech: 'noun', topic: 'Economy', level: 'zh_level_6' },
-        { term: '关税', definition: 'Thuế quan', partOfSpeech: 'noun', topic: 'Economy', level: 'zh_level_6' }
-      ];
-      setMasterDataCache('fc_master_data_zh_vocab', { zh_level_6: masterHsk6Cards });
-
-      // Bộ thẻ đang chơi (HSK 2) có 1 đáp án đúng + 4 thẻ nhiễu 1 nghĩa
-      const activeDeck = [
-        { term: '票', definition: 'Vé', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
-        { term: '火车', definition: 'Tàu hỏa', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
-        { term: '机场', definition: 'Sân bay', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
-        { term: '公共汽车', definition: 'Xe buýt', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' },
-        { term: '地铁', definition: 'Tàu điện', partOfSpeech: 'noun', topic: 'Travel', level: 'zh_level_2' }
-      ];
-      const deckDefSet = new Set(['Tàu hỏa', 'Sân bay', 'Xe buýt', 'Tàu điện']);
-
-      // Xin 3 nhiễu -> 100% thuần activeDeck, 0 lọt thẻ HSK 6 từ RAM Mirror
-      const opts3 = OptionsEngine.offline_generateOptions('Vé', activeDeck, 'zh', 'word', 3, false);
-      expect(opts3).toHaveLength(3);
-      opts3.forEach((opt) => {
-        expect(deckDefSet.has(opt)).toBe(true);
-      });
-
-      // Mô phỏng bẫy `needed + 4 = 7` của quizQuestionFactory.js:
-      // 4 phần tử đầu tiên BẮT BUỘC phải giữ bất biến thứ tự 100% từ activeDeck!
-      const opts7 = OptionsEngine.offline_generateOptions('Vé', activeDeck, 'zh', 'word', 7, false);
-      expect(opts7).toHaveLength(7);
-      opts7.slice(0, 4).forEach((opt) => {
-        expect(deckDefSet.has(opt)).toBe(true);
-      });
-    });
-
-    it('7.2 cứu hộ RAM Mirror cho Sổ tay siêu nhỏ (2 thẻ) theo Chốt 2.1 & chống Homograph Self-Distraction', () => {
-      setMasterDataCache('fc_master_data_zh_vocab', {
-        zh_level_2: [
-          // Bẫy Homograph trùng term '票' đã có trong Sổ tay nhưng khác nghĩa -> PHẢI BỊ LOẠI
-          { term: '票', definition: 'Phiếu bầu, chứng từ', partOfSpeech: 'noun', level: 'zh_level_2' },
-          // 3 thẻ thật 2 nghĩa trong RAM Mirror để cứu Sổ tay chống lộ đáp án 3-chọi-1
-          { term: '漂亮', definition: 'Xinh đẹp, đẹp đẽ', partOfSpeech: 'adj', level: 'zh_level_2' },
-          { term: '便宜', definition: 'Rẻ tiền, giá rẻ', partOfSpeech: 'adj', level: 'zh_level_2' },
-          { term: '清楚', definition: 'Rõ ràng, minh bạch', partOfSpeech: 'adj', level: 'zh_level_2' }
-        ]
-      });
-
-      const tinyNotebook = [
-        { term: '好听', definition: 'Nghe hay, dễ nghe' },
-        { term: '票', definition: 'Vé' }
-      ];
-
-      // Kiểm tra partitionCardPools đã chặn tuyệt đối homograph '票' từ masterOnlyCards
-      const partitioned = partitionCardPools(tinyNotebook, 'zh', 'vocab');
-      expect(partitioned.masterOnlyCards.some((c) => c.term === '票')).toBe(false);
-
-      // Hỏi thẻ 2 nghĩa trên Sổ tay 2 thẻ -> Chốt 2.1 lấy đúng 3 thẻ thật 2 nghĩa từ RAM Mirror
-      // (không bị rơi về "Quả táo / Con mèo", không dính 'Phiếu bầu, chứng từ', không lộ 3-chọi-1)
-      const rescuedOpts = OptionsEngine.offline_generateOptions(
-        'Nghe hay, dễ nghe',
-        tinyNotebook,
-        'zh',
-        'word',
-        3,
-        false
-      );
-      expect(rescuedOpts).toHaveLength(3);
-      expect(rescuedOpts).not.toContain('Phiếu bầu, chứng từ');
-      expect(rescuedOpts).not.toContain('Quả táo');
-      expect(new Set(rescuedOpts)).toEqual(
-        new Set(['Xinh đẹp, đẹp đẽ', 'Rẻ tiền, giá rẻ', 'Rõ ràng, minh bạch'])
-      );
-    });
-
-    it('7.3 resolveEnrichedAnchorCard bù metadata Sổ tay bất biến, inferDeckLevelSet & OddOneOut Deck-First', () => {
-      const rawNotebookCard = { term: '飞机', definition: 'Máy bay' };
-      const masterLookup = [
-        {
-          term: '飞机',
-          definition: 'Máy bay',
-          partOfSpeech: 'noun',
-          topic: 'Transport',
-          level: 'zh_level_2'
-        }
-      ];
-
-      const enriched = resolveEnrichedAnchorCard('Máy bay', false, [rawNotebookCard], masterLookup);
-      expect(enriched.partOfSpeech).toBe('noun');
-      expect(enriched.topic).toBe('Transport');
-      expect(enriched.level).toBe('zh_level_2');
-      // Tuyệt đối bất biến — không mutate thẻ Sổ tay gốc
-      expect(/** @type {any} */ (rawNotebookCard).partOfSpeech).toBeUndefined();
-
-      // Suy luận cấp độ đại diện của bộ thẻ
-      const inferredLevels = inferDeckLevelSet(
-        [
-          { term: 'a', level: 'zh_level_2' },
-          { term: 'b', level: 'zh_level_2' },
-          { term: 'c', level: 'zh_level_1' }
-        ],
-        1
-      );
-      expect(inferredLevels.has('zh_level_2')).toBe(true);
-      expect(inferredLevels.size).toBe(1);
-
-      // OddOneOut Deck-First: bộ thẻ đủ 3+1 giữ 100% trong deck (không lọt RAM Mirror)
-      setMasterDataCache('fc_master_data_en_vocab', {
-        en_level_6: [
-          { term: 'macroeconomics', definition: 'kinh tế vĩ mô', partOfSpeech: 'noun' },
-          { term: 'jurisdiction', definition: 'thẩm quyền', partOfSpeech: 'noun' },
-          { term: 'procrastinate', definition: 'trì hoãn', partOfSpeech: 'verb' }
-        ]
-      });
-      const sufficientDeck = [
-        { term: 'cat', definition: 'mèo', partOfSpeech: 'noun' },
-        { term: 'dog', definition: 'chó', partOfSpeech: 'noun' },
-        { term: 'bird', definition: 'chim', partOfSpeech: 'noun' },
-        { term: 'run', definition: 'chạy', partOfSpeech: 'verb' }
-      ];
-      const deckOddRes = OddOneOutEngine.offline_generate(sufficientDeck, 'en');
-      expect(deckOddRes.oddWord).toBe('run');
-      expect(new Set(deckOddRes.words)).toEqual(new Set(['cat', 'dog', 'bird', 'run']));
-
-      // OddOneOut RAM Mirror Fallback: Sổ tay chỉ có 2 danh từ -> mượn RAM Mirror thay vì isFallback
-      const tinyOddDeck = [
-        { term: 'cat', definition: 'mèo', partOfSpeech: 'noun' },
-        { term: 'dog', definition: 'chó', partOfSpeech: 'noun' }
-      ];
-      const rescuedOddRes = OddOneOutEngine.offline_generate(tinyOddDeck, 'en');
-      expect(rescuedOddRes.isFallback).toBeFalsy();
-      expect(rescuedOddRes.words).toContain('cat');
-      expect(rescuedOddRes.words).toContain('dog');
-      expect(rescuedOddRes.oddWord).toBe('procrastinate');
-    });
-
-    it('7.4 Dual-Signature O(9) phát hiện cả mutate tại chỗ & giữ Pure Read-Only (0 ghi ngược RAM Mirror)', () => {
-      // 7.4a: Zero-Stale kể cả khi mảng cấp độ trong RAM Mirror bị mutate tại chỗ
-      const liveMasterObj = {
-        zh_level_1: [{ term: '水', definition: 'Nước' }]
-      };
-      setMasterDataCache('fc_master_data_zh_vocab', liveMasterObj);
-
-      const firstRead = getMasterPool('zh', 'vocab');
-      expect(firstRead).toHaveLength(1);
-
-      // Mutate tại chỗ không đổi tham chiếu `liveMasterObj`
-      liveMasterObj.zh_level_1.push({ term: '火', definition: 'Lửa' });
-
-      const secondRead = getMasterPool('zh', 'vocab');
-      expect(secondRead).toHaveLength(2);
-      expect(secondRead.some((c) => c.term === '火')).toBe(true);
-
-      // 7.4b: Pure Read-Only — đọc fallback từ localStorage tuyệt đối KHÔNG ghi ngược lên RAM Mirror
-      clearMasterDataCache();
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(
-          'fc_master_data_en_vocab',
-          JSON.stringify({
-            en_level_1: [{ term: 'sun', definition: 'Mặt trời' }]
-          })
-        );
-      }
-
-      const legacyPool = getMasterPool('en', 'vocab');
-      expect(legacyPool.some((c) => c.term === 'sun')).toBe(true);
-      expect(hasMasterDataCache('fc_master_data_en_vocab')).toBe(false);
-    });
-  });
-
-  // --------------------------------------------------------------------------
-  // 8. CHIẾN DỊCH TRẮC NGHIỆM AI & GIẢI PHẪU `ai/*` + `factory/*` (VER 2.0)
-  // --------------------------------------------------------------------------
-  describe('8. Giải phẫu GameAiEngine & AiFactoryEngine (Ver 2.0) + Same-Arity / hardMode / args[8]', () => {
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
-    it('8.1 bảo toàn 100% hợp đồng Facade của GameAiEngine (Ver 2.0) & AiFactoryEngine (Ver 2.0)', async () => {
-      // GameAiEngine Ver 2.0
-      expect(GameAiEngine).toBeTruthy();
-      expect(GameAiDefault).toBe(GameAiEngine);
-      expect(typeof GameAiEngine._getLevelContext).toBe('function');
-      expect(typeof GameAiEngine._getFuzzyMicroPrompt).toBe('function');
-      expect(typeof GameAiEngine.ai_distort).toBe('function');
-      expect(typeof GameAiEngine.ai_generateOptions).toBe('function');
-      expect(typeof GameAiEngine.ai_getNoise).toBe('function');
-      expect(typeof GameAiEngine.ai_mask).toBe('function');
-
-      // Gọi đầu vào rỗng không ném lỗi và không gọi mạng
-      const emptyOpts = await GameAiEngine.ai_generateOptions('', 'en', 'word', 'mock-key');
-      expect(emptyOpts).toEqual([]);
-
-      // AiFactoryEngine Ver 2.0 + 5 named exports
-      expect(AiFactoryEngine).toBeTruthy();
-      expect(AiFactoryDefault).toBe(AiFactoryEngine);
-      expect(typeof batchEnrich).toBe('function');
-      expect(typeof getHistoryPrompt).toBe('function');
-      expect(typeof forgeBaseCard).toBe('function');
-      expect(typeof forgeMatrix).toBe('function');
-      expect(typeof forgeContext).toBe('function');
-      expect(typeof AiFactoryEngine._buildSystemPrompt).toBe('function');
-      expect(typeof AiFactoryEngine._getMasterSchema).toBe('function');
-      expect(typeof AiFactoryEngine._executeForgeCall).toBe('function');
-    });
-
-    it('8.2 aiLanguageGuard.js: nhận diện 4 tầng, tường lửa 2 chiều EN/ZH/VI & đo hình thái/dấu câu', () => {
-      // Nhận diện ngôn ngữ 4 tầng
-      expect(resolveForeignLang({ term: 'apple' }, 'zh', 'en_level_1')).toBe('zh');
-      expect(resolveForeignLang({ term: 'apple', language: 'zh' }, '', 'en_level_1')).toBe('zh');
-      expect(resolveForeignLang({ term: 'apple' }, '', ['zh_level_2'])).toBe('zh');
-      expect(resolveForeignLang({ term: '你好' }, '', '')).toBe('zh');
-      expect(resolveForeignLang({ term: 'library' }, '', '')).toBe('en');
-
-      // Array Armor cấp độ & chủ đề
-      expect(normalizeLevelKey(['level_2_junior_basic', 'en_level_5'], 'en')).toBe('en_level_2');
-      expect(normalizeLevelKey([], 'zh')).toBe('zh_level_4');
-      expect(normalizeTopic(['Food', 'Travel', ''])).toBe('Food, Travel');
-
-      // Tường lửa Tiếng Trung (chặn Pinyin & Latin, giữ từ vay mượn hợp lệ có chữ Latin gốc)
-      expect(hasChineseLeak('苹果', '香蕉')).toBe(false);
-      expect(hasChineseLeak('píngguǒ', '香蕉')).toBe(true);
-      expect(hasChineseLeak('苹果 (píngguǒ)', '香蕉')).toBe(true);
-      expect(hasChineseLeak('T恤', 'T恤')).toBe(false);
-      expect(hasChineseLeak('T恤 (T xù)', 'T恤')).toBe(true);
-
-      // Tường lửa Tiếng Anh (chặn IPA/Việt/Hán, bảo toàn and/or, 24/7)
-      expect(hasEnglishLanguageLeak('beautiful')).toBe(false);
-      expect(hasEnglishLanguageLeak('and/or')).toBe(false);
-      expect(hasEnglishLanguageLeak('/ˈbjuː.tɪ.fəl/')).toBe(true);
-      expect(hasEnglishLanguageLeak('xinh đẹp')).toBe(true);
-
-      // Tường lửa nghĩa Tiếng Việt: chặn tiếng Anh thuần & sao chép, BẢO TOÀN Tiếng Việt không dấu
-      expect(hasVietnameseMeaningLeak('quả táo', 'apple', 'en', 'word')).toBe(false);
-      expect(hasVietnameseMeaningLeak('Con voi', 'elephant', 'en', 'word')).toBe(false);
-      expect(hasVietnameseMeaningLeak('Hoa sen', 'lotus', 'en', 'word')).toBe(false);
-      expect(hasVietnameseMeaningLeak('beautiful flower', 'apple', 'en', 'word')).toBe(true);
-      expect(hasVietnameseMeaningLeak('apple', 'apple', 'en', 'word')).toBe(true);
-      expect(hasVietnameseMeaningLeak('苹果', '苹果', 'zh', 'word')).toBe(true);
-
-      // Hình thái ngoại ngữ & dấu câu kết thúc (bao gồm CJK fullwidth)
-      expect(countForeignUnits('图书馆', 'zh')).toBe(3);
-      expect(countForeignUnits('red apple', 'en')).toBe(2);
-      expect(detectEnglishCasingStyle('NASA')).toBe('upper');
-      expect(detectEnglishCasingStyle('Library')).toBe('capitalized');
-      expect(detectEnglishCasingStyle('apple')).toBe('lower');
-      expect(extractEndingPunctuation('你去哪儿？')).toBe('?');
-      expect(extractEndingPunctuation('Tuyệt vời!')).toBe('!');
-      expect(extractEndingPunctuation('Tôi đang học bài.')).toBe('.');
-    });
-
-    it('8.3 aiFactoryPrompts & aiFactorySchemas: khóa Same-Arity, chống đồng nghĩa 2 chiều, ±25% & hardMode', () => {
-      // Prompt vocab_mcq Normal + hardMode = true
-      const vocabPromptHard = buildForgeSystemPrompt(
-        'context',
-        'vocab_mcq',
-        ['zh_level_3'],
-        'zh',
-        ['Travel'],
-        'vocab',
-        false,
-        true
-      );
-      expect(vocabPromptHard).toContain('SAME-ARITY LOCK (1-VS-1 / 2-VS-2)');
-      expect(vocabPromptHard).toContain('NO SYNONYM & NO MEANING-ATOM OVERLAP');
-      expect(vocabPromptHard).toContain('HARD MODE (BẪY CẤP ĐỘ CAO - ZH)');
-      expect(vocabPromptHard).toContain('TIẾNG VIỆT CÓ DẤU');
-
-      // Prompt grammar_mcq Reverse + hardMode = true
-      const sentPromptReverseHard = buildForgeSystemPrompt(
-        'context',
-        'grammar_mcq',
-        'en_level_5',
-        'en',
-        'School',
-        'sentence',
-        true,
-        true
-      );
-      expect(sentPromptReverseHard).toContain('LENGTH PARITY (±25%)');
-      expect(sentPromptReverseHard).toContain('REGISTER, PRONOUN & PUNCTUATION LOCK');
-      expect(sentPromptReverseHard).toContain('HARD MODE (BẪY CẤP ĐỘ CAO)');
-      expect(sentPromptReverseHard).toContain('TIẾNG ANH');
-
-      // Schema vocab_mcq khóa Same-Arity & hardMode trực tiếp trên description
-      const vocabSchemaHard = getForgeMasterSchema(
-        'context',
-        'vocab_mcq',
-        'vocab',
-        'en_level_4',
-        'en',
-        false,
-        true
-      );
-      expect(vocabSchemaHard?.properties?.options?.description).toContain('HARD MODE');
-      expect(
-        vocabSchemaHard?.properties?.options?.items?.properties?.text?.description
-      ).toContain('SAME-ARITY LOCK');
-
-      // Tiện ích nền tảng aiFactoryUtils: chuẩn hóa EN/ZH, ngưỡng POS & ảnh sạch không lọt chữ Hán
-      expect(normalizeForgeLang('vi')).toBe('en');
-      expect(normalizeForgeLang('cn')).toBe('zh');
-      expect(resolvePosThreshold('en_level_2')).toBe('20%');
-      expect(resolvePosThreshold(['zh_level_6'])).toBe('10%');
-      const zhImg = buildSafeFactoryImage('苹果', '苹果', 'zh', 'vocab');
-      expect(zhImg.image_keyword).toBe('');
-      expect(zhImg.image).toBe('');
-    });
-
-    it('8.4 vá trọn bẫy args[8] trên named export forgeContext & truyền hardMode xuống _executeForgeCall', async () => {
-      const execSpy = vi
-        .spyOn(AiFactoryEngine, '_executeForgeCall')
-        .mockResolvedValue({
-          parsed: {
-            term: 'apple',
-            definition: 'quả táo',
-            displaySentence: 'She eats an apple.',
-            options: [
-              { text: 'quả táo', isCorrect: true },
-              { text: 'quả chuối', isCorrect: false },
-              { text: 'quả cam', isCorrect: false },
-              { text: 'quả lê', isCorrect: false }
-            ],
-            image_keyword: 'fresh red apple on white plate',
-            explanation: 'Apple nghĩa là quả táo.',
-            cefr_level: 'A1'
-          },
-          tokenMetadata: null
-        });
-
-      const forged = await forgeContext(
-        'vocab_mcq',
-        'en_level_4',
-        'en',
-        'mock-api-key',
-        'Food',
-        '',
-        'vocab',
-        false,
-        true
-      );
-
-      expect(execSpy).toHaveBeenCalledTimes(1);
-      const callArgs = execSpy.mock.calls[0][0];
-      expect(callArgs.isReverse).toBe(false);
-      expect(callArgs.hardMode).toBe(true);
-      expect(forged._requestedIsReverse).toBe(false);
-      expect(forged._requestedHardMode).toBe(true);
-      expect(Array.isArray(forged.options)).toBe(true);
-      expect(forged.options).toHaveLength(4);
-    });
+    expect(listenLong.questionTextAlignClass).toBe('text-center');
   });
 });
-/* ==================== END FILE: tests/unit/engines.test.js ==================== */
+
+describe('quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình', () => {
+  /** @type {any} */
+  let originalLocalStorage;
+  let injectedMockStorage = false;
+
+  beforeEach(() => {
+    originalLocalStorage = globalThis.localStorage;
+    if (!originalLocalStorage) {
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: createMemoryStorage(),
+        configurable: true,
+        writable: true
+      });
+      injectedMockStorage = true;
+    } else {
+      originalLocalStorage.removeItem('fc_quiz_config');
+    }
+  });
+
+  afterEach(() => {
+    if (injectedMockStorage) {
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: originalLocalStorage,
+        configurable: true,
+        writable: true
+      });
+      injectedMockStorage = false;
+    } else if (globalThis.localStorage) {
+      globalThis.localStorage.removeItem('fc_quiz_config');
+    }
+  });
+
+  it('trả về bảng màu Tailwind tĩnh hợp lệ và fallback an toàn về blue', () => {
+    const redTheme = getQuizThemeStyle('red');
+    const fallbackTheme = getQuizThemeStyle('non_existent_color');
+
+    expect(redTheme.btn).toContain('bg-red-600');
+    expect(redTheme.focusRing).toContain('focus:ring-red-300');
+    expect(fallbackTheme.btn).toContain('bg-blue-600');
+  });
+
+  it('chuẩn hóa khóa Sổ tay đồng nhất giữa Unicode NFD và NFC', () => {
+    const nfc = 'Tiếng Việt'.normalize('NFC');
+    const nfd = 'Tiếng Việt'.normalize('NFD');
+
+    expect(normalizeNotebookKey(`  ${nfd}  `)).toBe(normalizeNotebookKey(nfc));
+    expect(normalizeNotebookKey(null)).toBe('');
+    expect(normalizeNotebookKey(undefined)).toBe('');
+  });
+
+  it('định dạng mượt bộ đếm ngược thập phân và kẹp số âm về 0.0s', () => {
+    expect(formatResultCountdown(1.5)).toBe('1.5s');
+    expect(formatResultCountdown(0.30000000000000004)).toBe('0.3s');
+    expect(formatResultCountdown(-2)).toBe('0.0s');
+    expect(formatResultCountdown(NaN)).toBe('0.0s');
+  });
+
+  it('kiểm tra hasWrongIndex tương thích cả Set, Array lẫn null/undefined', () => {
+    expect(hasWrongIndex(new Set([1, 3]), 1)).toBe(true);
+    expect(hasWrongIndex(new Set([1, 3]), 2)).toBe(false);
+    expect(hasWrongIndex([0, 2], 2)).toBe(true);
+    expect(hasWrongIndex([0, 2], 3)).toBe(false);
+    expect(hasWrongIndex(null, 0)).toBe(false);
+    expect(hasWrongIndex(undefined, 0)).toBe(false);
+  });
+
+  it('chuẩn hóa timeLimit theo danh sách VALID_TIME_LIMITS', () => {
+    expect(VALID_TIME_LIMITS).toEqual([15, 30, 45, 60]);
+    expect(sanitizeTimeLimit(45)).toBe(45);
+    expect(sanitizeTimeLimit('60')).toBe(60);
+    expect(sanitizeTimeLimit(999)).toBe(30);
+    expect(sanitizeTimeLimit(null)).toBe(30);
+  });
+
+  it('định dạng nhãn Level chuẩn hóa cả chuỗi đơn lẫn Multi-Select Array Armor', () => {
+    expect(formatLevelBadge('en_level_4')).toBe('LEVEL 4');
+    expect(formatLevelBadge('zh_level_2')).toBe('LEVEL 2');
+    expect(formatLevelBadge(['en_level_4', 'en_level_5', 'en_level_6'])).toBe('LEVEL 4 (+2)');
+    expect(formatLevelBadge('')).toBe('');
+    expect(formatLevelBadge([])).toBe('');
+  });
+
+  it('lưu và đọc lại cấu hình Quiz an toàn qua safeLocalStorageSet / safeJsonParse', () => {
+    const sampleCfg = {
+      sourceMode: 'card',
+      hardMode: true,
+      timeLimit: 45,
+      askMode: 'def',
+      grammarFocus: 'random'
+    };
+    saveQuizConfig(sampleCfg);
+    const loaded = getSavedQuizConfig();
+
+    expect(loaded).toMatchObject(sampleCfg);
+  });
+});
+/* ==================== END FILE: tests/unit/quizUiLayout.test.js ==================== */
 

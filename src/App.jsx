@@ -1,21 +1,26 @@
 // ============================================================================
-// FILE 84/85: src/App.jsx
-// NGUỒN GỐC: Tầng 7 (Block 7.1 - Version 1.15)
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 03/12/2026 - 22:00 (GMT+7)
-// NHIỆM VỤ: Điểm lắp ráp chính (Main Entry Point), điều phối Layout
-//           (Trái/Giữa/Phải), Learn/Game View, lớp phủ tiết kiệm pin OLED
-//           và hệ thống 15 Modals.
-//           Nâng cấp Ver 1.2 (Universal Background Auto-Play + OLED Saver):
-//           1. Truyền `isBatterySaverMode` xuống `ControlBar (Ver 1.0)` để
-//              đồng bộ trạng thái nút Rảnh tay.
-//           2. Truyền `onTestBackgroundAudio={actions?.handleTestBackgroundAudio}`
-//              và `showToast={handleGlobalToast}` xuống `SettingsModal (Ver 1.1)`.
-//           3. Bổ sung lớp phủ tối đen tiết kiệm pin OLED (`z-[260]`, nằm dưới
-//              Toast `z-[300]`) cho chế độ Rảnh tay: hỗ trợ chạm đúp `<= 400ms`
-//              trên mọi thiết bị cảm ứng/chuột và phím `Escape` (bảo vệ IME).
-//           4. Kế thừa trọn vẹn Ver 1.1: Công tắc AI V6.0, 0 lỗi `tsc --noEmit`,
-//              0/0/0/0 Radar Audit, tĩnh hóa màu Tailwind & Hợp đồng 15 Modals.
+// FILE: src/App.jsx
+// NGUỒN GỐC: Tầng 7 (Điểm lắp ráp & Điều phối Layout Toàn cục)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 23:21 (GMT+7)
+// NHIỆM VỤ: Điểm lắp ráp chính (Main Entry Point), điều phối Layout đa thiết bị,
+//           Learn/Game View, lớp phủ tiết kiệm pin OLED và hệ thống 15 Modals.
+//           Nâng cấp Ver 1.3 (Kiến trúc Hiển thị Đa Thiết bị — 6 Lớp Thiết bị):
+//           1. Quản lý Safe-Area đỉnh tập trung đúng 1 lần duy nhất (`pt-safe`)
+//              trên khung gốc `h-[100dvh]`, đồng bộ với `src/index.css (Ver 1.1)`
+//              để triệt tiêu tận gốc lỗi Double Safe-Area trên iOS.
+//           2. Rẽ nhánh `mainParentClass` tối ưu cho `viewMode === 'game'`:
+//              - Khi đang chơi (`isGamePlaying === true`): full-bleed `p-0` trên
+//                Mobile dọc & Phone Landscape (thu hồi trọn 40px cao & 32px rộng),
+//                đệm thoáng `sm:p-2.5` trên Tablet, khóa trần `max-w-5xl` trên
+//                Desktop/4K chống kéo bè và `min-h-0 overflow-hidden` diệt tận gốc
+//                Double Scrollbar + rãnh `scrollbar-gutter` trên Windows.
+//              - Khi ở Sảnh/Setup/Result: bỏ Double Padding trên Mobile (`p-0`)
+//                và dùng `min-h-0 overflow-hidden` để màn hình con tự cuộn sạch.
+//           3. Nâng cấp định vị Toast tôn trọng `safe-area-inset-top` và chống
+//              tràn ngang trên màn hình siêu nhỏ `360px` (`max-w-[92vw]`).
+//           4. Bảo toàn 100% bố cục Learn Mode (Trái/Giữa/Phải), Công tắc AI,
+//              lớp phủ tiết kiệm pin OLED và hợp đồng toàn bộ 15 Modals.
 // ============================================================================
 
 import React, { useContext, useEffect, useRef } from 'react';
@@ -125,7 +130,7 @@ const MainAppContent = () => {
   // ============================================================================
   if (!coreState.isDbReady) {
     return (
-      <div className="flex flex-col items-center justify-center h-screen bg-gray-50">
+      <div className="flex flex-col items-center justify-center h-[100dvh] bg-gray-50">
         <div className="w-12 h-12 border-4 border-blue-200 border-t-blue-600 rounded-full animate-spin mb-4" />
         <p className="text-blue-600 font-bold animate-pulse tracking-widest uppercase text-sm">
           Nạp CSDL IndexedDB...
@@ -135,7 +140,7 @@ const MainAppContent = () => {
   }
 
   // ============================================================================
-  // 2. TÍNH TOÁN RENDER, MÀU CHỦ ĐẠO & BỐ CỤC KHÔNG GIAN
+  // 2. TÍNH TOÁN RENDER, MÀU CHỦ ĐẠO & BỐ CỤC KHÔNG GIAN ĐA THIẾT BỊ
   // ============================================================================
   const appMainColor = coreState.lang === 'zh' ? 'red' : 'sky';
   const appBgClass = APP_BG_CLASSES[appMainColor] || APP_BG_CLASSES.sky;
@@ -165,7 +170,7 @@ const MainAppContent = () => {
   const handleMissingKey =
     actions?.onMissingKey || (() => coreState.setShowApiKeyModal(true));
 
-  // Lưu cài đặt liên kết qua Utils.safeLocalStorageSet (diệt lỗi HIGH Quota)
+  // Lưu cài đặt liên kết qua Utils.safeLocalStorageSet (diệt lỗi HIGH Quota R05)
   /**
    * @param {string} key
    * @param {any} value
@@ -196,7 +201,21 @@ const MainAppContent = () => {
   let bottomWrapperClass =
     'w-full max-w-4xl px-4 mb-3 transition-all duration-500 ease-in-out ';
 
-  if (coreState.viewMode === 'learn' && coreState.layoutAlign) {
+  if (coreState.viewMode === 'game') {
+    if (coreState.isGamePlaying) {
+      // Sân chơi đang hoạt động (10 Mini-Games & Phòng thi):
+      // - Mobile dọc & Phone Landscape (<= 500px cao): full-bleed p-0 tận dụng 100% diện tích
+      // - Tablet: đệm gọn sm:p-2.5
+      // - Desktop / Ultrawide: khóa trần max-w-5xl chống kéo bè + min-h-0 overflow-hidden diệt Double Scrollbar
+      mainParentClass =
+        'flex-1 w-full max-w-5xl mx-auto p-0 sm:p-2.5 lg:p-4 [@media(orientation:landscape)_and_(max-height:500px)]:p-0 [@media(orientation:landscape)_and_(max-height:500px)]:max-w-none flex flex-col min-h-0 overflow-hidden';
+    } else {
+      // Sảnh GameMenu / 10 màn hình Setup / Result:
+      // Bỏ Double Padding trên Mobile (GameView đã tự có padding & cuộn nội bộ) + diệt Double Scrollbar
+      mainParentClass =
+        'flex-1 w-full max-w-7xl mx-auto p-0 sm:p-3 lg:p-4 flex flex-col min-h-0 overflow-hidden';
+    }
+  } else if (coreState.viewMode === 'learn' && coreState.layoutAlign) {
     if (coreState.layoutAlign === 'left') {
       alignClass = 'md:ml-[2vw] lg:ml-[4vw] md:mr-auto';
       mainParentClass =
@@ -469,7 +488,7 @@ const MainAppContent = () => {
   // ============================================================================
   return (
     <div
-      className={`w-full h-[100dvh] flex flex-col relative overflow-hidden ${appBgClass}`}
+      className={`w-full h-[100dvh] flex flex-col relative overflow-hidden pt-safe ${appBgClass}`}
     >
       {layoutWidget}
       <div className={mainParentClass}>{mainContent}</div>
@@ -721,7 +740,7 @@ const MainAppContent = () => {
         <div
           role="status"
           aria-live="polite"
-          className={`fixed top-6 left-1/2 transform -translate-x-1/2 px-6 py-3 rounded-full shadow-2xl z-[300] font-bold text-white animate-in slide-in-from-top-4 fade-in duration-300 flex items-center gap-2 ${toastBgClass}`}
+          className={`fixed top-[calc(1.25rem+env(safe-area-inset-top,0px))] left-1/2 transform -translate-x-1/2 max-w-[92vw] text-center px-5 sm:px-6 py-2.5 sm:py-3 rounded-full shadow-2xl z-[300] font-bold text-sm sm:text-base text-white animate-in slide-in-from-top-4 fade-in duration-300 flex items-center justify-center gap-2 ${toastBgClass}`}
         >
           {toastContent}
         </div>

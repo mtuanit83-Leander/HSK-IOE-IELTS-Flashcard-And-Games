@@ -1,18 +1,20 @@
 // ============================================================================
 // FILE: src/features/games/common/GameSharedUI.jsx
 // NGUỒN GỐC: Tầng 5 (Features/Games/Common) — Thư viện UI dùng chung 10 Mini-Games
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 16/12/2026 - 21:48 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 23:23 (GMT+7)
 // NHIỆM VỤ: Chứa các Sub-components giao diện dùng chung cho 10 Mini-Games:
-//           Nâng cấp Ver 1.1 (Bổ sung Bộ đếm Vòng Thẻ — Single Source of Truth):
-//           1. Thêm component `DeckCycleBadge` tinh gọn 1 dòng (`Vòng X · Y/N thẻ`
-//              + thanh tiến độ siêu mảnh + nhãn `Ôn lại` cho lượt lặp 30% RetryBag),
-//              dùng bảng màu tĩnh 9 tông chống Tailwind JIT purge và tự ẩn khi
-//              `!cycleInfo?.enabled` (chế độ `ai_pure` hoặc bộ thẻ rỗng).
-//           2. Bảo toàn 100% chữ ký & giao diện của 8 component hiện hữu
-//              (`ConfirmExitModal`, `SourceAndAmmoBadges`, `GameResultFooter`,
-//              `GameSummaryScreen`, `ResumeSessionBanner`, `GrammarTrapSelector`,
-//              `SourceModeSelector`, `GameTopHUD`) và đồng bộ `GameSharedUI`.
+//           Nâng cấp Ver 1.2 (Kiến trúc Hiển thị Đa Thiết bị — 6 Lớp Thiết bị):
+//           1. Nâng cấp `DeckCycleBadge` thích ứng 3 bậc độ rộng không rớt dòng:
+//              - Ultra-Compact Phone (< 380px, Sony XA1): `V1 • 0/132` (siêu gọn)
+//              - Modern Phone (380–639px, iPhone 13): `Vòng 1 • 0/132`
+//              - Tablet & Desktop (>= 640px): `Vòng 1 • 0/132 thẻ` + thanh tiến độ
+//           2. Nâng cấp `GameResultFooter` dùng bố cục Flex chống đè nút Kết thúc
+//              trên màn hình 360px và gắn lớp `.game-play-footer` / `.game-play-footer-btn`
+//              từ `src/index.css (Ver 1.1)` để các Mini-Games tự động co giãn theo
+//              chiều cao màn hình (Height-Aware 740px/600px & Landscape <= 500px).
+//           3. Bảo toàn 100% hợp đồng Exports & Props của toàn bộ 9 components
+//              (`Zero Breaking Changes`, `0` lỗi `tsc` & `Knip`).
 // ============================================================================
 
 import React, { useMemo } from 'react';
@@ -104,13 +106,15 @@ const DECK_CYCLE_THEMES = {
 const getDeckCycleTheme = (color) => DECK_CYCLE_THEMES[color] || DECK_CYCLE_THEMES.blue;
 
 // ============================================================================
-// 0. ĐỒNG HỒ THEO DÕI TIẾN ĐỘ VÒNG THẺ (DECK CYCLE BADGE - 1 DÒNG TINH GỌN)
+// 0. ĐỒNG HỒ THEO DÕI TIẾN ĐỘ VÒNG THẺ (DECK CYCLE BADGE - THÍCH ỨNG 3 ĐỘ RỘNG)
 // ============================================================================
 
 /**
- * Hiển thị tiến độ hoàn thành vòng hiện tại trong bộ thẻ gốc:
- * `Vòng X · Y/N thẻ` kèm thanh progress siêu mảnh và nhãn `Ôn lại` khi câu hiện tại
- * là lượt lặp 30% từ Túi Nháp (không cộng vào tiến độ vòng).
+ * Hiển thị tiến độ hoàn thành vòng hiện tại trong bộ thẻ gốc trên đúng 1 dòng gọn:
+ * - Siêu hẹp (< 380px, Sony XA1): `V1 • 0/132`
+ * - Điện thoại chuẩn (380–639px, iPhone 13): `Vòng 1 • 0/132`
+ * - Tablet & Desktop (>= 640px): `Vòng 1 • 0/132 thẻ` + thanh progress siêu mảnh
+ * Kèm nhãn `Ôn lại` / `Dự phòng` cho lượt không cộng vào tiến độ vòng.
  * Tự ẩn hoàn toàn khi `!cycleInfo?.enabled` (chế độ `ai_pure` hoặc bộ thẻ rỗng).
  *
  * @param {Object} props
@@ -152,14 +156,30 @@ export const DeckCycleBadge = ({
 
   return (
     <div
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border shadow-sm text-[10px] sm:text-[11px] font-bold leading-none select-none ${theme.wrapper}`}
+      className={`inline-flex items-center shrink-0 gap-1 sm:gap-1.5 rounded-full border shadow-sm font-bold leading-none select-none ${
+        compact
+          ? 'px-2 py-0.5 text-[10px]'
+          : 'px-2 sm:px-2.5 py-0.5 sm:py-1 text-[10px] sm:text-[11px]'
+      } ${theme.wrapper}`}
       title={`Vòng ${safeRound}: đã hoàn thành ${safeCompleted}/${safeTotal} thẻ gốc (${safePercent}%). Các câu lặp lại 30% từ Túi Nháp không tính vào tiến độ vòng.`}
     >
-      <Icons.RefreshCw size={11} className={`shrink-0 ${theme.icon}`} />
-      <span className={`whitespace-nowrap ${theme.roundText}`}>Vòng {safeRound}</span>
-      <span className="opacity-40">•</span>
+      <Icons.RefreshCw size={10} className={`shrink-0 sm:w-[11px] sm:h-[11px] ${theme.icon}`} />
+      <span className={`whitespace-nowrap ${theme.roundText}`}>
+        {compact ? (
+          <>V{safeRound}</>
+        ) : (
+          <>
+            <span className="[@media(min-width:380px)]:hidden">V{safeRound}</span>
+            <span className="hidden [@media(min-width:380px)]:inline">Vòng {safeRound}</span>
+          </>
+        )}
+      </span>
+      <span className="opacity-40" aria-hidden="true">
+        •
+      </span>
       <span className={`whitespace-nowrap tabular-nums ${theme.countText}`}>
-        {safeCompleted}/{safeTotal} thẻ
+        {safeCompleted}/{safeTotal}
+        {!compact && <span className="hidden sm:inline"> thẻ</span>}
       </span>
 
       {!compact && (
@@ -176,7 +196,7 @@ export const DeckCycleBadge = ({
 
       {isRetry && (
         <span
-          className="ml-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wide bg-amber-100 text-amber-700 border border-amber-200 whitespace-nowrap"
+          className="ml-0.5 px-1.5 py-0.5 rounded-full text-[8px] sm:text-[9px] font-extrabold uppercase tracking-wide bg-amber-100 text-amber-700 border border-amber-200 whitespace-nowrap"
           title="Câu lặp lại từ Túi Nháp (không cộng vào tiến độ vòng)"
         >
           Ôn lại
@@ -185,7 +205,7 @@ export const DeckCycleBadge = ({
 
       {isRescued && (
         <span
-          className="ml-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wide bg-orange-100 text-orange-700 border border-orange-200 whitespace-nowrap"
+          className="ml-0.5 px-1.5 py-0.5 rounded-full text-[8px] sm:text-[9px] font-extrabold uppercase tracking-wide bg-orange-100 text-orange-700 border border-orange-200 whitespace-nowrap"
           title="Thẻ dự phòng (không cộng vào tiến độ vòng)"
         >
           Dự phòng
@@ -259,45 +279,50 @@ export const SourceAndAmmoBadges = ({
   const displayClass = hideOnMobile ? 'hidden sm:flex' : 'flex';
 
   return (
-    <div className="flex items-center gap-1 sm:gap-2 flex-wrap justify-end">
+    <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap justify-end">
       {isRescued ? (
         <span
-          className={`${displayClass} text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 bg-orange-100 text-orange-700 border border-orange-200 shadow-sm`}
+          className={`${displayClass} shrink-0 whitespace-nowrap text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 bg-orange-100 text-orange-700 border border-orange-200 shadow-sm`}
           title="Sử dụng dữ liệu dự phòng do mất kết nối"
         >
-          <Icons.AlertCircle size={12} className="text-orange-500" /> Nguồn: Dự phòng
+          <Icons.AlertCircle size={11} className="text-orange-500 shrink-0" />
+          <span className="hidden sm:inline">Nguồn: </span>Dự phòng
         </span>
       ) : isAiGenerated ? (
         <span
-          className={`${displayClass} text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 bg-indigo-100 text-indigo-700 border border-indigo-200 shadow-sm`}
+          className={`${displayClass} shrink-0 whitespace-nowrap text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 bg-indigo-100 text-indigo-700 border border-indigo-200 shadow-sm`}
           title="Câu hỏi được tạo bởi AI"
         >
-          <Icons.Sparkles size={12} className="text-indigo-500" /> Nguồn: AI
+          <Icons.Sparkles size={11} className="text-indigo-500 shrink-0" />
+          <span className="hidden sm:inline">Nguồn: </span>AI
         </span>
       ) : (
         <span
-          className={`${displayClass} text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 bg-slate-100 text-slate-600 border border-slate-200 shadow-sm`}
+          className={`${displayClass} shrink-0 whitespace-nowrap text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 bg-slate-100 text-slate-600 border border-slate-200 shadow-sm`}
           title="Trích xuất từ Bộ thẻ"
         >
-          <Icons.Layers size={12} className="text-slate-400" /> Nguồn: Thẻ gốc
+          <Icons.Layers size={11} className="text-slate-400 shrink-0" />
+          <span className="hidden sm:inline">Nguồn: </span>Thẻ gốc
         </span>
       )}
 
       {showAmmo && queueLength > 0 && (
         <span
-          className={`${displayClass} text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 shadow-sm bg-blue-50 text-blue-600 border border-blue-200`}
+          className={`${displayClass} shrink-0 whitespace-nowrap text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 shadow-sm bg-blue-50 text-blue-600 border border-blue-200 tabular-nums`}
           title={`Đã nạp sẵn ${queueLength} câu`}
         >
-          <Icons.Database size={12} className="text-blue-500" /> {ammoLabel}: {queueLength}
+          <Icons.Database size={11} className="text-blue-500 shrink-0" />
+          <span className="hidden sm:inline">{ammoLabel}: </span>
+          {queueLength}
         </span>
       )}
 
       {aiWaitTime > 0 && (
         <span
-          className={`${displayClass} text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 shadow-sm bg-indigo-50 text-indigo-600 border border-indigo-200 animate-pulse`}
+          className={`${displayClass} shrink-0 whitespace-nowrap text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 shadow-sm bg-indigo-50 text-indigo-600 border border-indigo-200 animate-pulse tabular-nums`}
           title="Thời gian chờ an toàn"
         >
-          <Icons.Clock size={12} className="text-indigo-500" /> {aiWaitTime}s
+          <Icons.Clock size={11} className="text-indigo-500 shrink-0" /> {aiWaitTime}s
         </span>
       )}
     </div>
@@ -305,7 +330,7 @@ export const SourceAndAmmoBadges = ({
 };
 
 // ============================================================================
-// 3. FOOTER ĐIỀU KHIỂN KẾT QUẢ & CHUYỂN CÂU (GAME RESULT FOOTER - CHUẨN VÀNG)
+// 3. FOOTER ĐIỀU KHIỂN KẾT QUẢ & CHUYỂN CÂU (GAME RESULT FOOTER - CHUẨN ĐA THIẾT BỊ)
 // ============================================================================
 export const GameResultFooter = ({
   isFinishedState = false,
@@ -330,13 +355,13 @@ export const GameResultFooter = ({
     : `bg-${mainColor}-600 hover:bg-${mainColor}-700`;
 
   return (
-    <div className="w-full p-3 sm:p-4 bg-white border-t border-gray-200 shrink-0 flex items-center justify-between z-40 pb-safe shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] relative">
-      {/* Nút Kết thúc (Bên trái) */}
+    <div className="game-play-footer w-full p-3 sm:p-4 bg-white border-t border-gray-200 shrink-0 flex items-center justify-between gap-2 sm:gap-3 z-40 pb-safe shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)]">
+      {/* Nút Kết thúc (Bên trái - Flex sạch chống chồng lấn trên màn hình 360px) */}
       {onRequestEnd && (
         <button
           type="button"
           onClick={onRequestEnd}
-          className="absolute left-2 sm:left-4 text-red-500 hover:text-red-700 font-bold text-xs flex items-center gap-1 transition-colors px-2 py-2 hover:bg-red-50 rounded-lg"
+          className="shrink-0 text-red-500 hover:text-red-700 font-bold text-xs flex items-center gap-1 transition-colors px-2 py-2 hover:bg-red-50 rounded-lg"
           title="Kết thúc"
         >
           <Icons.X size={16} /> <span className="hidden sm:inline">Kết thúc</span>
@@ -344,7 +369,7 @@ export const GameResultFooter = ({
       )}
 
       {/* Khu vực điều khiển chính (Căn giữa/phải) */}
-      <div className="flex-1 flex justify-center sm:justify-end max-w-md ml-auto">
+      <div className="flex-1 min-w-0 flex justify-center sm:justify-end max-w-md ml-auto">
         {customActionContent ? (
           customActionContent
         ) : isFinishedState ? (
@@ -354,7 +379,7 @@ export const GameResultFooter = ({
               <button
                 type="button"
                 onClick={onToggleResultPause}
-                className={`flex-1 py-3 sm:py-4 font-bold text-xs sm:text-sm rounded-xl border-2 transition-all flex items-center justify-center gap-1.5 sm:gap-2 ${
+                className={`game-play-footer-btn flex-1 py-3 sm:py-3.5 px-2 font-bold text-xs sm:text-sm rounded-xl border-2 transition-all flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap tabular-nums ${
                   isResultPaused
                     ? 'bg-yellow-50 text-yellow-700 border-yellow-300 shadow-inner'
                     : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50'
@@ -375,7 +400,7 @@ export const GameResultFooter = ({
               type="button"
               onClick={onNext}
               disabled={isGenerating || aiWaitTime > 0}
-              className={`flex-[2] py-3 sm:py-4 text-white font-bold text-sm sm:text-lg rounded-xl shadow-lg flex justify-center items-center gap-1.5 sm:gap-2 transition-transform ${
+              className={`game-play-footer-btn flex-[2] py-3 sm:py-3.5 px-3 text-white font-bold text-sm sm:text-base rounded-xl shadow-lg flex justify-center items-center gap-1.5 sm:gap-2 transition-transform ${
                 isGenerating || aiWaitTime > 0
                   ? 'bg-gray-400 opacity-70 cursor-not-allowed'
                   : `active:scale-95 ${nextBtnBg}`
@@ -388,7 +413,7 @@ export const GameResultFooter = ({
                 </>
               ) : (
                 <>
-                  {nextLabel} <Icons.ChevronRight size={20} className="sm:w-6 sm:h-6" />
+                  {nextLabel} <Icons.ChevronRight size={20} className="sm:w-5 sm:h-5" />
                 </>
               )}
             </button>
@@ -399,7 +424,7 @@ export const GameResultFooter = ({
               type="button"
               onClick={onSkip}
               disabled={aiWaitTime > 0 || isGenerating}
-              className={`w-full py-3 sm:py-4 bg-gray-100 text-gray-600 font-bold text-xs sm:text-sm rounded-xl hover:bg-gray-200 transition-all border border-gray-200 flex items-center justify-center gap-2 ${
+              className={`game-play-footer-btn w-full py-3 sm:py-3.5 bg-gray-100 text-gray-600 font-bold text-xs sm:text-sm rounded-xl hover:bg-gray-200 transition-all border border-gray-200 flex items-center justify-center gap-2 ${
                 aiWaitTime > 0 || isGenerating
                   ? 'opacity-50 cursor-not-allowed'
                   : 'active:scale-95'
@@ -442,11 +467,11 @@ export const GameSummaryScreen = ({
   }
 
   return (
-    <div className="w-full h-full bg-white rounded-2xl shadow-xl p-6 flex flex-col items-center justify-center text-center animate-in zoom-in border-2 border-gray-100">
+    <div className="w-full h-full bg-white rounded-2xl shadow-xl p-6 flex flex-col items-center justify-center text-center animate-in zoom-in border-2 border-gray-100 overflow-y-auto custom-scrollbar">
       <div
-        className={`w-24 h-24 rounded-full bg-${badgeColor}-100 text-${badgeColor}-500 flex items-center justify-center mb-4 shadow-inner border-4 border-${badgeColor}-200 animate-bounce`}
+        className={`w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-${badgeColor}-100 text-${badgeColor}-500 flex items-center justify-center mb-4 shadow-inner border-4 border-${badgeColor}-200 animate-bounce shrink-0`}
       >
-        <Icons.Award size={48} />
+        <Icons.Award size={44} />
       </div>
 
       <h2 className="text-2xl sm:text-3xl font-black text-gray-800 mb-1">
@@ -656,10 +681,17 @@ export const SourceModeSelector = ({
   const hasEnoughLocalCards = cardsCount >= minCards;
 
   const handleSelectAiSource = () => {
-    const hasKey =
-      localStorage.getItem('fc_gemini_api_key') ||
-      localStorage.getItem('fc_apikey') ||
-      localStorage.getItem('fc_apikey_pool');
+    let hasKey = '';
+    try {
+      hasKey =
+        localStorage.getItem('fc_gemini_api_key') ||
+        localStorage.getItem('fc_apikey') ||
+        localStorage.getItem('fc_paid_apikey') ||
+        localStorage.getItem('fc_apikey_pool') ||
+        '';
+    } catch {
+      hasKey = '';
+    }
     if (!hasKey && onMissingKey) {
       onMissingKey();
       return;
