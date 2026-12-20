@@ -1,0 +1,578 @@
+// ============================================================================
+// FILE: src/engines/ai/aiWordGamesEngine.js
+// NGUỒN GỐC: Tầng 3 (Engines/AI) — Giải phẫu src/engines/gameAiEngine.js
+// PHIÊN BẢN: Ver 1.0
+// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 09:30 (GMT+7)
+// NHIỆM VỤ: Cụm 3 động cơ AI chuyên trách cho nhóm Mini-Games Ngữ cảnh & Từ vựng:
+//           1. `aiDistort`: Sinh lỗi sai tự nhiên cho Spot Mistake (Word/Sentence)
+//              kèm tự phục hồi khớp vật lý `wrongWord` và Gatekeeper ngôn ngữ.
+//           2. `aiGetNoise`: Sinh từ/chữ nhiễu cho Scramble Hard Mode kèm bộ lọc
+//              trùng lặp đa tầng EN/ZH.
+//           3. `aiMask`: Sinh câu đục lỗ Cloze Test (3 chiến lược Collocations /
+//              Grammar / Paraphrasing) kèm tự chuẩn hóa `[__________]` & Gatekeeper.
+//           (3 named exports sạch Knip & tsc, 0 export default thừa, Cycle-free DAG).
+// ============================================================================
+
+import { callGeminiApi } from '../../services/geminiApi.js';
+import { IoeDataEngine } from '../pedagogyEngine.js';
+import {
+  EDGE_PUNCTUATION_REGEX,
+  normalizeCompareKey,
+  normalizeLevelKey,
+  normalizeTopic,
+  resolveForeignLang,
+  hasEnglishLanguageLeak,
+  hasChineseLeak,
+  safeParseGeminiResult,
+  getLevelContext,
+  getFuzzyMicroPrompt
+} from './aiLanguageGuard.js';
+
+/** @type {any} */
+const SafeIoeDataEngine = IoeDataEngine;
+
+// ============================================================================
+// 1. ĐỘNG CƠ TẠO LỖI SAI TRỰC TUYẾN (SPOT MISTAKE) + GATEKEEPER HẬU KIỂM
+// ============================================================================
+
+/**
+ * Tạo 1 lỗi chính tả/hình thái từ hoặc lỗi ngữ pháp/ngữ cảnh tinh vi trong câu
+ * bằng Gemini AI kèm Gatekeeper kiểm định tồn tại vật lý và rò rỉ ngôn ngữ.
+ *
+ * @param {string} text
+ * @param {string} lang
+ * @param {string} type
+ * @param {string} apiKey
+ * @param {any} [level='']
+ * @param {any} [topic='']
+ * @param {any} [card=null]
+ * @returns {Promise<Record<string, any> | null>}
+ */
+export const aiDistort = async (
+  text,
+  lang,
+  type,
+  apiKey,
+  level = '',
+  topic = '',
+  card = null
+) => {
+  const cleanText = String(text || '').trim();
+  if (!cleanText) return null;
+
+  const safeLang = resolveForeignLang(
+    { language: card?.language, term: cleanText || card?.term },
+    lang,
+    level
+  );
+  const safeTopic = normalizeTopic(topic);
+  const mappedLevel = normalizeLevelKey(level, safeLang);
+  const levelContext = getLevelContext(mappedLevel, false, safeLang);
+  const langStr = safeLang === 'zh' ? 'Tiếng Trung' : 'Tiếng Anh';
+
+  let prompt = '';
+  /** @type {Record<string, any>} */
+  let schema = {};
+
+  let microPrompt = '';
+  if (card) {
+    if (card.grammar_type) {
+      const mp = getFuzzyMicroPrompt(card, 'spot_mistake');
+      if (mp) microPrompt = '\n[MỤC TIÊU NGỮ PHÁP ĐẶC BIỆT]: ' + mp + '\n';
+    } else {
+      microPrompt =
+        '\n[CHẨN ĐOÁN NGỮ PHÁP]: Phân tích cấu trúc cốt lõi (liên từ, giới từ, trật tự từ). Bẻ gãy chính cấu trúc đó thay vì chỉ sai từ vựng.\n';
+    }
+  }
+
+  let injectedRule = '';
+  if (SafeIoeDataEngine && typeof SafeIoeDataEngine.getMicroTierDistortionRule === 'function') {
+    const targetLang = safeLang === 'zh' ? 'Chinese' : 'English';
+    const dataMode = type === 'word' ? 'vocab' : 'sentence';
+    const ruleStr = SafeIoeDataEngine.getMicroTierDistortionRule(
+      targetLang,
+      dataMode,
+      mappedLevel,
+      safeTopic
+    );
+    if (ruleStr) injectedRule = '\n[ĐỊNH HƯỚNG BÓP MÉO]: ' + ruleStr;
+  }
+
+  if (type === 'word') {
+    prompt = `Ngữ cảnh: "${cleanText}". Ngôn ngữ: ${langStr}.\n`;
+    prompt += `[NHIỆM VỤ]: Tạo 1 lỗi chính tả/hình thái từ tự nhiên.` + microPrompt + injectedRule;
+    prompt +=
+      `\n[CẤU TRÚC]: Trả về 1 từ duy nhất khác từ gốc. Phần giải thích (explanation) viết bằng Tiếng Việt.` +
+      levelContext;
+    schema = {
+      type: 'OBJECT',
+      properties: {
+        wrongWord: { type: 'STRING', description: 'THE SINGLE INCORRECT WORD.' },
+        explanation: { type: 'STRING', description: 'Brief explanation in Vietnamese.' }
+      },
+      required: ['wrongWord', 'explanation']
+    };
+  } else {
+    const examples =
+      safeLang === 'zh'
+        ? `[Ý TƯỞNG BẺ GÃY]: Sai đại từ/giới tính/thì, Đổi tính từ trái nghĩa, Sai trợ từ (的/得/地)/lượng từ, Thay cụm từ biểu cảm, Nhét chữ rác.`
+        : `[Ý TƯỞNG BẺ GÃY]: Sai thì/đại từ, Tính từ trái nghĩa, Đảo lộn trật tự cụm cố định, Thêm mạo từ/giới từ thừa.`;
+
+    prompt = `Ngữ cảnh: "${cleanText}". Ngôn ngữ: ${langStr}.\n`;
+    prompt += `[NHIỆM VỤ]: Tạo 1 lỗi sai tinh vi (ngữ pháp/ngữ cảnh) trong câu bằng cách THAY THẾ hoặc THÊM TỪ.\n`;
+    prompt += `${examples}\n`;
+    prompt +=
+      `[TRẢ VỀ]: 'wrongWord' phải là sub-string tồn tại vật lý trong 'wrongSentence'. 'explanation' viết bằng Tiếng Việt.` +
+      microPrompt +
+      injectedRule +
+      levelContext;
+    schema = {
+      type: 'OBJECT',
+      properties: {
+        wrongSentence: {
+          type: 'STRING',
+          description: 'THE FULL SENTENCE CONTAINING THE MISTAKE.'
+        },
+        wrongWord: {
+          type: 'STRING',
+          description:
+            'THE EXACT SUBSTRING THAT IS WRONG (Must physically exist in wrongSentence).'
+        },
+        correction: {
+          type: 'STRING',
+          description: 'THE CORRECT WORD OR PHRASE TO REPLACE THE MISTAKE.'
+        },
+        explanation: { type: 'STRING', description: 'Explanation in Vietnamese.' }
+      },
+      required: ['wrongSentence', 'wrongWord', 'correction', 'explanation']
+    };
+  }
+
+  // Giữ nguyên lan truyền lỗi mạng / GLOBAL_PAUSE lên tầng gọi
+  const res = await callGeminiApi(prompt, schema, apiKey);
+  const parsed = safeParseGeminiResult(res);
+  if (!parsed) return null;
+
+  // GATEKEEPER HẬU KIỂM CHO AI_DISTORT
+  if (type === 'word') {
+    const wrongWord = String(parsed.wrongWord || '').trim();
+    const explanation = String(parsed.explanation || '').trim();
+
+    if (!wrongWord || normalizeCompareKey(wrongWord) === normalizeCompareKey(cleanText)) {
+      console.warn('[Gatekeeper:ai_distort] Từ bóp méo rỗng hoặc trùng từ gốc:', wrongWord);
+      return null;
+    }
+    if (safeLang === 'zh' && hasChineseLeak(wrongWord, cleanText)) {
+      console.warn('[Gatekeeper:ai_distort] Rò rỉ Pinyin/Latin ở chế độ từ:', wrongWord);
+      return null;
+    }
+    if (safeLang === 'en' && hasEnglishLanguageLeak(wrongWord)) {
+      console.warn('[Gatekeeper:ai_distort] Rò rỉ IPA/ngôn ngữ ở chế độ từ:', wrongWord);
+      return null;
+    }
+
+    return {
+      ...parsed,
+      wrongWord,
+      explanation: explanation || 'Lỗi chính tả/hình thái từ.'
+    };
+  }
+
+  const wrongSentence = String(parsed.wrongSentence || '').trim();
+  const rawWrongWord = String(parsed.wrongWord || '').trim();
+  const correction = String(parsed.correction || '').trim();
+  const explanation = String(parsed.explanation || '').trim();
+
+  if (!wrongSentence || !rawWrongWord) {
+    console.warn('[Gatekeeper:ai_distort] Thiếu wrongSentence hoặc wrongWord.');
+    return null;
+  }
+
+  if (normalizeCompareKey(wrongSentence) === normalizeCompareKey(cleanText)) {
+    console.warn('[Gatekeeper:ai_distort] Câu trả về không có thay đổi so với câu gốc.');
+    return null;
+  }
+
+  // Tự phục hồi độ khớp hoa/thường để đảm bảo wrongWord luôn tồn tại vật lý trong wrongSentence
+  let exactWrongWord = rawWrongWord;
+  if (!wrongSentence.includes(exactWrongWord)) {
+    const lowerIdx = wrongSentence.toLowerCase().indexOf(exactWrongWord.toLowerCase());
+    if (lowerIdx !== -1) {
+      exactWrongWord = wrongSentence.slice(lowerIdx, lowerIdx + exactWrongWord.length);
+    } else {
+      console.warn(
+        '[Gatekeeper:ai_distort] wrongWord không tồn tại vật lý trong wrongSentence:',
+        rawWrongWord
+      );
+      return null;
+    }
+  }
+
+  if (correction && normalizeCompareKey(exactWrongWord) === normalizeCompareKey(correction)) {
+    console.warn('[Gatekeeper:ai_distort] wrongWord trùng khớp với correction:', exactWrongWord);
+    return null;
+  }
+
+  if (safeLang === 'zh' && hasChineseLeak(wrongSentence, cleanText)) {
+    console.warn('[Gatekeeper:ai_distort] Rò rỉ Pinyin/Latin trong câu sai:', wrongSentence);
+    return null;
+  }
+  if (safeLang === 'en' && hasEnglishLanguageLeak(wrongSentence)) {
+    console.warn('[Gatekeeper:ai_distort] Rò rỉ IPA/ngôn ngữ trong câu sai:', wrongSentence);
+    return null;
+  }
+
+  return {
+    ...parsed,
+    wrongSentence,
+    wrongWord: exactWrongWord,
+    correction,
+    explanation: explanation || 'Lỗi ngữ pháp hoặc ngữ cảnh trong câu.'
+  };
+};
+
+// ============================================================================
+// 2. ĐỘNG CƠ SINH RÁC TRỰC TUYẾN (SCRAMBLE NOISE) + GATEKEEPER HẬU KIỂM
+// ============================================================================
+
+/**
+ * Sinh các chữ cái / chữ Hán / từ vựng nhiễu cho chế độ Hard Mode của Scramble
+ * kèm Gatekeeper chặn rò rỉ ngôn ngữ và trùng token với văn bản gốc.
+ *
+ * @param {string} correctText
+ * @param {string} lang
+ * @param {string} type
+ * @param {string} apiKey
+ * @param {number} [count=2]
+ * @param {any} [level='']
+ * @param {any} [topic='']
+ * @param {any} [card=null]
+ * @returns {Promise<string[]>}
+ */
+export const aiGetNoise = async (
+  correctText,
+  lang,
+  type,
+  apiKey,
+  count = 2,
+  level = '',
+  topic = '',
+  card = null
+) => {
+  const cleanText = String(correctText || '').trim();
+  if (!cleanText) return [];
+
+  const safeCount = Math.max(1, Number(count) || 2);
+  const safeLang = resolveForeignLang(
+    { language: card?.language, term: cleanText || card?.term },
+    lang,
+    level
+  );
+  const safeTopic = normalizeTopic(topic);
+  const mappedLevel = normalizeLevelKey(level, safeLang);
+
+  let prompt = '';
+  let microPrompt = '';
+  if (card) {
+    if (card.grammar_type) {
+      const mp = getFuzzyMicroPrompt(card, 'scramble');
+      if (mp) microPrompt = '\n[TARGET GRAMMAR]: ' + mp + '\n';
+    } else {
+      microPrompt =
+        '\n[CHẨN ĐOÁN NGỮ PHÁP]: Phân tích cấu trúc cốt lõi. Sinh từ rác có thể phá vỡ cấu trúc đó (VD: thừa giới từ, sai liên từ).\n';
+    }
+  }
+
+  if (type === 'word') {
+    if (safeLang === 'zh') {
+      prompt = `[NHIỆM VỤ]: Tạo ${safeCount} chữ Hán đơn ngẫu nhiên (cùng bộ thủ hoặc đồng âm, KHÔNG nằm trong từ gốc) với từ gốc: "${cleanText}" để làm nhiễu. CHỈ TRẢ VỀ CHỮ HÁN. BẮT BUỘC Raw UTF-8.`;
+    } else {
+      prompt = `[NHIỆM VỤ]: Tạo ${safeCount} chữ cái in thường (a-z) ngẫu nhiên làm nhiễu cho từ gốc: "${cleanText}".`;
+    }
+  } else {
+    const langStr = safeLang === 'zh' ? 'Tiếng Trung' : 'Tiếng Anh';
+    prompt = `Ngữ cảnh: "${cleanText}". Ngôn ngữ: ${langStr}.\n`;
+    prompt += `[NHIỆM VỤ]: Tạo ${safeCount} từ vựng rác làm nhiễu (KHÔNG trùng với các từ đã có trong câu gốc).\n`;
+    prompt += `[CHIẾN LƯỢC]: CÙNG TỪ LOẠI với các từ trong câu nhưng sai ngữ cảnh, để khi ghép vào sẽ tạo lỗi ngữ pháp.\n\n`;
+    if (safeLang === 'zh') prompt += `BẮT BUỘC Raw UTF-8, không dùng \\uXXXX.\n`;
+  }
+
+  let injectedRule = '';
+  if (SafeIoeDataEngine && typeof SafeIoeDataEngine.getMicroTierNoiseRule === 'function') {
+    const targetLang = safeLang === 'zh' ? 'Chinese' : 'English';
+    const dataMode = type === 'sentence' ? 'sentence' : 'vocab';
+    const ruleStr = SafeIoeDataEngine.getMicroTierNoiseRule(
+      targetLang,
+      dataMode,
+      mappedLevel,
+      safeTopic
+    );
+    if (ruleStr) injectedRule = '\n[ĐỊNH HƯỚNG RÁC]: ' + ruleStr;
+  }
+
+  prompt += microPrompt;
+  prompt += injectedRule;
+  prompt += getLevelContext(mappedLevel, false, safeLang);
+
+  const schema = {
+    type: 'OBJECT',
+    properties: {
+      noise: {
+        type: 'ARRAY',
+        items: { type: 'STRING' },
+        description: 'ARRAY OF RANDOM OR MISLEADING WORDS/CHARACTERS.'
+      }
+    },
+    required: ['noise']
+  };
+
+  const res = await callGeminiApi(prompt, schema, apiKey);
+  const parsed = safeParseGeminiResult(res);
+  const rawNoise = Array.isArray(parsed?.noise) ? parsed.noise : [];
+
+  // GATEKEEPER HẬU KIỂM CHO AI_GETNOISE
+  const normalizedSource = normalizeCompareKey(cleanText);
+  /** @type {Set<string>} */
+  const existingTokenSet = new Set();
+
+  if (safeLang === 'zh') {
+    Array.from(cleanText).forEach((ch) => {
+      const cleaned = normalizeCompareKey(ch.replace(EDGE_PUNCTUATION_REGEX, ''));
+      if (cleaned) existingTokenSet.add(cleaned);
+    });
+    cleanText.split(/\s+/).forEach((seg) => {
+      const cleaned = normalizeCompareKey(seg.replace(EDGE_PUNCTUATION_REGEX, ''));
+      if (cleaned) existingTokenSet.add(cleaned);
+    });
+  } else if (type === 'word') {
+    Array.from(cleanText).forEach((ch) => {
+      const cleaned = normalizeCompareKey(ch);
+      if (cleaned) existingTokenSet.add(cleaned);
+    });
+  } else {
+    cleanText.split(/\s+/).forEach((word) => {
+      const cleaned = normalizeCompareKey(word.replace(EDGE_PUNCTUATION_REGEX, ''));
+      if (cleaned) existingTokenSet.add(cleaned);
+    });
+  }
+
+  /** @type {Set<string>} */
+  const seenNoise = new Set();
+  /** @type {string[]} */
+  const validNoise = [];
+
+  for (const item of rawNoise) {
+    if (validNoise.length >= safeCount) break;
+    let token = item !== null && item !== undefined ? String(item).trim() : '';
+    if (!token) continue;
+
+    if (safeLang === 'zh') {
+      if (hasChineseLeak(token, cleanText)) continue;
+      if (type === 'word' && Array.from(token).length !== 1) continue;
+    } else if (type === 'word') {
+      token = token.toLowerCase();
+      if (!/^[a-z]$/.test(token)) continue;
+    } else if (hasEnglishLanguageLeak(token)) {
+      continue;
+    }
+
+    const stripped = token.replace(EDGE_PUNCTUATION_REGEX, '') || token;
+    const tokenKey = normalizeCompareKey(stripped);
+    if (!tokenKey) continue;
+
+    if (existingTokenSet.has(tokenKey) || seenNoise.has(tokenKey)) continue;
+    if (safeLang === 'zh' && type !== 'word' && normalizedSource.includes(tokenKey)) {
+      continue;
+    }
+
+    seenNoise.add(tokenKey);
+    validNoise.push(token);
+  }
+
+  return validNoise.slice(0, safeCount);
+};
+
+// ============================================================================
+// 3. ĐỘNG CƠ ĐỤC LỖ TRỰC TUYẾN (CLOZE MASK) + TỰ PHỤC HỒI & GATEKEEPER HẬU KIỂM
+// ============================================================================
+
+/**
+ * Đục lỗ một từ trọng tâm trong câu và sinh 3 phương án nhiễu cho FillBlank
+ * (3 chiến lược: Collocations / Grammar & Cohesion / Paraphrasing) kèm tự chuẩn hóa
+ * `[__________]` và Gatekeeper kiểm định ngôn ngữ + khử trùng lặp.
+ *
+ * @param {string} text
+ * @param {string} hintFallback
+ * @param {string} lang
+ * @param {string} apiKey
+ * @param {any} [level='']
+ * @param {any} [topic='']
+ * @param {any} [card=null]
+ * @returns {Promise<Record<string, any> | null>}
+ */
+export const aiMask = async (
+  text,
+  hintFallback,
+  lang,
+  apiKey,
+  level = '',
+  topic = '',
+  card = null
+) => {
+  const cleanText = String(text || '').trim();
+  if (!cleanText) return null;
+
+  const safeLang = resolveForeignLang(
+    { language: card?.language, term: cleanText || card?.term },
+    lang,
+    level
+  );
+  const safeTopic = normalizeTopic(topic);
+  const mappedLevel = normalizeLevelKey(level, safeLang);
+  const targetLang = safeLang === 'zh' ? 'Chinese' : 'English';
+  const langName = safeLang === 'zh' ? 'Tiếng Trung' : 'Tiếng Anh';
+
+  const rand = Math.floor(Math.random() * 100);
+  let strategy = 1;
+  if (rand >= 35 && rand < 70) strategy = 2;
+  else if (rand >= 70) strategy = 3;
+
+  let microPrompt = '';
+  if (card) {
+    if (card.grammar_type) {
+      const mp = getFuzzyMicroPrompt(card, 'fill_blank');
+      if (mp) {
+        microPrompt = '\n[TARGET GRAMMAR]: ' + mp + '\n';
+        strategy = 2;
+      }
+    } else {
+      microPrompt =
+        '\n[CHẨN ĐOÁN NGỮ PHÁP]: Ưu tiên đục lỗ vị trí ngữ pháp then chốt (liên từ, giới từ, bổ ngữ) thay vì đục lỗ danh/động từ thông thường.\n';
+    }
+  }
+
+  let prompt = `[SYSTEM]: CLOZE TEST GENERATOR.\n`;
+  prompt += `[NHIỆM VỤ]: Tạo câu hỏi ĐIỀN TỪ VÀO CHỖ TRỐNG từ gốc: "${cleanText}". Nghĩa tham khảo: "${
+    hintFallback || ''
+  }". Ngôn ngữ đích: ${langName}.\n\n`;
+
+  if (strategy === 1) {
+    prompt += `[CHIẾN LƯỢC 1: COLLOCATIONS]\n`;
+    prompt += `- Chỉ thị: Đục lỗ MỘT TỪ DUY NHẤT cấu thành nên một cụm từ cố định.\n`;
+    prompt += `- Nhiễu: 3 đáp án nhiễu CÙNG TỪ LOẠI mà học viên dễ nhầm do thói quen dịch word-by-word.\n`;
+    prompt += `- Gợi ý (hint): Dịch nghĩa ngắn gọn của TỪ BỊ ĐỤC LỖ sang tiếng Việt.\n`;
+  } else if (strategy === 2) {
+    prompt += `[CHIẾN LƯỢC 2: GRAMMAR & COHESION]\n`;
+    prompt += `- Chỉ thị: Đục lỗ vị trí ngữ pháp (Giới từ, Mạo từ, Đại từ, Từ nối, Chia thì).\n`;
+    prompt += `- Nhiễu: 3 đáp án nhiễu CÙNG TỪ LOẠI nhưng sai logic/cấu trúc.\n`;
+    prompt += `- Gợi ý (hint): Giải thích ngắn gọn bằng Tiếng Việt tại sao dùng từ này (VD: "Đi với danh từ X").\n`;
+  } else {
+    prompt += `[CHIẾN LƯỢC 3: PARAPHRASING]\n`;
+    prompt += `- Chỉ thị: Đục lỗ Tính từ, Động từ, hoặc Danh từ cốt lõi.\n`;
+    prompt += `- Nhiễu: 3 từ hợp lệ ngữ pháp nhưng sai ý nghĩa ngữ cảnh.\n`;
+    prompt += `- Gợi ý (hint): KHÔNG DỊCH TIẾNG VIỆT. Viết lại (paraphrase) từ bị đục bằng từ đồng nghĩa (synonyms) BẰNG CHÍNH NGÔN NGỮ ĐÍCH (${langName}).\n`;
+  }
+
+  prompt += `\n[QUY TẮC ĐỤC LỖ]:\n`;
+  prompt += `- Thay thế từ bị đục bằng CHÍNH XÁC: "[__________]" (10 dấu gạch dưới).\n`;
+  prompt += `- Giữ nguyên dấu câu xung quanh.\n`;
+  if (safeLang === 'zh') prompt += `- ABSOLUTELY NO UNICODE ESCAPING. Return raw UTF-8.\n`;
+
+  let injectedRule = '';
+  if (SafeIoeDataEngine && typeof SafeIoeDataEngine.getMicroTierClozeRule === 'function') {
+    const dataMode = 'sentence';
+    const ruleStr = SafeIoeDataEngine.getMicroTierClozeRule(
+      targetLang,
+      dataMode,
+      mappedLevel,
+      safeTopic
+    );
+    if (ruleStr) injectedRule = '\n[ĐỊNH HƯỚNG BỔ SUNG]: ' + ruleStr;
+  }
+
+  prompt += microPrompt;
+  prompt += injectedRule;
+  prompt += getLevelContext(mappedLevel, false, safeLang);
+
+  const schema = {
+    type: 'OBJECT',
+    properties: {
+      displaySentence: {
+        type: 'STRING',
+        description:
+          'THE SENTENCE WITH EXACTLY 10 UNDERSCORES [__________] REPLACING THE TARGET WORD.'
+      },
+      targetWord: {
+        type: 'STRING',
+        description: 'THE EXACT CORRECT WORD REMOVED FROM THE SENTENCE.'
+      },
+      distractors: {
+        type: 'ARRAY',
+        items: { type: 'STRING' },
+        description: 'ARRAY OF 3 WRONG OPTIONS. MUST BE REAL WORDS.'
+      },
+      hint: { type: 'STRING', description: 'Hint in Vietnamese or paraphrased target language.' }
+    },
+    required: ['displaySentence', 'targetWord', 'distractors', 'hint']
+  };
+
+  const res = await callGeminiApi(prompt, schema, apiKey);
+  const parsed = safeParseGeminiResult(res);
+  if (!parsed) return null;
+
+  // TỰ PHỤC HỒI & GATEKEEPER HẬU KIỂM CHO AI_MASK
+  let displaySentence = String(parsed.displaySentence || '').trim();
+  displaySentence = displaySentence.replace(/\[[\s_]{3,}\]/g, '[__________]');
+  if (!displaySentence.includes('[__________]') && /_{4,}/.test(displaySentence)) {
+    displaySentence = displaySentence.replace(/_{4,}/, '[__________]');
+  }
+
+  const targetWord = String(parsed.targetWord || '').trim();
+  const hint = String(parsed.hint || '').trim() || String(hintFallback || '').trim();
+
+  if (!displaySentence || !displaySentence.includes('[__________]') || !targetWord) {
+    console.warn(
+      '[Gatekeeper:ai_mask] Câu đục lỗ thiếu [__________] hoặc rỗng targetWord:',
+      displaySentence
+    );
+    return null;
+  }
+
+  if (safeLang === 'zh' && hasChineseLeak(targetWord, cleanText)) {
+    console.warn('[Gatekeeper:ai_mask] targetWord Tiếng Trung rò rỉ Pinyin/Latin:', targetWord);
+    return null;
+  }
+  if (safeLang === 'en' && hasEnglishLanguageLeak(targetWord)) {
+    console.warn('[Gatekeeper:ai_mask] targetWord Tiếng Anh rò rỉ IPA/ngôn ngữ:', targetWord);
+    return null;
+  }
+
+  const rawDistractors = Array.isArray(parsed.distractors) ? parsed.distractors : [];
+  /** @type {Set<string>} */
+  const seenKeys = new Set([normalizeCompareKey(targetWord)]);
+  /** @type {string[]} */
+  const validDistractors = [];
+
+  for (const item of rawDistractors) {
+    if (validDistractors.length >= 3) break;
+    const dist = item !== null && item !== undefined ? String(item).trim() : '';
+    if (!dist) continue;
+
+    if (safeLang === 'zh' && hasChineseLeak(dist, cleanText)) continue;
+    if (safeLang === 'en' && hasEnglishLanguageLeak(dist)) continue;
+
+    const distKey = normalizeCompareKey(dist);
+    if (!distKey || seenKeys.has(distKey)) continue;
+
+    seenKeys.add(distKey);
+    validDistractors.push(dist);
+  }
+
+  return {
+    ...parsed,
+    displaySentence,
+    targetWord,
+    distractors: validDistractors,
+    hint
+  };
+};

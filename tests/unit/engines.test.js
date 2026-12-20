@@ -1,25 +1,37 @@
 // ============================================================================
 // FILE: tests/unit/engines.test.js
 // NGUỒN GỐC: Bước 3A — Bộ Kiểm định Động cơ Sư phạm, Khảo thí & Trò chơi
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 19/12/2026 - 06:38 (GMT+7)
+// PHIÊN BẢN: Ver 1.4
+// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 22:12 (GMT+7)
 // NHIỆM VỤ: Tự động phát hiện và kiểm định toàn bộ tệp trong src/engines/**
-//           (bao gồm trọn cụm 6 mô-đun mới trong src/engines/offline/):
+//           (bao gồm trọn cụm 6 mô-đun trong src/engines/offline/, 3 mô-đun
+//           trong src/engines/ai/ và 3 mô-đun trong src/engines/factory/):
 //           (1) Smoke Load 100% module engines không lỗi cú pháp/import,
 //           (2) Vắc-xin Đa nhiệm Mảng (Multi-select Array Armor) cho IoeDataEngine,
 //           (3) Sinh Blueprint đầy đủ cho tất cả bộ đề chuẩn trong ExamProfiles,
 //           (4) Động cơ Game Ngoại tuyến (GameAlgoEngine / FallbackDataEngine),
-//           (5) Khởi tạo và hủy sạch bộ điều phối QueueEngine không rò rỉ,
+//           (5) Khởi tạo và hủy sạch bộ điều phối QueueEngine không rò rỉ
+//               (gọi `_disarmZombieKiller()` giải phóng phong ấn & timer 1.5s),
 //           (6) Tách nghĩa Từ Vựng tối đa 2 nghĩa (`splitVocabMeanings` 7 ca biên),
 //               Two-Tier Same-Arity (`1-vs-1` & `2-vs-2`), Meaning-Atom Gatekeeper,
 //               bảo vệ Câu Văn và bảo toàn đủ 9 exports Facade `Ver 2.0`,
 //           (7) Kiến trúc `Deck-First Fallback` (hóa giải bẫy `needed + 4`),
 //               cứu hộ RAM Mirror 0ms cho Sổ tay nhỏ + Chốt 2.1 + chống Homograph,
 //               `resolveEnrichedAnchorCard` / `inferDeckLevelSet` bất biến,
-//               `OddOneOut` Deck-First và `Dual-Signature O(9)` Pure Read-Only.
+//               `OddOneOut` Deck-First và `Dual-Signature O(9)` Pure Read-Only,
+//           (8) Kiểm định Chiến dịch Trắc Nghiệm AI & Giải phẫu `ai/*` + `factory/*`:
+//               - Toàn vẹn nạp module & hợp đồng Facade `GameAiEngine Ver 2.0`
+//                 và `AiFactoryEngine Ver 2.0` (đủ 6 named/default exports),
+//               - Tường lửa ngôn ngữ 2 chiều EN/ZH/VI, nhận diện 4 tầng,
+//                 bảo toàn Tiếng Việt có dấu sắc/huyền & không dấu, chặn Pinyin
+//                 độc quyền (thanh 1/3/ü) + Pinyin ghép dính thanh 2/4,
+//               - Khóa `Same-Arity`, chống đồng nghĩa 2 chiều, cân bằng câu văn
+//                 ±25% và kích hoạt `hardMode` trên Prompt + JSON Schema AI Thuần,
+//               - Xác minh vá trọn bẫy `args[8]` (`hardMode`) trên named export
+//                 `forgeContext` và truyền thông xuống `_executeForgeCall`.
 // ============================================================================
 
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import * as HelpersModule from '@/utils/helpers';
 import {
   setMasterDataCache,
@@ -42,10 +54,36 @@ import {
   resolveEnrichedAnchorCard,
   inferDeckLevelSet
 } from '@/engines/offline/offlineMasterPool';
+import GameAiDefault, { GameAiEngine } from '@/engines/gameAiEngine';
+import {
+  resolveForeignLang,
+  normalizeLevelKey,
+  normalizeTopic,
+  hasChineseLeak,
+  hasEnglishLanguageLeak,
+  hasVietnameseMeaningLeak,
+  countForeignUnits,
+  detectEnglishCasingStyle,
+  extractEndingPunctuation
+} from '@/engines/ai/aiLanguageGuard';
+import AiFactoryDefault, {
+  AiFactoryEngine,
+  batchEnrich,
+  getHistoryPrompt,
+  forgeBaseCard,
+  forgeMatrix,
+  forgeContext
+} from '@/engines/aiFactory';
+import {
+  normalizeForgeLang,
+  resolvePosThreshold,
+  buildSafeFactoryImage
+} from '@/engines/factory/aiFactoryUtils';
+import { buildForgeSystemPrompt } from '@/engines/factory/aiFactoryPrompts';
+import { getForgeMasterSchema } from '@/engines/factory/aiFactorySchemas';
 
 // Tự động phát hiện toàn bộ tệp Engine bất kể cấu trúc thư mục con trong src/engines/
 const engineLoaders = import.meta.glob('../../src/engines/**/*.{js,jsx}');
-
 const loadedModules = new Map();
 const loadErrors = [];
 
@@ -96,11 +134,17 @@ describe('Tầng Engines — Kiểm định Toàn diện src/engines/**', () => 
   // 1. KIỂM ĐỊNH TOÀN VẸN NẠP MODULE (ENGINE INTEGRITY SMOKE)
   // --------------------------------------------------------------------------
   describe('1. Toàn vẹn Nạp Module (Zero Load/Import Errors)', () => {
-    it('phát hiện được toàn bộ tệp trong src/engines/** (kể cả offline/) và nạp 100% không lỗi', () => {
+    it('phát hiện được toàn bộ tệp trong src/engines/** (kể cả offline/, ai/, factory/) và nạp 100% không lỗi', () => {
       const discoveredPaths = Object.keys(engineLoaders);
       expect(discoveredPaths.length).toBeGreaterThan(0);
       expect(discoveredPaths.some((p) => p.includes('/offline/offlineMasterPool.js'))).toBe(true);
       expect(discoveredPaths.some((p) => p.includes('/offline/offlineOptionsEngine.js'))).toBe(true);
+      expect(discoveredPaths.some((p) => p.includes('/ai/aiLanguageGuard.js'))).toBe(true);
+      expect(discoveredPaths.some((p) => p.includes('/ai/aiQuizOptionsEngine.js'))).toBe(true);
+      expect(discoveredPaths.some((p) => p.includes('/ai/aiWordGamesEngine.js'))).toBe(true);
+      expect(discoveredPaths.some((p) => p.includes('/factory/aiFactoryUtils.js'))).toBe(true);
+      expect(discoveredPaths.some((p) => p.includes('/factory/aiFactoryPrompts.js'))).toBe(true);
+      expect(discoveredPaths.some((p) => p.includes('/factory/aiFactorySchemas.js'))).toBe(true);
       expect(loadErrors).toEqual([]);
     });
   });
@@ -323,17 +367,24 @@ describe('Tầng Engines — Kiểm định Toàn diện src/engines/**', () => 
       };
 
       const coordinator = QueueEngine.createQueueCoordinator(fakeFetchTask, 2);
-      expect(coordinator).toBeTruthy();
-      expect(typeof coordinator.destroy).toBe('function');
+      try {
+        expect(coordinator).toBeTruthy();
+        expect(typeof coordinator.destroy).toBe('function');
 
-      if (typeof coordinator.maintain === 'function') {
-        await Promise.race([
-          coordinator.maintain(true, 1000),
-          new Promise((r) => setTimeout(r, 1200))
-        ]);
+        if (typeof coordinator.maintain === 'function') {
+          await Promise.race([
+            coordinator.maintain(true, 1000),
+            new Promise((r) => setTimeout(r, 1200))
+          ]);
+        }
+
+        expect(() => coordinator.destroy()).not.toThrow();
+      } finally {
+        // Giải phóng ngay phong ấn Zombie Killer (1.5s) để không rò rỉ sang các Suite kế tiếp
+        if (typeof QueueEngine._disarmZombieKiller === 'function') {
+          QueueEngine._disarmZombieKiller();
+        }
       }
-
-      expect(() => coordinator.destroy()).not.toThrow();
     });
   });
 
@@ -494,6 +545,7 @@ describe('Tầng Engines — Kiểm định Toàn diện src/engines/**', () => 
         { term: '机场', definition: 'Sân bay', partOfSpeech: 'noun' },
         { term: '公共汽车', definition: 'Xe buýt', partOfSpeech: 'noun' }
       ];
+
       const fallbackOpts = OptionsEngine.offline_generateOptions(
         'Nghe hay, dễ nghe',
         smallMixedDeck,
@@ -512,6 +564,7 @@ describe('Tầng Engines — Kiểm định Toàn diện src/engines/**', () => 
         { term: '因为太忙，他没去参加会议。', definition: 'Vì quá bận, anh ấy không đi họp.' },
         { term: '虽然很累，但是我们都很开心。', definition: 'Tuy rất mệt, nhưng chúng tôi đều vui.' }
       ];
+
       const sentOpts = OptionsEngine.offline_generateOptions(
         'Nếu trời mưa, tôi sẽ ở nhà.',
         sentenceDeck,
@@ -671,7 +724,6 @@ describe('Tầng Engines — Kiểm định Toàn diện src/engines/**', () => 
           { term: 'procrastinate', definition: 'trì hoãn', partOfSpeech: 'verb' }
         ]
       });
-
       const sufficientDeck = [
         { term: 'cat', definition: 'mèo', partOfSpeech: 'noun' },
         { term: 'dog', definition: 'chó', partOfSpeech: 'noun' },
@@ -725,6 +777,207 @@ describe('Tầng Engines — Kiểm định Toàn diện src/engines/**', () => 
       const legacyPool = getMasterPool('en', 'vocab');
       expect(legacyPool.some((c) => c.term === 'sun')).toBe(true);
       expect(hasMasterDataCache('fc_master_data_en_vocab')).toBe(false);
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // 8. CHIẾN DỊCH TRẮC NGHIỆM AI & GIẢI PHẪU `ai/*` + `factory/*` (VER 2.0)
+  // --------------------------------------------------------------------------
+  describe('8. Giải phẫu GameAiEngine & AiFactoryEngine (Ver 2.0) + Same-Arity / hardMode / args[8]', () => {
+    beforeEach(() => {
+      // Bảo đảm Suite 8 độc lập tuyệt đối với trạng thái Zombie Killer của các Suite trước
+      const queueEngine = resolveEngineSymbol('QueueEngine');
+      if (queueEngine && typeof queueEngine._disarmZombieKiller === 'function') {
+        queueEngine._disarmZombieKiller();
+      }
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('8.1 bảo toàn 100% hợp đồng Facade của GameAiEngine (Ver 2.0) & AiFactoryEngine (Ver 2.0)', async () => {
+      // GameAiEngine Ver 2.0
+      expect(GameAiEngine).toBeTruthy();
+      expect(GameAiDefault).toBe(GameAiEngine);
+      expect(typeof GameAiEngine._getLevelContext).toBe('function');
+      expect(typeof GameAiEngine._getFuzzyMicroPrompt).toBe('function');
+      expect(typeof GameAiEngine.ai_distort).toBe('function');
+      expect(typeof GameAiEngine.ai_generateOptions).toBe('function');
+      expect(typeof GameAiEngine.ai_getNoise).toBe('function');
+      expect(typeof GameAiEngine.ai_mask).toBe('function');
+
+      // Gọi đầu vào rỗng không ném lỗi và không gọi mạng
+      const emptyOpts = await GameAiEngine.ai_generateOptions('', 'en', 'word', 'mock-key');
+      expect(emptyOpts).toEqual([]);
+
+      // AiFactoryEngine Ver 2.0 + 5 named exports
+      expect(AiFactoryEngine).toBeTruthy();
+      expect(AiFactoryDefault).toBe(AiFactoryEngine);
+      expect(typeof batchEnrich).toBe('function');
+      expect(typeof getHistoryPrompt).toBe('function');
+      expect(typeof forgeBaseCard).toBe('function');
+      expect(typeof forgeMatrix).toBe('function');
+      expect(typeof forgeContext).toBe('function');
+      expect(typeof AiFactoryEngine._buildSystemPrompt).toBe('function');
+      expect(typeof AiFactoryEngine._getMasterSchema).toBe('function');
+      expect(typeof AiFactoryEngine._executeForgeCall).toBe('function');
+    });
+
+    it('8.2 aiLanguageGuard.js: nhận diện 4 tầng, tường lửa 2 chiều EN/ZH/VI & đo hình thái/dấu câu', () => {
+      // Nhận diện ngôn ngữ 4 tầng
+      expect(resolveForeignLang({ term: 'apple' }, 'zh', 'en_level_1')).toBe('zh');
+      expect(resolveForeignLang({ term: 'apple', language: 'zh' }, '', 'en_level_1')).toBe('zh');
+      expect(resolveForeignLang({ term: 'apple' }, '', ['zh_level_2'])).toBe('zh');
+      expect(resolveForeignLang({ term: '你好' }, '', '')).toBe('zh');
+      expect(resolveForeignLang({ term: 'library' }, '', '')).toBe('en');
+
+      // Array Armor cấp độ & chủ đề
+      expect(normalizeLevelKey(['level_2_junior_basic', 'en_level_5'], 'en')).toBe('en_level_2');
+      expect(normalizeLevelKey([], 'zh')).toBe('zh_level_4');
+      expect(normalizeTopic(['Food', 'Travel', ''])).toBe('Food, Travel');
+
+      // Tường lửa Tiếng Trung (chặn Pinyin & Latin, giữ từ vay mượn hợp lệ có chữ Latin gốc)
+      expect(hasChineseLeak('苹果', '香蕉')).toBe(false);
+      expect(hasChineseLeak('píngguǒ', '香蕉')).toBe(true);
+      expect(hasChineseLeak('苹果 (píngguǒ)', '香蕉')).toBe(true);
+      expect(hasChineseLeak('T恤', 'T恤')).toBe(false);
+      expect(hasChineseLeak('T恤 (T xù)', 'T恤')).toBe(true);
+
+      // Tường lửa Tiếng Anh (chặn IPA/Việt/Hán, bảo toàn and/or, 24/7)
+      expect(hasEnglishLanguageLeak('beautiful')).toBe(false);
+      expect(hasEnglishLanguageLeak('and/or')).toBe(false);
+      expect(hasEnglishLanguageLeak('/ˈbjuː.tɪ.fəl/')).toBe(true);
+      expect(hasEnglishLanguageLeak('xinh đẹp')).toBe(true);
+
+      // Tường lửa nghĩa Tiếng Việt (Ver 1.1):
+      // - Bảo toàn 100% từ Tiếng Việt mang dấu sắc/huyền (`á à é è í ì ó ò ú ù`) & không dấu hợp lệ
+      expect(hasVietnameseMeaningLeak('quả táo', 'apple', 'en', 'word')).toBe(false);
+      expect(hasVietnameseMeaningLeak('con mèo', 'cat', 'en', 'word')).toBe(false);
+      expect(hasVietnameseMeaningLeak('bàn học', 'desk', 'en', 'word')).toBe(false);
+      expect(hasVietnameseMeaningLeak('nhà trường', 'school', 'en', 'word')).toBe(false);
+      expect(hasVietnameseMeaningLeak('Con voi', 'elephant', 'en', 'word')).toBe(false);
+      expect(hasVietnameseMeaningLeak('Hoa sen', 'lotus', 'en', 'word')).toBe(false);
+      // - Chặn triệt để Pinyin độc quyền (thanh 1/3/ü), Pinyin ghép dính thanh 2/4, Tiếng Anh & chữ Hán
+      expect(hasVietnameseMeaningLeak('píngguǒ', '苹果', 'zh', 'word')).toBe(true);
+      expect(hasVietnameseMeaningLeak('gāoxìng', '高兴', 'zh', 'word')).toBe(true);
+      expect(hasVietnameseMeaningLeak('nǚrén', '女人', 'zh', 'word')).toBe(true);
+      expect(hasVietnameseMeaningLeak('xuéxí', '学习', 'zh', 'word')).toBe(true);
+      expect(hasVietnameseMeaningLeak('shìjiè', '世界', 'zh', 'word')).toBe(true);
+      expect(hasVietnameseMeaningLeak('beautiful flower', 'apple', 'en', 'word')).toBe(true);
+      expect(hasVietnameseMeaningLeak('apple', 'apple', 'en', 'word')).toBe(true);
+      expect(hasVietnameseMeaningLeak('苹果', '苹果', 'zh', 'word')).toBe(true);
+
+      // Hình thái ngoại ngữ & dấu câu kết thúc (bao gồm CJK fullwidth)
+      expect(countForeignUnits('图书馆', 'zh')).toBe(3);
+      expect(countForeignUnits('red apple', 'en')).toBe(2);
+      expect(detectEnglishCasingStyle('NASA')).toBe('upper');
+      expect(detectEnglishCasingStyle('Library')).toBe('capitalized');
+      expect(detectEnglishCasingStyle('apple')).toBe('lower');
+      expect(extractEndingPunctuation('你去哪儿？')).toBe('?');
+      expect(extractEndingPunctuation('Tuyệt vời!')).toBe('!');
+      expect(extractEndingPunctuation('Tôi đang học bài.')).toBe('.');
+    });
+
+    it('8.3 aiFactoryPrompts & aiFactorySchemas: khóa Same-Arity, chống đồng nghĩa 2 chiều, ±25% & hardMode', () => {
+      // Prompt vocab_mcq Normal + hardMode = true
+      const vocabPromptHard = buildForgeSystemPrompt(
+        'context',
+        'vocab_mcq',
+        ['zh_level_3'],
+        'zh',
+        ['Travel'],
+        'vocab',
+        false,
+        true
+      );
+      expect(vocabPromptHard).toContain('SAME-ARITY LOCK (1-VS-1 / 2-VS-2)');
+      expect(vocabPromptHard).toContain('NO SYNONYM & NO MEANING-ATOM OVERLAP');
+      expect(vocabPromptHard).toContain('HARD MODE (BẪY CẤP ĐỘ CAO - ZH)');
+      expect(vocabPromptHard).toContain('TIẾNG VIỆT CÓ DẤU');
+
+      // Prompt grammar_mcq Reverse + hardMode = true
+      const sentPromptReverseHard = buildForgeSystemPrompt(
+        'context',
+        'grammar_mcq',
+        'en_level_5',
+        'en',
+        'School',
+        'sentence',
+        true,
+        true
+      );
+      expect(sentPromptReverseHard).toContain('LENGTH PARITY (±25%)');
+      expect(sentPromptReverseHard).toContain('REGISTER, PRONOUN & PUNCTUATION LOCK');
+      expect(sentPromptReverseHard).toContain('HARD MODE (BẪY CẤP ĐỘ CAO)');
+      expect(sentPromptReverseHard).toContain('TIẾNG ANH');
+
+      // Schema vocab_mcq khóa Same-Arity & hardMode trực tiếp trên description
+      const vocabSchemaHard = getForgeMasterSchema(
+        'context',
+        'vocab_mcq',
+        'vocab',
+        'en_level_4',
+        'en',
+        false,
+        true
+      );
+      expect(vocabSchemaHard?.properties?.options?.description).toContain('HARD MODE');
+      expect(
+        vocabSchemaHard?.properties?.options?.items?.properties?.text?.description
+      ).toContain('SAME-ARITY LOCK');
+
+      // Tiện ích nền tảng aiFactoryUtils: chuẩn hóa EN/ZH, ngưỡng POS & ảnh sạch không lọt chữ Hán
+      expect(normalizeForgeLang('vi')).toBe('en');
+      expect(normalizeForgeLang('cn')).toBe('zh');
+      expect(resolvePosThreshold('en_level_2')).toBe('20%');
+      expect(resolvePosThreshold(['zh_level_6'])).toBe('10%');
+      const zhImg = buildSafeFactoryImage('苹果', '苹果', 'zh', 'vocab');
+      expect(zhImg.image_keyword).toBe('');
+      expect(zhImg.image).toBe('');
+    });
+
+    it('8.4 vá trọn bẫy args[8] trên named export forgeContext & truyền hardMode xuống _executeForgeCall', async () => {
+      const execSpy = vi
+        .spyOn(AiFactoryEngine, '_executeForgeCall')
+        .mockResolvedValue({
+          parsed: {
+            term: 'apple',
+            definition: 'quả táo',
+            displaySentence: 'She eats an apple.',
+            options: [
+              { text: 'quả táo', isCorrect: true },
+              { text: 'quả chuối', isCorrect: false },
+              { text: 'quả cam', isCorrect: false },
+              { text: 'quả lê', isCorrect: false }
+            ],
+            image_keyword: 'fresh red apple on white plate',
+            explanation: 'Apple nghĩa là quả táo.',
+            cefr_level: 'A1'
+          },
+          tokenMetadata: null
+        });
+
+      const forged = await forgeContext(
+        'vocab_mcq',
+        'en_level_4',
+        'en',
+        'mock-api-key',
+        'Food',
+        '',
+        'vocab',
+        false,
+        true
+      );
+
+      expect(execSpy).toHaveBeenCalledTimes(1);
+      const callArgs = execSpy.mock.calls[0][0];
+      expect(callArgs.isReverse).toBe(false);
+      expect(callArgs.hardMode).toBe(true);
+      expect(forged._requestedIsReverse).toBe(false);
+      expect(forged._requestedHardMode).toBe(true);
+      expect(Array.isArray(forged.options)).toBe(true);
+      expect(forged.options).toHaveLength(4);
     });
   });
 });

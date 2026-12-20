@@ -1,18 +1,23 @@
 // ============================================================================
-// FILE 27d/114: src/engines/exam/examAiHydrator.js
-// NGUỒN GỐC: Tầng 3 - Sóng 4B-1 (Giải phẫu src/engines/exam/index.js Ver 1.4)
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 12/12/2026 - 06:06 (GMT+7)
+// FILE: src/engines/exam/examAiHydrator.js
+// NGUỒN GỐC: Tầng 3 (Engines/Exam) — Đường ống nạp & đúc câu hỏi Khảo thí / AI Thuần
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 11:35 (GMT+7)
 // NHIỆM VỤ: Mô-đun điều phối đường ống nạp & đúc câu hỏi bất đồng bộ
 //           (`executeHydrateQuestion`): đọc Kho đề Lai Offline (`FcDB`),
 //           ủy thác Luồng Đọc Hiểu sang `examPassageBuilder.js` (`16/16`
 //           thuộc tính), điều phối 3 khối AI (Legacy 2-Shot, Fast 1-Shot,
 //           7 dạng bài đặc thù), kiểm định cấu trúc & 3 tín hiệu ngôn ngữ,
 //           xáo trộn sạch bias nguồn và chuẩn hóa đầu ra Mini-Games.
-//           Nâng cấp Ver 1.1:
-//           - Diệt trọn 4/4 lỗi ts(2339) trên `PassageHydrateResult` dưới cấu
-//             hình `strictNullChecks: false` bằng phép kiểm tra cấu trúc
-//             `'result' in passageOutcome` & `'generatedData' in passageOutcome`.
+//           Nâng cấp Ver 1.2 (Đồng bộ Trắc Nghiệm AI Thuần & Khôi phục `hardMode`):
+//           1. Tính thống nhất `isHardMode = Boolean(safeMeta.hardMode || safeMeta.difficulty === 'hard')`.
+//           2. Nối thông `isHardMode` xuống `AiFactoryEngine.forgeContext(..., isReverse, isHardMode)`
+//              ở nhánh Fast 1-Shot (`vocab_mcq` / `grammar_mcq`) để chế độ Khó kích hoạt
+//              đầy đủ trên toàn tuyến `ai_pure`.
+//           3. Nối thông `isHardMode` xuống cả `ai_generateOptions` và nhánh bù
+//              `offline_generateOptions` ở khối Legacy 2-Shot & tái sử dụng cho `match_hard`.
+//           4. Bảo toàn 100% kiểm tra `'result' in passageOutcome` / `'generatedData' in passageOutcome`
+//              giữ sạch `0` lỗi `tsc` & `Knip`.
 // ============================================================================
 
 import { FcDB } from '../../services/db.js';
@@ -45,7 +50,8 @@ import { hydratePassageFlow } from './examPassageBuilder.js';
 
 /**
  * Điều phối nạp câu hỏi từ Kho đề Offline hoặc Nhà máy AI cho cả Mock Test
- * lẫn 10 Mini-Games, kèm kiểm định cấu trúc, chiều ngôn ngữ & chống trùng lặp.
+ * lẫn 10 Mini-Games, kèm kiểm định cấu trúc, chiều ngôn ngữ, độ khó `hardMode`
+ * & chống trùng lặp.
  * @param {Record<string, any>} engineCtx
  * @param {Record<string, any> | null | undefined} metadata
  * @param {string} apiKey
@@ -80,6 +86,7 @@ export const executeHydrateQuestion = async (
   const aiTopic = resolveTopicForAi(topic);
   const safeTopicLabel = topicList.length > 0 ? topicList[0] : 'General';
   const mergedHistory = getMergedHistory(passedHistory);
+  const isHardMode = Boolean(safeMeta.hardMode || safeMeta.difficulty === 'hard');
 
   // TRẠM TRÍCH XUẤT NGỮ PHÁP & MÀNG LỌC TƯƠNG THÍCH NGƯỢC
   /** @param {any} metaId */
@@ -157,7 +164,7 @@ export const executeHydrateQuestion = async (
     }
 
     if (candidateItems.length === 0) return null;
-    // [S14] Bảo vệ item.id rỗng/undefined không bị loại nhầm khi userHistory có phần tử lỗi
+    // Bảo vệ item.id rỗng/undefined không bị loại nhầm khi userHistory có phần tử lỗi
     const available = candidateItems.filter(
       (item) => item && (!item.id || !userHistory.includes(item.id))
     );
@@ -342,7 +349,8 @@ export const executeHydrateQuestion = async (
                 3,
                 level,
                 aiTopic,
-                isReverse
+                isReverse,
+                isHardMode
               );
             }
           } catch (aiErr) {
@@ -363,7 +371,8 @@ export const executeHydrateQuestion = async (
                 targetLang,
                 dataTypeArg,
                 3,
-                isReverse
+                isReverse,
+                isHardMode
               );
             } else {
               dists = [];
@@ -407,7 +416,8 @@ export const executeHydrateQuestion = async (
             aiTopic,
             finalHistoryPrompt,
             dataModeParam,
-            isReverse
+            isReverse,
+            isHardMode
           );
           if (!tempGeneratedData) throw new Error('AI returned empty data for ' + forgeType);
 
@@ -554,10 +564,7 @@ export const executeHydrateQuestion = async (
               tempGeneratedData.term = tempGeneratedData.question;
             }
           } else if (isMatchType && isMinigame) {
-            const subType =
-              tType === 'match_hard' || safeMeta.hardMode || safeMeta.difficulty === 'hard'
-                ? 'match_hard'
-                : 'match';
+            const subType = tType === 'match_hard' || isHardMode ? 'match_hard' : 'match';
             tempGeneratedData = await safeFactory.forgeMatrix(
               subType,
               level,

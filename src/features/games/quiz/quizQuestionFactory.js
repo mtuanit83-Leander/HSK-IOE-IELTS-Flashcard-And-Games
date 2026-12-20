@@ -1,23 +1,24 @@
 // ============================================================================
 // FILE: src/features/games/quiz/quizQuestionFactory.js
-// NGUỒN GỐC: Tầng 5 (Features/Games/Quiz) — Đợt 4A + Cải tạo Trắc Nghiệm 2 Nghĩa
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 18/12/2026 - 05:48 (GMT+7)
+// NGUỒN GỐC: Tầng 5 (Features/Games/Quiz) — Nhà máy sinh & tự phục hồi câu hỏi Quiz
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 11:37 (GMT+7)
 // NHIỆM VỤ: Nhà máy sinh, chuẩn hóa & tự phục hồi câu hỏi Trắc Nghiệm thuần
 //           Async/Pure (0 React Hook, 0 DOM, 0 vòng lặp DAG):
-//           Nâng cấp Ver 1.1 (Đồng bộ Tối đa 2 Nghĩa & Chống Trùng Nghĩa Đơn):
-//           1. Kết nối Single Source of Truth `splitVocabMeanings` từ
-//              `gameOfflineEngine.js (Ver 1.2)` cho nhánh Từ Vựng chiều xuôi
-//              (`!reverseMode && itemType !== 'sentence'`).
-//           2. Bổ sung Trạm gác `existingDisplayTextKeys` (chống 2 đáp án có
-//              chuỗi rút gọn 2 nghĩa đầu trùng hệt nhau) & `correctAtomSet`
-//              (cấm tuyệt đối đáp án nhiễu trùng nghĩa đơn với đáp án đúng),
-//              kèm bộ lọc mềm chống trùng nghĩa đơn giữa các đáp án nhiễu trên
-//              cả 4 nhánh (AI / Offline / Fallback / HardCards).
-//           3. Giữ nguyên `opt.text` là `c.definition` nguyên bản để bảo toàn
-//              100% `lookupCardMetadata`, Sổ tay Lỗi sai, Túi Nháp và Resume.
-//           4. Xuất duy nhất 1 cổng `fetchNextQuizQuestionTask(ctx)` (0 Knip,
-//              0 `applyAntiStreak` ở tầng Producer theo bất biến Phương án A).
+//           Nâng cấp Ver 1.2 (Đồng bộ Trắc Nghiệm AI Kết hợp & AI Thuần):
+//           1. Truyền trọn vẹn `Boolean(cfg.hardMode)` xuống `ai_generateOptions`
+//              ở chế độ Kết hợp AI (khớp 1:1 `src/engines/ai/aiQuizOptionsEngine.js`).
+//           2. Mở rộng Trạm gác Độc bản 3 lớp sang `Meaning-Atom` 2 chiều
+//              (`createDistractorGuard`): chặn trùng chuỗi hiển thị 2 nghĩa,
+//              chặn giao nghĩa đơn với đáp án đúng ở CẢ chiều xuôi (Normal)
+//              lẫn chiều đảo ngược (Reverse — diệt bẫy "2 đáp án đều đúng").
+//           3. Bổ sung chiến lược Phẫu thuật Thay thế Tại chỗ
+//              (`repairDistractorsInPlace`) trong `repairAndNormalizeExamQuizPayload`:
+//              giữ nguyên các đáp án nhiễu AI tốt, chỉ cắt bỏ & bù tại chỗ từng
+//              nhiễu vi phạm ngôn ngữ/trùng lặp/Meaning-Atom trên nhánh `ai_pure`
+//              và `RetryBag` mà không bao giờ làm sập đề `< 4` đáp án.
+//           4. Bảo toàn 100% hợp đồng xuất duy nhất `fetchNextQuizQuestionTask`
+//              (0 Knip, 0 `tsc`, 0 `applyAntiStreak` ở tầng Producer).
 // ============================================================================
 
 import { Utils } from '../../../utils/helpers.js';
@@ -50,6 +51,9 @@ import {
   normalizeExamQuizPayload
 } from './quizPayloadNormalizer.js';
 
+/** @type {any} */
+const SafeAlgoEngine = GameAlgoEngine;
+
 /**
  * @typedef {Object} QuizFactoryContext
  * @property {{ current: Record<string, any> }} configRef
@@ -79,7 +83,7 @@ import {
 const normalizeKey = (val) => normalizeGameTermKey(val);
 
 /**
- * Kiểm tra danh sách nghĩa đơn hiển thị có giao nhau với tập nghĩa cần chặn hay không.
+ * Kiểm tra danh sách nghĩa đơn có giao nhau với tập nghĩa cần chặn hay không.
  * @param {string[]} atoms
  * @param {Set<string>} blockedSet
  * @returns {boolean}
@@ -107,7 +111,7 @@ const getErrorText = (err) => {
 };
 
 // ============================================================================
-// 1. TRA CỨU METADATA THẺ GỐC ĐA NGUỒN
+// 1. TRA CỨU METADATA ĐA NGUỒN, TRẠM GÁC 2 CHIỀU & BỘ BÙ NHIỄU 3 TẦNG
 // ============================================================================
 
 /**
@@ -172,6 +176,270 @@ const lookupCardMetadata = (textVal, isForeignText, ctx) => {
   );
 };
 
+/**
+ * Kiểm định vệ sinh ngôn ngữ trên từng đáp án nhiễu đơn lẻ (Normal = Tiếng Việt; Reverse = Ngoại ngữ).
+ *
+ * @param {string} textVal
+ * @param {string} meaningVal
+ * @param {{ isReverse: boolean, safeLang: 'en' | 'zh', isValidVietCorrect: boolean }} opts
+ * @returns {boolean}
+ */
+const isSingleDistractorLanguageValid = (
+  textVal,
+  meaningVal,
+  { isReverse, safeLang, isValidVietCorrect }
+) => {
+  const dText = String(textVal || '').trim();
+  const dMean = String(meaningVal || '').trim();
+  if (!dText) return false;
+
+  if (!isReverse) {
+    if (!isValidVietCorrect) return true;
+    if (dMean && normalizeKey(dText) === normalizeKey(dMean)) return false;
+    if (safeLang === 'zh' && HANZI_REGEX.test(dText)) return false;
+    if (
+      safeLang === 'en' &&
+      !VIETNAMESE_DIACRITIC_REGEX.test(dText) &&
+      hasEnglishMorphology(dText)
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  return looksLikeForeignOption(dText, safeLang);
+};
+
+/**
+ * Khởi tạo Trạm gác Độc bản 3 lớp + Meaning-Atom 2 chiều (Normal & Reverse).
+ * Luôn giữ nguyên bản `cleanVal` cho `opt.text` để bảo toàn `lookupCardMetadata` & Sổ tay.
+ *
+ * @param {{
+ *   correctText: string,
+ *   correctMeaning: string,
+ *   correctVietnameseDef: string,
+ *   reverseMode: boolean,
+ *   isVocabItem: boolean,
+ *   ctx: QuizFactoryContext
+ * }} params
+ */
+const createDistractorGuard = ({
+  correctText,
+  correctMeaning,
+  correctVietnameseDef,
+  reverseMode,
+  isVocabItem,
+  ctx
+}) => {
+  /** @type {Set<string>} */
+  const existingTextKeys = new Set([normalizeKey(correctText)].filter(Boolean));
+  /** @type {Set<string>} */
+  const existingMeaningKeys = new Set([normalizeKey(correctMeaning)].filter(Boolean));
+  /** @type {Set<string>} */
+  const existingDisplayTextKeys = new Set();
+  /** @type {Set<string>} */
+  const correctAtomSet = new Set();
+  /** @type {Set<string>} */
+  const selectedDistractorAtomSet = new Set();
+
+  if (isVocabItem && correctVietnameseDef) {
+    const correctMeta = splitVocabMeanings(correctVietnameseDef, 2);
+    if (!reverseMode) {
+      const correctDisplayKey = normalizeKey(correctMeta.mainText);
+      if (correctDisplayKey) existingDisplayTextKeys.add(correctDisplayKey);
+    }
+    for (const atom of correctMeta.allAtomKeys) {
+      if (atom) correctAtomSet.add(atom);
+    }
+  }
+
+  /**
+   * Thử duyệt 1 ứng viên nhiễu; trả về `{ text, meaning }` nếu hợp lệ hoặc `null` nếu bị loại.
+   *
+   * @param {any} textVal
+   * @param {string} [explicitMeaning='']
+   * @param {{ allowOverlapBetweenDistractors?: boolean, ignoreAtomGuard?: boolean }} [guardOpts={}]
+   * @returns {{ text: string, meaning: string } | null}
+   */
+  const tryAccept = (
+    textVal,
+    explicitMeaning = '',
+    { allowOverlapBetweenDistractors = false, ignoreAtomGuard = false } = {}
+  ) => {
+    const cleanVal = String(textVal || '').trim();
+    const valKey = normalizeKey(cleanVal);
+    if (!valKey || existingTextKeys.has(valKey)) return null;
+
+    let candDisplayKey = '';
+    /** @type {string[]} */
+    let candDisplayAtomKeys = [];
+
+    if (!reverseMode && isVocabItem) {
+      const candMeta = splitVocabMeanings(cleanVal, 2);
+      candDisplayKey = normalizeKey(candMeta.mainText);
+      candDisplayAtomKeys = candMeta.atomKeys;
+
+      if (!candDisplayKey || existingDisplayTextKeys.has(candDisplayKey)) return null;
+      if (!ignoreAtomGuard && hasAnyAtomCollision(candMeta.allAtomKeys, correctAtomSet)) {
+        return null;
+      }
+      if (
+        !ignoreAtomGuard &&
+        !allowOverlapBetweenDistractors &&
+        hasAnyAtomCollision(candDisplayAtomKeys, selectedDistractorAtomSet)
+      ) {
+        return null;
+      }
+    }
+
+    let pairMeaning = String(explicitMeaning || '').trim();
+    if (!pairMeaning) {
+      const matchedCard = lookupCardMetadata(cleanVal, reverseMode, ctx);
+      pairMeaning = matchedCard
+        ? reverseMode
+          ? String(matchedCard.definition || '').trim()
+          : String(matchedCard.term || '').trim()
+        : '';
+    }
+
+    const meaningKey = normalizeKey(pairMeaning);
+    if (meaningKey && existingMeaningKeys.has(meaningKey)) return null;
+
+    // Chiều Đảo ngược (Reverse): chặn từ ngoại ngữ đồng nghĩa có nghĩa Việt giao với đáp án gốc
+    /** @type {string[]} */
+    let reverseDisplayAtomKeys = [];
+    if (reverseMode && isVocabItem && pairMeaning && !ignoreAtomGuard) {
+      const pairMeta = splitVocabMeanings(pairMeaning, 2);
+      reverseDisplayAtomKeys = pairMeta.atomKeys;
+      if (hasAnyAtomCollision(pairMeta.allAtomKeys, correctAtomSet)) {
+        return null;
+      }
+      if (
+        !allowOverlapBetweenDistractors &&
+        hasAnyAtomCollision(reverseDisplayAtomKeys, selectedDistractorAtomSet)
+      ) {
+        return null;
+      }
+    }
+
+    existingTextKeys.add(valKey);
+    if (meaningKey) existingMeaningKeys.add(meaningKey);
+    if (!reverseMode && isVocabItem) {
+      if (candDisplayKey) existingDisplayTextKeys.add(candDisplayKey);
+      for (const atom of candDisplayAtomKeys) {
+        if (atom) selectedDistractorAtomSet.add(atom);
+      }
+    } else if (reverseMode && isVocabItem) {
+      for (const atom of reverseDisplayAtomKeys) {
+        if (atom) selectedDistractorAtomSet.add(atom);
+      }
+    }
+
+    return { text: cleanVal, meaning: pairMeaning };
+  };
+
+  return { tryAccept };
+};
+
+/**
+ * Bù phần khuyết thiếu đáp án nhiễu theo chuỗi 3 tầng quyết định:
+ * `GameOfflineEngine` (`Deck-First` + `Same-Arity`) -> `FallbackDataEngine` -> `HARD_FALLBACK_CARDS`.
+ *
+ * @param {Array<{ text: string, meaning: string }>} distractors
+ * @param {(textVal: any, explicitMeaning?: string, guardOpts?: { allowOverlapBetweenDistractors?: boolean, ignoreAtomGuard?: boolean }) => boolean} pushCandidateDistractor
+ * @param {{
+ *   correctText: string,
+ *   reverseMode: boolean,
+ *   itemType: 'word' | 'sentence',
+ *   pickedLevel: string,
+ *   hardMode: boolean,
+ *   ctx: QuizFactoryContext
+ * }} params
+ */
+const fillDistractorsFromOfflineAndFallback = (
+  distractors,
+  pushCandidateDistractor,
+  { correctText, reverseMode, itemType, pickedLevel, hardMode, ctx }
+) => {
+  const { safeLang, cardsRef } = ctx;
+
+  // Nhánh 2: Bù đắp bằng GameOfflineEngine (`Deck-First` + `Same-Arity-First`)
+  if (distractors.length < 3 && SafeAlgoEngine?.OptionsEngine?.offline_generateOptions) {
+    const needed = 3 - distractors.length;
+    const offlineRaw = SafeAlgoEngine.OptionsEngine.offline_generateOptions(
+      correctText,
+      cardsRef.current,
+      safeLang,
+      itemType,
+      needed + 4,
+      reverseMode,
+      hardMode
+    );
+
+    const offlineList = Array.isArray(offlineRaw) ? offlineRaw : [];
+    for (const textVal of offlineList) {
+      if (distractors.length >= 3) break;
+      pushCandidateDistractor(textVal, '', { allowOverlapBetweenDistractors: false });
+    }
+    if (distractors.length < 3) {
+      for (const textVal of offlineList) {
+        if (distractors.length >= 3) break;
+        pushCandidateDistractor(textVal, '', { allowOverlapBetweenDistractors: true });
+      }
+    }
+  }
+
+  // Nhánh 3: Bù đáp án nhiễu từ FallbackDataEngine nếu bộ thẻ < 4 thẻ
+  if (distractors.length < 3 && FallbackDataEngine?.getFallbackData) {
+    try {
+      const fbMode = itemType === 'sentence' ? 'sentence' : 'vocab';
+      const fbItems = Utils.shuffleArray(
+        FallbackDataEngine.getFallbackData(safeLang, fbMode, pickedLevel, 16) || []
+      );
+      for (const item of fbItems) {
+        if (distractors.length >= 3) break;
+        if (!item || !item.term || !item.definition) continue;
+        const dText = reverseMode ? item.term : item.definition;
+        const dMean = reverseMode ? item.definition : item.term;
+        pushCandidateDistractor(dText, dMean, { allowOverlapBetweenDistractors: false });
+      }
+      if (distractors.length < 3) {
+        for (const item of fbItems) {
+          if (distractors.length >= 3) break;
+          if (!item || !item.term || !item.definition) continue;
+          const dText = reverseMode ? item.term : item.definition;
+          const dMean = reverseMode ? item.definition : item.term;
+          pushCandidateDistractor(dText, dMean, { allowOverlapBetweenDistractors: true });
+        }
+      }
+    } catch {
+      // Chuyển sang chốt chặn cứng cuối cùng
+    }
+  }
+
+  // Nhánh 4: Chốt chặn cứng bất tử (luôn đủ 4 đáp án A/B/C/D)
+  if (distractors.length < 3) {
+    const hardList = HARD_FALLBACK_CARDS[safeLang] || HARD_FALLBACK_CARDS.en;
+    for (const item of hardList) {
+      if (distractors.length >= 3) break;
+      const dText = reverseMode ? item.term : item.definition;
+      const dMean = reverseMode ? item.definition : item.term;
+      pushCandidateDistractor(dText, dMean, { allowOverlapBetweenDistractors: true });
+    }
+    if (distractors.length < 3) {
+      for (const item of hardList) {
+        if (distractors.length >= 3) break;
+        const dText = reverseMode ? item.term : item.definition;
+        const dMean = reverseMode ? item.definition : item.term;
+        pushCandidateDistractor(dText, dMean, {
+          allowOverlapBetweenDistractors: true,
+          ignoreAtomGuard: true
+        });
+      }
+    }
+  }
+};
+
 // ============================================================================
 // 2. DỰNG CÂU HỎI HOÀN CHỈNH TỪ 1 THẺ GỐC (PRODUCER SẠCH — 0 ANTI-STREAK)
 // ============================================================================
@@ -204,6 +472,7 @@ const buildQuestionFromCard = async (
   const isSentenceMode = cfg.dataMode === 'sentence';
   const primaryForeign =
     isSentenceMode && card.displaySentence ? card.displaySentence : card.term;
+  /** @type {'word' | 'sentence'} */
   const itemType = isSentenceMode || isSentenceText(primaryForeign) ? 'sentence' : 'word';
 
   // Tự động điền nghĩa nếu thẻ khuyết definition — clone bất biến toàn bộ cardsRef
@@ -263,110 +532,52 @@ const buildQuestionFromCard = async (
   }
 
   const reverseMode = cfg.askMode === 'def';
-  const isVocabNormalMode = !reverseMode && itemType !== 'sentence';
+  const isVocabItem = itemType !== 'sentence';
+  const isHardMode = Boolean(cfg.hardMode);
   const correctText = reverseMode ? primaryForeign : card.definition;
   const correctMeaning = reverseMode ? card.definition : primaryForeign;
+  const correctVietnameseDef = hasRealDefinition ? String(card.definition || '').trim() : '';
+  const isValidVietCorrect =
+    !reverseMode &&
+    hasRealDefinition &&
+    normalizeKey(correctText) !== normalizeKey(primaryForeign);
 
   /** @type {Array<{ text: string, meaning: string }>} */
   const distractors = [];
   let isAiGenerated = false;
 
-  // Trạm gác hợp nhất xuyên suốt cả 4 nhánh (AI / Offline / Fallback / HardCards)
-  /** @type {Set<string>} */
-  const existingTextKeys = new Set([normalizeKey(correctText)].filter(Boolean));
-  /** @type {Set<string>} */
-  const existingMeaningKeys = new Set([normalizeKey(correctMeaning)].filter(Boolean));
-  /** @type {Set<string>} */
-  const existingDisplayTextKeys = new Set();
-  /** @type {Set<string>} */
-  const correctAtomSet = new Set();
-  /** @type {Set<string>} */
-  const selectedDistractorAtomSet = new Set();
-
-  if (isVocabNormalMode) {
-    const correctMeta = splitVocabMeanings(correctText, 2);
-    const correctDisplayKey = normalizeKey(correctMeta.mainText);
-    if (correctDisplayKey) existingDisplayTextKeys.add(correctDisplayKey);
-    for (const atom of correctMeta.allAtomKeys) {
-      if (atom) correctAtomSet.add(atom);
-    }
-  }
+  const guard = createDistractorGuard({
+    correctText,
+    correctMeaning,
+    correctVietnameseDef,
+    reverseMode,
+    isVocabItem,
+    ctx
+  });
 
   /**
-   * Đẩy ứng viên nhiễu qua Trạm gác độc bản 3 lớp (NFC gốc + chuỗi hiển thị tối đa 2 nghĩa +
-   * chống trùng nghĩa đơn với đáp án đúng & tùy chọn mềm giữa các đáp án nhiễu).
-   * Luôn bảo toàn `cleanVal` nguyên bản cho `opt.text` để `lookupCardMetadata` khớp 100%.
-   *
    * @param {any} textVal
    * @param {string} [explicitMeaning='']
    * @param {{ allowOverlapBetweenDistractors?: boolean, ignoreAtomGuard?: boolean }} [guardOpts={}]
    * @returns {boolean}
    */
-  const pushCandidateDistractor = (
-    textVal,
-    explicitMeaning = '',
-    { allowOverlapBetweenDistractors = false, ignoreAtomGuard = false } = {}
-  ) => {
+  const pushCandidateDistractor = (textVal, explicitMeaning = '', guardOpts = {}) => {
     if (distractors.length >= 3) return false;
-    const cleanVal = String(textVal || '').trim();
-    const valKey = normalizeKey(cleanVal);
-    if (!valKey || existingTextKeys.has(valKey)) return false;
-
-    let candDisplayKey = '';
-    /** @type {string[]} */
-    let candAtomKeys = [];
-
-    if (isVocabNormalMode) {
-      const candMeta = splitVocabMeanings(cleanVal, 2);
-      candDisplayKey = normalizeKey(candMeta.mainText);
-      candAtomKeys = candMeta.atomKeys;
-
-      if (!candDisplayKey || existingDisplayTextKeys.has(candDisplayKey)) return false;
-      if (!ignoreAtomGuard && hasAnyAtomCollision(candAtomKeys, correctAtomSet)) return false;
-      if (
-        !ignoreAtomGuard &&
-        !allowOverlapBetweenDistractors &&
-        hasAnyAtomCollision(candAtomKeys, selectedDistractorAtomSet)
-      ) {
-        return false;
-      }
-    }
-
-    let pairMeaning = String(explicitMeaning || '').trim();
-    if (!pairMeaning) {
-      const matchedCard = lookupCardMetadata(cleanVal, reverseMode, ctx);
-      pairMeaning = matchedCard
-        ? reverseMode
-          ? String(matchedCard.definition || '').trim()
-          : String(matchedCard.term || '').trim()
-        : '';
-    }
-
-    const meaningKey = normalizeKey(pairMeaning);
-    if (meaningKey && existingMeaningKeys.has(meaningKey)) return false;
-
-    existingTextKeys.add(valKey);
-    if (meaningKey) existingMeaningKeys.add(meaningKey);
-    if (isVocabNormalMode) {
-      if (candDisplayKey) existingDisplayTextKeys.add(candDisplayKey);
-      for (const atom of candAtomKeys) {
-        if (atom) selectedDistractorAtomSet.add(atom);
-      }
-    }
-
-    distractors.push({ text: cleanVal, meaning: pairMeaning });
+    const accepted = guard.tryAccept(textVal, explicitMeaning, guardOpts);
+    if (!accepted) return false;
+    distractors.push(accepted);
     return true;
   };
 
-  // Nhánh 1: Tạo đáp án nhiễu bằng AI (khi bật isAiMode và có API Key)
+  // Nhánh 1: Tạo đáp án nhiễu bằng AI (khi bật isAiMode và có API Key — truyền đủ hardMode)
   if (
     !forceOffline &&
     cfg.isAiMode &&
     currentApiKey &&
-    GameAlgoEngine?.OptionsEngine?.ai_generateOptions
+    SafeAlgoEngine?.OptionsEngine?.ai_generateOptions
   ) {
     try {
-      const aiCallPromise = GameAlgoEngine.OptionsEngine.ai_generateOptions(
+      const aiCallPromise = SafeAlgoEngine.OptionsEngine.ai_generateOptions(
         cardForAi,
         safeLang,
         itemType,
@@ -374,7 +585,8 @@ const buildQuestionFromCard = async (
         3,
         pickedLevel,
         pickedTopic,
-        reverseMode
+        reverseMode,
+        isHardMode
       );
 
       const aiResult = await runWithTimeout(aiCallPromise, 20000, 'AI_OPTIONS_TIMEOUT');
@@ -384,25 +596,14 @@ const buildQuestionFromCard = async (
           const dText = String(d.text).trim();
           const dMean = String(d.meaning || '').trim();
           if (!dText || normalizeKey(dText) === normalizeKey(correctText)) return false;
-
-          // Phòng thủ kép ngay tại tầng Quiz: lọc bẫy rò rỉ ngôn ngữ ngược chiều
-          if (!reverseMode) {
-            if (dMean && normalizeKey(dText) === normalizeKey(dMean)) return false;
-            if (safeLang === 'zh' && HANZI_REGEX.test(dText)) return false;
-            if (
-              safeLang === 'en' &&
-              !VIETNAMESE_DIACRITIC_REGEX.test(dText) &&
-              hasEnglishMorphology(dText)
-            ) {
-              return false;
-            }
-          } else if (!looksLikeForeignOption(dText, safeLang)) {
-            return false;
-          }
-          return true;
+          return isSingleDistractorLanguageValid(dText, dMean, {
+            isReverse: reverseMode,
+            safeLang,
+            isValidVietCorrect
+          });
         });
 
-        // Pass 1 nghiêm ngặt (chặn trùng nghĩa đơn cả với đáp án đúng lẫn giữa các nhiễu)
+        // Pass 1 nghiêm ngặt (chặn trùng nghĩa đơn 2 chiều & giữa các nhiễu)
         for (const d of validAiItems) {
           if (distractors.length >= 3) break;
           pushCandidateDistractor(d.text, d.meaning, { allowOverlapBetweenDistractors: false });
@@ -424,81 +625,15 @@ const buildQuestionFromCard = async (
     }
   }
 
-  // Nhánh 2: Bù đắp phần khuyết thiếu bằng GameOfflineEngine (Ver 1.2 — Two-Tier Same-Arity)
-  if (distractors.length < 3 && GameAlgoEngine?.OptionsEngine?.offline_generateOptions) {
-    const needed = 3 - distractors.length;
-    const offlineRaw = GameAlgoEngine.OptionsEngine.offline_generateOptions(
-      correctText,
-      cardsRef.current,
-      safeLang,
-      itemType,
-      needed + 4,
-      reverseMode,
-      cfg.hardMode
-    );
-
-    const offlineList = Array.isArray(offlineRaw) ? offlineRaw : [];
-    for (const textVal of offlineList) {
-      if (distractors.length >= 3) break;
-      pushCandidateDistractor(textVal, '', { allowOverlapBetweenDistractors: false });
-    }
-    if (distractors.length < 3) {
-      for (const textVal of offlineList) {
-        if (distractors.length >= 3) break;
-        pushCandidateDistractor(textVal, '', { allowOverlapBetweenDistractors: true });
-      }
-    }
-  }
-
-  // Nhánh 3: Bù đáp án nhiễu từ FallbackDataEngine nếu bộ thẻ < 4 thẻ
-  if (distractors.length < 3 && FallbackDataEngine?.getFallbackData) {
-    try {
-      const fbMode = itemType === 'sentence' ? 'sentence' : 'vocab';
-      const fbItems = Utils.shuffleArray(
-        FallbackDataEngine.getFallbackData(safeLang, fbMode, pickedLevel, 16) || []
-      );
-      for (const item of fbItems) {
-        if (distractors.length >= 3) break;
-        if (!item || !item.term || !item.definition) continue;
-        const dText = reverseMode ? item.term : item.definition;
-        const dMean = reverseMode ? item.definition : item.term;
-        pushCandidateDistractor(dText, dMean, { allowOverlapBetweenDistractors: false });
-      }
-      if (distractors.length < 3) {
-        for (const item of fbItems) {
-          if (distractors.length >= 3) break;
-          if (!item || !item.term || !item.definition) continue;
-          const dText = reverseMode ? item.term : item.definition;
-          const dMean = reverseMode ? item.definition : item.term;
-          pushCandidateDistractor(dText, dMean, { allowOverlapBetweenDistractors: true });
-        }
-      }
-    } catch {
-      // Chuyển sang nhánh cứng cuối cùng
-    }
-  }
-
-  // Nhánh 4: Chốt chặn cứng bất tử (luôn đủ 4 đáp án A/B/C/D)
-  if (distractors.length < 3) {
-    const hardList = HARD_FALLBACK_CARDS[safeLang] || HARD_FALLBACK_CARDS.en;
-    for (const item of hardList) {
-      if (distractors.length >= 3) break;
-      const dText = reverseMode ? item.term : item.definition;
-      const dMean = reverseMode ? item.definition : item.term;
-      pushCandidateDistractor(dText, dMean, { allowOverlapBetweenDistractors: true });
-    }
-    if (distractors.length < 3) {
-      for (const item of hardList) {
-        if (distractors.length >= 3) break;
-        const dText = reverseMode ? item.term : item.definition;
-        const dMean = reverseMode ? item.definition : item.term;
-        pushCandidateDistractor(dText, dMean, {
-          allowOverlapBetweenDistractors: true,
-          ignoreAtomGuard: true
-        });
-      }
-    }
-  }
+  // Nhánh 2 -> 4: Bù phần khuyết thiếu bằng Offline Deck-First -> FallbackData -> HardCards
+  fillDistractorsFromOfflineAndFallback(distractors, pushCandidateDistractor, {
+    correctText,
+    reverseMode,
+    itemType,
+    pickedLevel,
+    hardMode: isHardMode,
+    ctx
+  });
 
   const rawOptions = [
     { text: correctText, meaning: correctMeaning, isCorrect: true },
@@ -518,8 +653,160 @@ const buildQuestionFromCard = async (
 };
 
 // ============================================================================
-// 3. TẦNG TỰ PHỤC HỒI 2 CHIỀU (NORMAL & REVERSE) CHO EXAM ENGINE / RETRY BAG
+// 3. PHẪU THUẬT THAY THẾ TẠI CHỖ (IN-PLACE REPAIR) & TỰ PHỤC HỒI 2 CHIỀU
 // ============================================================================
+
+/**
+ * Phẫu thuật Thay thế Tại chỗ cho đáp án `ai_pure` / `RetryBag`:
+ * Giữ lại toàn bộ các đáp án nhiễu AI đạt chuẩn, chỉ cắt bỏ & vá tại chỗ những nhiễu
+ * vi phạm ngôn ngữ, trùng chuỗi 2 nghĩa hoặc giao `Meaning-Atom` 2 chiều để không làm
+ * sập câu hỏi hoặc làm giảm số phương án xuống `< 4`.
+ *
+ * @param {Array<{ text: string, meaning?: string, isCorrect: boolean }>} enrichedOptions
+ * @param {Record<string, any>} question
+ * @param {{ isReverse: boolean, isSentenceMode: boolean, ctx: QuizFactoryContext }} params
+ * @returns {Array<{ text: string, meaning: string, isCorrect: boolean }>}
+ */
+const repairDistractorsInPlace = (
+  enrichedOptions,
+  question,
+  { isReverse, isSentenceMode, ctx }
+) => {
+  const correctOpt = enrichedOptions.find((o) => o && o.isCorrect && o.text);
+  if (!correctOpt) {
+    return enrichedOptions.map((o) => ({
+      ...o,
+      meaning: String(o.meaning || '')
+    }));
+  }
+
+  const cfg = ctx.configRef.current || {};
+  const { safeLang } = ctx;
+  const { pickedLevel } = normalizeLevelAndTopic(cfg.level, cfg.topic, safeLang);
+  const finalForeign =
+    isSentenceMode && question.displaySentence ? question.displaySentence : question.term || '';
+  /** @type {'word' | 'sentence'} */
+  const itemType =
+    isSentenceMode || isSentenceText(finalForeign) || isSentenceText(correctOpt.text)
+      ? 'sentence'
+      : 'word';
+  const isVocabItem = itemType !== 'sentence';
+  const correctVietnameseDef = isReverse
+    ? String(question.definition || correctOpt.meaning || '').trim()
+    : String(correctOpt.text || question.definition || '').trim();
+  const isValidVietCorrect =
+    !isReverse &&
+    Boolean(correctVietnameseDef) &&
+    normalizeKey(correctOpt.text) !== normalizeKey(finalForeign);
+
+  const guard = createDistractorGuard({
+    correctText: String(correctOpt.text || '').trim(),
+    correctMeaning: String(
+      correctOpt.meaning || (isReverse ? correctVietnameseDef : finalForeign)
+    ).trim(),
+    correctVietnameseDef,
+    reverseMode: isReverse,
+    isVocabItem,
+    ctx
+  });
+
+  const rawWrongOpts = enrichedOptions.filter((o) => o && !o.isCorrect && o.text);
+  /** @type {Array<{ text: string, meaning: string }>} */
+  const keptDistractors = [];
+  let excisedCount = 0;
+
+  // Pass 1 nghiêm ngặt trên các nhiễu sẵn có của AI
+  /** @type {typeof rawWrongOpts} */
+  const deferredWrongOpts = [];
+  for (const opt of rawWrongOpts) {
+    if (keptDistractors.length >= 3) break;
+    const oText = String(opt.text || '').trim();
+    const oMean = String(opt.meaning || '').trim();
+
+    if (
+      !isSingleDistractorLanguageValid(oText, oMean, {
+        isReverse,
+        safeLang,
+        isValidVietCorrect
+      })
+    ) {
+      excisedCount += 1;
+      continue;
+    }
+
+    const accepted = guard.tryAccept(oText, oMean, { allowOverlapBetweenDistractors: false });
+    if (accepted) {
+      keptDistractors.push(accepted);
+    } else {
+      deferredWrongOpts.push(opt);
+    }
+  }
+
+  // Pass 2 mềm: thử nhận lại nhiễu AI chỉ trùng nghĩa đơn nhẹ với nhiễu khác (vẫn cấm trùng đáp án đúng)
+  if (keptDistractors.length < 3 && deferredWrongOpts.length > 0) {
+    for (const opt of deferredWrongOpts) {
+      if (keptDistractors.length >= 3) break;
+      const accepted = guard.tryAccept(opt.text, String(opt.meaning || ''), {
+        allowOverlapBetweenDistractors: true
+      });
+      if (accepted) {
+        keptDistractors.push(accepted);
+      } else {
+        excisedCount += 1;
+      }
+    }
+  }
+
+  // Nếu cả 3 nhiễu AI đều sạch & đủ 4 đáp án -> giữ nguyên vẹn không xáo lại
+  if (excisedCount === 0 && keptDistractors.length === 3 && rawWrongOpts.length === 3) {
+    return enrichedOptions.map((o) => ({
+      ...o,
+      text: String(o.text || '').trim(),
+      meaning: String(o.meaning || '').trim()
+    }));
+  }
+
+  /**
+   * @param {any} textVal
+   * @param {string} [explicitMeaning='']
+   * @param {{ allowOverlapBetweenDistractors?: boolean, ignoreAtomGuard?: boolean }} [guardOpts={}]
+   * @returns {boolean}
+   */
+  const pushReplacement = (textVal, explicitMeaning = '', guardOpts = {}) => {
+    if (keptDistractors.length >= 3) return false;
+    const accepted = guard.tryAccept(textVal, explicitMeaning, guardOpts);
+    if (!accepted) return false;
+    keptDistractors.push(accepted);
+    return true;
+  };
+
+  fillDistractorsFromOfflineAndFallback(keptDistractors, pushReplacement, {
+    correctText: String(correctOpt.text || '').trim(),
+    reverseMode: isReverse,
+    itemType,
+    pickedLevel,
+    hardMode: Boolean(cfg.hardMode),
+    ctx
+  });
+
+  const repairedList = [
+    {
+      ...correctOpt,
+      text: String(correctOpt.text || '').trim(),
+      meaning: String(
+        correctOpt.meaning || (isReverse ? correctVietnameseDef : finalForeign)
+      ).trim(),
+      isCorrect: true
+    },
+    ...keptDistractors.slice(0, 3).map((d) => ({
+      text: d.text,
+      meaning: d.meaning,
+      isCorrect: false
+    }))
+  ];
+
+  return Utils.shuffleArray(repairedList);
+};
 
 /**
  * Chuẩn hóa & tự sửa lỗi payload từ ExamEngine / RetryBag cho cả 2 chiều Normal & Reverse.
@@ -643,7 +930,7 @@ const repairAndNormalizeExamQuizPayload = async (
     }
   }
 
-  // LỚP 3: Bổ sung meaning cho đáp án cứu hộ còn trống & kiểm duyệt tối thiểu 2 đáp án hợp lệ
+  // LỚP 3: Bổ sung meaning cho đáp án cứu hộ còn trống
   const finalForeign =
     isSentenceMode && question.displaySentence ? question.displaySentence : question.term;
   const enrichedOptions = options
@@ -667,10 +954,19 @@ const repairAndNormalizeExamQuizPayload = async (
 
   if (enrichedOptions.length < 2) return null;
 
+  // LỚP 4: Phẫu thuật Thay thế Tại chỗ (lọc trùng Meaning-Atom 2 chiều & rò rỉ lẻ mà không làm sập đề)
+  const repairedOptions = repairDistractorsInPlace(enrichedOptions, question, {
+    isReverse,
+    isSentenceMode,
+    ctx
+  });
+
+  if (repairedOptions.length < 2) return null;
+
   return {
     ...normalized,
     question,
-    options: enrichedOptions,
+    options: repairedOptions,
     isAiGenerated: Boolean(isAiGenerated),
     _isRescued: Boolean(isRescued || normalized._isRescued || question._isRescued),
     _rawExamId: normalized._rawExamId ?? null
@@ -806,7 +1102,7 @@ const getEmergencyQuizFallback = async (ctx) => {
 /**
  * Tác vụ nạp 1 câu hỏi Trắc Nghiệm kế tiếp cho `QueueEngine` (Stateless Producer):
  * 1. Ưu tiên bốc 30% thẻ từ Túi Nháp (lọc chéo `vocab`/`sentence`, `askMode` & né câu vừa thoát).
- * 2. Nhánh AI Tự Sinh (`ai_pure`): gọi `ExamEngine.hydrateQuestion` + kiểm định 3 tín hiệu + Thu hoạch 12 cột.
+ * 2. Nhánh AI Tự Sinh (`ai_pure`): gọi `ExamEngine.hydrateQuestion` + kiểm định 3 tín hiệu + Phẫu thuật Tại chỗ + Thu hoạch 12 cột.
  * 3. Nhánh Thẻ của tôi (`card`): rút thẻ từ `deckRef` (tự refill sạch qua `sanitizeCardDeck` & né `skipTermOnceRef`).
  * 4. Luôn tự cứu bằng chuỗi 4 tầng bất tử khi lỗi/đứt mạng.
  *
@@ -859,8 +1155,8 @@ export const fetchNextQuizQuestionTask = async (ctx) => {
         const isModeCompatible = savedMode
           ? savedMode === cfg.dataMode
           : cfg.dataMode === 'sentence'
-          ? isSentenceText(retryForeign)
-          : !isSentenceText(retryForeign);
+            ? isSentenceText(retryForeign)
+            : !isSentenceText(retryForeign);
 
         if (isModeCompatible) {
           const isAskModeMismatch = Boolean(
