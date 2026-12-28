@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/engines/factory/aiFactorySchemas.js
 // NGUỒN GỐC: Tầng 3 (Engines/Factory) — Giải phẫu & Nâng cấp src/engines/aiFactory.js
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 10:18 (GMT+7)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 23:08 (GMT+7)
 // NHIỆM VỤ: Bộ sinh JSON Schema (`getForgeMasterSchema`) cho 3 Lò đúc AI 1-Shot
 //           (`base_card`, `matrix`, `context`) trong cụm `src/engines/factory/*`:
 //           1. Khóa cứng ngôn ngữ đầu ra trực tiếp trên từng trường JSON Schema
@@ -12,8 +12,16 @@
 //              2-vs-2`, chống đồng nghĩa/trùng Meaning-Atom 2 chiều, cân bằng
 //              hình thái từ / độ dài ±25% / đại từ / dấu câu câu văn) và độ khó
 //              `hardMode` cho `vocab_mcq` & `grammar_mcq`.
-//           3. Bảo toàn 100% cấu trúc properties & required gốc của mọi dạng bài
-//              (1 named export sạch Knip & tsc, 0 export default thừa, Cycle-free DAG).
+//           3. Nâng cấp Ver 1.1 (Khóa đủ Schema cho `fill_blank`):
+//              - Bổ sung trường `'explanation'` (giải thích ngữ pháp/từ vựng
+//                bằng Tiếng Việt có dấu) và mô tả khóa ngôn ngữ/trình độ chi tiết
+//                cho từng trường của `fill_blank`.
+//              - Đưa cả `'distractors'` và `'explanation'` vào mảng `required`
+//                để AI luôn trả đủ 3 phương án nhiễu đúng cấp độ & hộp Giải thích
+//                ngữ pháp trên UI.
+//           4. Bảo toàn 100% cấu trúc properties & required của mọi dạng bài
+//              khác (1 named export sạch Knip & tsc, 0 export default thừa,
+//              Cycle-free DAG).
 // ============================================================================
 
 import {
@@ -247,13 +255,39 @@ const buildContextSchema = ({
     return {
       type: 'OBJECT',
       properties: {
-        displaySentence: { type: 'STRING' },
-        targetWord: { type: 'STRING' },
-        hint: { type: 'STRING' },
-        distractors: { type: 'ARRAY', items: { type: 'STRING' } },
+        displaySentence: {
+          type: 'STRING',
+          description: `Complete natural sentence in ${targetLangEng} WITHOUT any blank placeholder [__________]. Vocabulary and grammar MUST strictly stay within the target proficiency level.`
+        },
+        targetWord: {
+          type: 'STRING',
+          description: `Exact target word or short phrase from displaySentence in ${targetLangEng} to be blanked out.`
+        },
+        hint: {
+          type: 'STRING',
+          description:
+            'Natural VIETNAMESE translation WITH DIACRITICS (Tiếng Việt có dấu) of the entire displaySentence.'
+        },
+        distractors: {
+          type: 'ARRAY',
+          description: `Exactly 3 distinct wrong options in ${targetLangEng}, same part of speech and target proficiency level, strictly different from targetWord.`,
+          items: { type: 'STRING' }
+        },
+        explanation: {
+          type: 'STRING',
+          description:
+            'Concise grammar/vocabulary explanation in VIETNAMESE WITH DIACRITICS (Tiếng Việt có dấu) explaining why targetWord is correct and why the 3 distractors are wrong.'
+        },
         ...commonProps
       },
-      required: ['displaySentence', 'targetWord', 'hint', ...commonRequired]
+      required: [
+        'displaySentence',
+        'targetWord',
+        'hint',
+        'distractors',
+        'explanation',
+        ...commonRequired
+      ]
     };
   }
 

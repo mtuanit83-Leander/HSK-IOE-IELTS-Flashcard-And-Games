@@ -1,20 +1,24 @@
 // ============================================================================
 // FILE: src/engines/factory/aiFactoryPrompts.js
 // NGUỒN GỐC: Tầng 3 (Engines/Factory) — Giải phẫu & Nâng cấp src/engines/aiFactory.js
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 09:47 (GMT+7)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 23:11 (GMT+7)
 // NHIỆM VỤ: Bộ dựng System Prompt cho 3 Lò đúc AI 1-Shot (`base_card`, `matrix`,
 //           `context`) trong cụm `src/engines/factory/*`:
 //           1. Bảo toàn 100% ma trận sư phạm CEFR/HSK, Array Armor cấp độ/chủ đề,
 //              Vắc-xin Ngữ pháp, Ma trận Thị giác EN/ZH & Seed chống lặp.
-//           2. Nâng cấp đồng bộ Trắc Nghiệm AI Thuần (`vocab_mcq` & `grammar_mcq`):
-//              - Khóa cứng ngôn ngữ 2 chiều (Normal = 100% Tiếng Việt có dấu;
-//                Reverse = 100% Ngoại ngữ đích không Pinyin/IPA).
-//              - Khóa Đồng số nghĩa (`Same-Arity 1-vs-1 / 2-vs-2`), cấm tuyệt đối
-//                đồng nghĩa & trùng Meaning-Atom 2 chiều (chống "2 đáp án đều đúng").
-//              - Cân bằng hình thái từ loại/số chữ/hoa-thường (Từ vựng) và khóa
-//                đại từ xưng hô, văn phong, dấu câu kết thúc, độ dài ±25% (Câu văn).
-//              - Tích hợp trọn vẹn cờ `hardMode` kích hoạt bẫy tinh vi cho `ai_pure`.
+//           2. Bảo toàn nâng cấp Trắc Nghiệm AI Thuần (`vocab_mcq` & `grammar_mcq`):
+//              khóa ngôn ngữ 2 chiều, `Same-Arity`, chống đồng nghĩa 2 chiều,
+//              cân bằng hình thái/độ dài ±25%/đại từ/dấu câu và `hardMode`.
+//           3. Nâng cấp Ver 1.1 (Xóa Neo B1 & Đồng bộ Prompt `fill_blank`):
+//              - Gỡ bỏ hoàn toàn ví dụ neo cứng `(ví dụ: 'B1')` / `(ví dụ: 'HSK 3')`
+//                trong mục `GẮN NHÃN CẤP ĐỘ`, thay bằng nhãn chuẩn `${cefrLevel}`
+//                của cấp độ mục tiêu để diệt Anchoring Bias kéo lệch Level 1-5.
+//              - Bổ sung chỉ dẫn chi tiết cho nhánh `fill_blank`: ép chuẩn cấp độ
+//                `${cefrLevel}` trên toàn câu, yêu cầu đủ 3 `distractors` cùng từ
+//                loại/đúng cấp độ và trường `explanation` giải thích ngữ pháp bằng
+//                TIẾNG VIỆT CÓ DẤU (khớp 1:1 `aiFactorySchemas.js Ver 1.1`).
+//              - Hỗ trợ giải mã `GRADE_CONTEXTS` cho cả mã chuẩn lẫn mã legacy.
 //           (1 named export sạch Knip & tsc, 0 export default thừa, Cycle-free DAG).
 // ============================================================================
 
@@ -84,7 +88,7 @@ const buildBaseCardPromptSection = ({
   const typeRule =
     SafePedagogyEngine &&
     typeof SafePedagogyEngine.getMicroTierVocabTypeRule === 'function'
-      ? SafePedagogyEngine.getMicroTierVocabTypeRule(level)
+      ? SafePedagogyEngine.getMicroTierVocabTypeRule(level, safeLang)
       : '';
   if (typeRule && dataMode === 'vocab') {
     section += typeRule + '\n';
@@ -286,7 +290,7 @@ const buildContextPromptSection = ({
   let section = '';
 
   if (subType === 'fill_blank') {
-    section += `NHIỆM VỤ: Tạo một câu văn ${targetLangName} ở cấp độ ${cefrLevel}. Chọn MỘT từ vựng quan trọng làm 'targetWord'.\n`;
+    section += `NHIỆM VỤ: Tạo một câu văn ${targetLangName} hoàn chỉnh bám sát đúng cấp độ ${cefrLevel} (TUYỆT ĐỐI KHÔNG vượt cấp từ vựng/ngữ pháp). Chọn MỘT từ hoặc cụm ngắn quan trọng có thật trong câu để làm 'targetWord'.\n`;
     section += `TỐI QUAN TRỌNG: KHÔNG ĐƯỢC chèn '[__________]' vào trong câu. Trường 'displaySentence' BẮT BUỘC phải chứa nguyên văn toàn bộ câu không bị chỉnh sửa.\n`;
     const clozeRule =
       SafePedagogyEngine &&
@@ -299,7 +303,10 @@ const buildContextPromptSection = ({
           )
         : '';
     if (clozeRule) section += clozeRule + '\n';
-    section += `QUY TẮC: Trường 'hint' chính là bản dịch Tiếng Việt của toàn bộ câu văn đó.\n`;
+    section += `QUY TẮC CÁC TRƯỜNG BẮT BUỘC:\n`;
+    section += `- 'hint': Bản dịch TIẾNG VIỆT CÓ DẤU tự nhiên của toàn bộ câu 'displaySentence'.\n`;
+    section += `- 'distractors': Chính xác 3 phương án nhiễu bằng ${targetLangName}, khác hẳn 'targetWord', cùng từ loại và đúng cấp độ ${cefrLevel} (không để mảng rỗng).\n`;
+    section += `- 'explanation': Giải thích ngữ pháp/từ vựng ngắn gọn, dễ hiểu bằng TIẾNG VIỆT CÓ DẤU lý giải vì sao 'targetWord' đúng và tại sao 3 đáp án nhiễu còn lại sai.\n`;
     return section;
   }
 
@@ -358,7 +365,7 @@ const buildContextPromptSection = ({
     const listenRule =
       SafePedagogyEngine &&
       typeof SafePedagogyEngine.getMicroTierListeningRule === 'function'
-        ? SafePedagogyEngine.getMicroTierListeningRule(level)
+        ? SafePedagogyEngine.getMicroTierListeningRule(level, safeLang)
         : '';
     if (listenRule) section += listenRule + '\n';
     return section;
@@ -369,7 +376,7 @@ const buildContextPromptSection = ({
     const readRule =
       SafePedagogyEngine &&
       typeof SafePedagogyEngine.getMicroTierReadingRule === 'function'
-        ? SafePedagogyEngine.getMicroTierReadingRule(level)
+        ? SafePedagogyEngine.getMicroTierReadingRule(level, safeLang)
         : '';
     if (readRule) section += readRule + '\n';
     section += `CÂU HỎI: Kết hợp giữa Trắc nghiệm, True/False/Not Given hoặc Điền Khuyết. Phần giải thích cho mỗi câu PHẢI BẰNG TIẾNG VIỆT.\n`;
@@ -429,25 +436,37 @@ export const buildForgeSystemPrompt = (
   let prompt = `Bạn là một gia sư ${targetLangName} chuyên nghiệp và tận tâm, đang tạo nội dung cho một ứng dụng giáo dục.\n`;
   prompt += `CẤP ĐỘ MỤC TIÊU: ${levelDisplay} (Tiêu chuẩn tương đương: ${cefrLevel}).\n`;
 
-  // Hợp nhất ngữ cảnh đa cấp độ (Multi-select Level Contexts)
+  // Hợp nhất ngữ cảnh đa cấp độ (hỗ trợ cả mã chuẩn lẫn mã legacy qua _getHighestLevelKey)
   if (level) {
     const levelArr = Array.isArray(level) ? level : [level];
-    const contexts = levelArr
-      .map((lvl) =>
-        typeof lvl === 'string' && SafePedagogyEngine?.GRADE_CONTEXTS
-          ? SafePedagogyEngine.GRADE_CONTEXTS[lvl]
-          : ''
+    const contexts = [
+      ...new Set(
+        levelArr
+          .map((lvl) => {
+            if (typeof lvl !== 'string' || !SafePedagogyEngine?.GRADE_CONTEXTS) {
+              return '';
+            }
+            if (SafePedagogyEngine.GRADE_CONTEXTS[lvl]) {
+              return SafePedagogyEngine.GRADE_CONTEXTS[lvl];
+            }
+            if (typeof SafePedagogyEngine._getHighestLevelKey === 'function') {
+              const canonical = SafePedagogyEngine._getHighestLevelKey(lvl, safeLang);
+              return SafePedagogyEngine.GRADE_CONTEXTS[canonical] || '';
+            }
+            return '';
+          })
+          .filter(Boolean)
       )
-      .filter(Boolean);
+    ];
     if (contexts.length > 0) {
       prompt += `NGỮ CẢNH (CONTEXT): ${contexts.join(' | ')}\n`;
     }
   }
 
   if (safeLang === 'zh') {
-    prompt += `QUY TẮC TỪ VỰNG: Vui lòng sử dụng từ vựng phù hợp với tiêu chuẩn ${levelDisplay}. Đối với cấp độ cơ bản (HSK 1-2), chỉ dùng các từ giao tiếp hàng ngày cơ bản. Với cấp độ cao hơn, dùng từ vựng nâng cao phù hợp nhưng không quá hiếm gặp hoặc tối nghĩa.\n`;
+    prompt += `QUY TẮC TỪ VỰNG: Vui lòng sử dụng từ vựng phù hợp chính xác với tiêu chuẩn ${cefrLevel}. Đối với cấp độ cơ bản (HSK 1-2), chỉ dùng các từ giao tiếp hàng ngày cơ bản. Với cấp độ cao hơn, dùng từ vựng nâng cao phù hợp nhưng không quá hiếm gặp hoặc tối nghĩa.\n`;
   } else {
-    prompt += `QUY TẮC TỪ VỰNG: Vui lòng sử dụng từ vựng bám sát tiêu chuẩn ${cefrLevel}. Đảm bảo độ khó hoàn toàn phù hợp với học viên mục tiêu.\n`;
+    prompt += `QUY TẮC TỪ VỰNG: Vui lòng sử dụng từ vựng bám sát chính xác tiêu chuẩn ${cefrLevel}. TUYỆT ĐỐI KHÔNG đẩy độ khó từ vựng/ngữ pháp vượt quá trình độ học viên mục tiêu.\n`;
   }
 
   if (dataMode === 'sentence' || subType === 'grammar_mcq') {
@@ -464,10 +483,11 @@ export const buildForgeSystemPrompt = (
     prompt += `QUY TẮC ĐỊNH DẠNG: Đối với cấp độ cơ bản (Pre-A1 đến A2), hãy giữ cho các đáp án (options) tương đối đơn giản, dễ đọc.\n`;
   }
 
+  // [Ver 1.1] Xóa ví dụ neo cứng 'B1'/'HSK 3', gắn trực tiếp cấp độ mục tiêu `${cefrLevel}`
   if (safeLang === 'zh') {
-    prompt += `GẮN NHÃN CẤP ĐỘ: Vui lòng khai báo đúng cấp độ HSK vào trường 'cefr_level' (ví dụ: 'HSK 3').\n`;
+    prompt += `GẮN NHÃN CẤP ĐỘ: Vui lòng khai báo đúng cấp độ HSK mục tiêu ('${cefrLevel}') vào trường 'cefr_level'.\n`;
   } else {
-    prompt += `GẮN NHÃN CẤP ĐỘ: Vui lòng khai báo đúng cấp độ CEFR vào trường 'cefr_level' (ví dụ: 'B1').\n`;
+    prompt += `GẮN NHÃN CẤP ĐỘ: Vui lòng khai báo đúng cấp độ CEFR mục tiêu ('${cefrLevel}') vào trường 'cefr_level'.\n`;
   }
 
   const cleanTopic = normalizeTopicInput(topic);

@@ -1,3 +1,25 @@
+// ============================================================================
+// FILE: src/engines/microPrompts.js
+// NGUỒN GỐC: Tầng 3 (Engines) — Kho Micro-Prompts Bẫy Ngữ pháp & Trọng số
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 23:12 (GMT+7)
+// NHIỆM VỤ: Lưu trữ toàn bộ kho Micro-Prompts bẫy ngữ pháp EN/ZH cho 4 dạng bài
+//           (`quiz`, `spot_mistake`, `fill_blank`, `scramble`) và cung cấp bộ
+//           tính trọng số cấp độ (`_getLevelWeight`, `_getGrammarTopicWeight`,
+//           `_getGrammarGroup`, `getGrammarTopics`).
+//           Nâng cấp Ver 1.1 (Vá bẫy chuỗi con & Đồng bộ 1:1 CEFR 9 cấp):
+//           1. Diệt bẫy chuỗi con trong `_parseSingleLevelWeight`: kiểm tra mã
+//              tường minh `level_1..9` / `hsk1..9` và các mốc có dấu cộng/tiền
+//              tố (`pre_a1`, `a1+`/`a1p`, `a2+`/`a2p`, `b1+`/`b1p`) TRƯỚC các
+//              mã ngắn (`a1`, `a2`, `b1`), chấm dứt việc `a1p` bị nuốt về bậc 2.
+//           2. Đồng bộ 1:1 bảng trọng số 9 bậc CEFR với `pedagogyEngine.js`,
+//              `examProfiles.js (Ver 1.1)` và `aiFactoryUtils.js (Ver 1.1)`:
+//              `4=A2`, `5=A2+`, `6=B1`, `7=B1+`, `8=B2`, `9=C1/C2`.
+//           3. Bảo toàn 100% toàn bộ khóa trong `MICRO_PROMPTS` và hợp đồng
+//              Exports (0 lỗi `tsc` / `Knip` / Radar).
+// ============================================================================
+
+/** @type {Record<string, Record<string, { label: string, prompt: string }>>} */
 export const MICRO_PROMPTS = {
   // ====================================================
   // GAME TRẮC NGHIỆM (QUIZ) - SINH ĐÁP ÁN NHIỄU
@@ -605,23 +627,52 @@ export const MICRO_PROMPTS = {
 };
 
 // ====================================================
-// 2. API GIAO TIẾP VỚI TẦNG GIAO DIỆN (UI GETTER & WEIGHT MATRIX)
+// 2. API GIAO TIẾP VỚI TẦNG GIAO DIỆN (UI GETTER & WEIGHT MATRIX — VER 1.1)
 // ====================================================
+
+/**
+ * Quy đổi 1 mã cấp độ đơn sang trọng số số nguyên 1..9 (đồng bộ 1:1 CEFR 9 cấp & HSK 3.0).
+ * [Ver 1.1] Diệt bẫy chuỗi con (`pre_a1`, `a1+`/`a1p`, `a2+`/`a2p`, `b1+`/`b1p`
+ * luôn được kiểm tra trước `a1`, `a2`, `b1`).
+ *
+ * @param {any} levelStr
+ * @returns {number}
+ */
 const _parseSingleLevelWeight = (levelStr) => {
   if (!levelStr) return 99;
-  const l = String(levelStr).toLowerCase();
-  if (l.includes('level_1') || l.includes('kiddie') || l.includes('pre_a1')) return 1;
-  if (l.includes('level_2') || l.includes('junior_basic') || l.includes('a1')) return 2;
-  if (l.includes('level_3') || l.includes('junior_advanced') || l.includes('a1p')) return 3;
-  if (l.includes('level_4') || l.includes('discovery_basic') || l.includes('a2')) return 4;
-  if (l.includes('level_5') || l.includes('discovery_advanced') || l.includes('b1')) return 5;
-  if (l.includes('level_6') || l.includes('pre_ielts') || l.includes('b2')) return 6;
-  if (l.includes('level_7') || l.includes('breakthrough') || l.includes('c1')) return 7;
-  if (l.includes('level_8') || l.includes('academic')) return 8;
-  if (l.includes('level_9') || l.includes('expert') || l.includes('c2')) return 9;
+  const l = String(levelStr).toLowerCase().trim();
+  if (!l) return 99;
+
+  // 1. Khớp mã số tường minh level_1..9 hoặc hsk1..9
+  const levelNumMatch = l.match(/(?:^|[^a-z0-9])(?:en_|zh_)?level[_\s-]*([1-9])(?:$|[^0-9])/);
+  if (levelNumMatch) return parseInt(levelNumMatch[1], 10);
+
+  const hskNumMatch = l.match(/(?:^|[^a-z0-9])hsk[_\s-]*([1-9])(?:$|[^0-9])/);
+  if (hskNumMatch) return parseInt(hskNumMatch[1], 10);
+
+  // 2. Khớp bí danh & CEFR từ cụ thể -> tổng quát (không va chạm chuỗi con)
+  if (/(?:^|[^a-z0-9])(?:pre[_\s-]*a1|kiddie|starters)(?:$|[^a-z0-9])/.test(l)) return 1;
+  if (/(?:^|[^a-z0-9])(?:a1\+|a1p|junior\+|junior[_\s-]*advanced)(?:$|[^a-z0-9])/.test(l)) return 3;
+  if (/(?:^|[^a-z0-9])(?:a1|junior|junior[_\s-]*basic)(?:$|[^a-z0-9])/.test(l)) return 2;
+  if (/(?:^|[^a-z0-9])(?:a2\+|a2p|discovery\+|discovery[_\s-]*advanced)(?:$|[^a-z0-9])/.test(l)) return 5;
+  if (/(?:^|[^a-z0-9])(?:a2|discovery|discovery[_\s-]*basic)(?:$|[^a-z0-9])/.test(l)) return 4;
+  if (/(?:^|[^a-z0-9])(?:b1\+|b1p|breakthrough)(?:$|[^a-z0-9])/.test(l)) return 7;
+  if (/(?:^|[^a-z0-9])(?:b1|pre[_\s-]*ielts)(?:$|[^a-z0-9])/.test(l)) return 6;
+  if (/(?:^|[^a-z0-9])(?:b2|academic)(?:$|[^a-z0-9])/.test(l)) return 8;
+  if (/(?:^|[^a-z0-9])(?:c1|c2|expert)(?:$|[^a-z0-9])/.test(l)) return 9;
+
+  // 3. Số đơn thuần '1'..'9'
+  const pureDigit = l.match(/^([1-9])$/);
+  if (pureDigit) return parseInt(pureDigit[1], 10);
+
   return 99;
 };
 
+/**
+ * Tính trọng số cấp độ cao nhất từ mã đơn hoặc mảng Multi-select.
+ * @param {any} levelStr
+ * @returns {number}
+ */
 export const _getLevelWeight = function (levelStr) {
   if (!levelStr) return 99; // Nếu không có level, mặc định mở khóa tất cả
   if (Array.isArray(levelStr)) {
@@ -631,39 +682,60 @@ export const _getLevelWeight = function (levelStr) {
   return _parseSingleLevelWeight(levelStr);
 };
 
+/**
+ * Trả về trọng số cấp độ tối thiểu yêu cầu của 1 khóa bẫy ngữ pháp.
+ * @param {string} key
+ * @returns {number}
+ */
 export const _getGrammarTopicWeight = function (key) {
-  if (key.startsWith('general_')) return 0;
-  if (key.startsWith('pre_a1') || key.startsWith('zh_hsk1')) return 1;
-  if (key.startsWith('eng_a1_') || key.startsWith('zh_hsk2')) return 2;
-  if (key.startsWith('eng_a1p_')) return 3;
-  if (key.startsWith('eng_a2_')) return 4;
-  if (key.startsWith('zh_hsk_')) return 3; // HSK Legacy (HSK 3/4) -> Đặt mốc 3 để từ HSK 3 trở lên mới dùng được
+  const safeKey = String(key || '');
+  if (safeKey.startsWith('general_')) return 0;
+  if (safeKey.startsWith('pre_a1') || safeKey.startsWith('zh_hsk1')) return 1;
+  if (safeKey.startsWith('eng_a1_') || safeKey.startsWith('zh_hsk2')) return 2;
+  if (safeKey.startsWith('eng_a1p_')) return 3;
+  if (safeKey.startsWith('eng_a2_')) return 4;
+  if (safeKey.startsWith('zh_hsk_')) return 3; // HSK Legacy (HSK 3/4) -> từ HSK 3 trở lên
+  if (safeKey.startsWith('eng_')) return 4; // General English Legacy -> từ Level 4 (A2) trở lên
   return 99;
 };
 
+/**
+ * Phân nhóm hiển thị tiếng Việt cho khóa bẫy ngữ pháp.
+ * @param {string} key
+ * @returns {string}
+ */
 export const _getGrammarGroup = function (key) {
-  if (key.startsWith('zh_hsk1')) return 'HSK 1';
-  if (key.startsWith('zh_hsk2')) return 'HSK 2';
-  if (key.startsWith('zh_hsk')) return 'HSK 3/4';
-  if (key.startsWith('pre_a1')) return 'Tiếng Anh Pre-A1 (Starters)';
-  if (key.startsWith('eng_a1p')) return 'Tiếng Anh A1+ (Flyers)';
-  if (key.startsWith('eng_a1')) return 'Tiếng Anh A1 (Movers)';
-  if (key.startsWith('eng_a2')) return 'Tiếng Anh A2 (KET)';
-  if (key.startsWith('eng_')) return 'Tiếng Anh (Chung)';
+  const safeKey = String(key || '');
+  if (safeKey.startsWith('zh_hsk1')) return 'HSK 1';
+  if (safeKey.startsWith('zh_hsk2')) return 'HSK 2';
+  if (safeKey.startsWith('zh_hsk')) return 'HSK 3/4';
+  if (safeKey.startsWith('pre_a1')) return 'Tiếng Anh Pre-A1 (Starters)';
+  if (safeKey.startsWith('eng_a1p')) return 'Tiếng Anh A1+ (Flyers)';
+  if (safeKey.startsWith('eng_a1')) return 'Tiếng Anh A1 (Movers)';
+  if (safeKey.startsWith('eng_a2')) return 'Tiếng Anh A2 (KET)';
+  if (safeKey.startsWith('eng_')) return 'Tiếng Anh (Chung)';
   return 'Chuyên đề Khác';
 };
 
+/**
+ * Lấy danh sách chuyên đề bẫy ngữ pháp hợp lệ theo loại game, ngôn ngữ và cấp độ hiện tại.
+ * @param {string} gameType
+ * @param {string} lang
+ * @param {any} currentLevel
+ * @returns {Array<{ id: string, label: string, group: string }>}
+ */
 export const getGrammarTopics = function (gameType, lang, currentLevel) {
   const pool = MICRO_PROMPTS[gameType];
   if (!pool) return [];
   const isChinese = lang === 'zh';
   const isEnglish = lang === 'en';
   const userWeight = _getLevelWeight(currentLevel);
+  /** @type {Array<{ id: string, label: string, group: string }>} */
   const topics = [];
 
   for (const key in pool) {
     const topicWeight = _getGrammarTopicWeight(key);
-    // [BẢN VÁ V2.12] Lưới lọc tuyệt đối: Loại bỏ các bẫy có trọng số lớn hơn trình độ người dùng
+    // Lưới lọc tuyệt đối: Loại bỏ các bẫy có trọng số lớn hơn trình độ người dùng
     if (topicWeight > userWeight) continue;
 
     if (isChinese && key.startsWith('zh_')) {

@@ -1,24 +1,32 @@
 // ============================================================================
-// FILE 22/85: src/engines/examProfiles.js
-// NGUỒN GỐC: tang_2.js (Block 2.8 - ExamProfiles V1.10)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 28/11/2026 - 06:30 (GMT+7)
+// FILE: src/engines/examProfiles.js
+// NGUỒN GỐC: Tầng 3 (Engines) — Block 2.8 (ExamProfiles)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 22:45 (GMT+7)
 // NHIỆM VỤ: Từ điển cấu hình 6 kỳ thi chuẩn (IOE / IELTS / HSK — Mini & Std),
 //           ánh xạ trình độ quốc tế CEFR / HSK 3.0 và bộ sinh bản vẽ chi tiết
 //           (Blueprint Generator) với thuật toán xoay vòng 3 chủ đề & bẫy ngữ pháp.
-//           Nâng cấp Ver 1.0 (Lượt 5.2 - Zero-TSC Polish):
-//           1. Diệt trọn 43/43 lỗi TS2339: Khai báo JSDoc chuẩn cho
-//              SafeIoeEngine, types (QUESTION_TYPES), PROFILES, LEVEL_MAPPINGS,
-//              microPromptsPool, phaseTopics & passageCountTracker (0 Problems).
-//           2. Chuẩn hóa trim() cho targetTopic (cả mảng Multi-select lẫn chuỗi
-//              đơn) tránh chuỗi toàn khoảng trắng vô hiệu hóa xoay vòng chủ đề.
-//           3. Vá so sánh chỉ mục Tổ kén passageCountTracker bằng !== undefined
-//              (thay vì phủ định !0) và bảo toàn 100% hợp đồng Vitest / Radar 0/0/0.
+//           Nâng cấp Ver 1.1 (Chuẩn hóa 1:1 CEFR 9 cấp & Lọc bẫy theo trình độ):
+//           1. Vá tận gốc bảng `LEVEL_MAPPINGS` đồng bộ 1:1 với `GRADE_CONTEXTS`
+//              và `LEVEL_DICTIONARY` của `pedagogyEngine.js` (sửa triệt để lỗi
+//              đẩy lệch +1..+2 bậc CEFR ở `en_level_3` -> `en_level_8` và bộ mã
+//              legacy; khóa cứng `en_level_4 = 'A2 (Discovery / Lớp 6-7)'`).
+//           2. Nâng cấp `getRandomGrammarId`: lọc bẫy ngữ pháp trong `MICRO_PROMPTS`
+//              theo trọng số trình độ (`_getGrammarTopicWeight <= _getLevelWeight`)
+//              để bài thi cấp nhỏ không bị bốc trúng bẫy ngữ pháp vượt cấp.
+//           3. Gỡ bỏ khóa `vi_default` thừa (bảo vệ tuyệt đối chuẩn 2 ngôn ngữ
+//              học EN/ZH) và nâng cấp fallback `getCefrLevel` theo ngôn ngữ.
+//           4. Bảo toàn 100% hợp đồng Exports (`ExamProfiles`, `default`) và
+//              tương thích ngược toàn bộ hệ thống (0 lỗi tsc / Knip / Radar).
 // ============================================================================
 
 import { shuffleArray } from '../utils/helpers.js';
 import { IoeDataEngine } from './pedagogyEngine.js';
-import { MICRO_PROMPTS } from './microPrompts.js';
+import {
+  MICRO_PROMPTS,
+  _getLevelWeight,
+  _getGrammarTopicWeight
+} from './microPrompts.js';
 
 export const ExamProfiles = {
   // 1. TỪ ĐIỂN CẤU HÌNH ĐỀ THI TỔNG QUAN
@@ -80,18 +88,18 @@ export const ExamProfiles = {
     }
   },
 
-  // 1.5 BẢNG ÁNH XẠ TRÌNH ĐỘ CHUẨN QUỐC TẾ (CEFR & HSK)
+  // 1.5 BẢNG ÁNH XẠ TRÌNH ĐỘ CHUẨN QUỐC TẾ (ĐỒNG BỘ 1:1 CEFR 9 CẤP & HSK 3.0)
   /** @type {Record<string, string>} */
   LEVEL_MAPPINGS: {
-    en_level_1: 'Pre-A1 (Starters/Beginner)',
-    en_level_2: 'A1 (Movers/Elementary)',
-    en_level_3: 'A2 (Flyers/Pre-Intermediate)',
-    en_level_4: 'B1 (PET/Intermediate)',
-    en_level_5: 'B2 (FCE/Upper-Intermediate)',
-    en_level_6: 'B2+ (IELTS 5.5 - 6.0)',
-    en_level_7: 'C1 (IELTS 6.5 - 7.0/Advanced)',
-    en_level_8: 'C1+ (IELTS 7.5)',
-    en_level_9: 'C2 (IELTS 8.0+/Proficiency)',
+    en_level_1: 'Pre-A1 (Kiddie / Lớp 1-2)',
+    en_level_2: 'A1 (Junior / Lớp 3-4)',
+    en_level_3: 'A1+ (Junior+ / Lớp 5)',
+    en_level_4: 'A2 (Discovery / Lớp 6-7)',
+    en_level_5: 'A2+ (Discovery+ / Lớp 8-9)',
+    en_level_6: 'B1 (Pre-IELTS / Lớp 10 - IELTS 4.0)',
+    en_level_7: 'B1+ (Breakthrough / Lớp 11-12 - IELTS 5.0)',
+    en_level_8: 'B2 (Academic / IELTS 5.5-6.5)',
+    en_level_9: 'C1-C2 (Expert / IELTS 7.0+)',
     zh_level_1: 'HSK 1 (A1 - Beginner)',
     zh_level_2: 'HSK 2 (A2 - Elementary)',
     zh_level_3: 'HSK 3 (B1 - Intermediate)',
@@ -101,30 +109,40 @@ export const ExamProfiles = {
     zh_level_7: 'HSK 7 (Expert/Academic)',
     zh_level_8: 'HSK 8 (Mastery/Academic)',
     zh_level_9: 'HSK 9 (Native-like/Academic)',
-    vi_default: 'Vietnamese Basic',
-    // Fallback mapping cho các key cũ (Kiddie/Junior)
-    level_1_kiddie: 'Pre-A1 (Starters)',
-    level_2_junior_basic: 'A1 (Movers)',
-    level_3_junior_advanced: 'A2 (Flyers)',
-    level_4_discovery_basic: 'B1 (PET)',
-    level_5_discovery_advanced: 'B2 (FCE)',
-    level_6_pre_ielts: 'B2+ (IELTS 5.5 - 6.0)',
-    level_7_breakthrough: 'C1 (IELTS 6.5 - 7.0)',
-    level_8_academic: 'C1+ (IELTS 7.5)',
-    level_9_expert: 'C2 (IELTS 8.0+)'
+    // Fallback mapping đồng bộ 1:1 cho các key legacy (Kiddie/Junior/Discovery...)
+    level_1_kiddie: 'Pre-A1 (Kiddie / Lớp 1-2)',
+    level_2_junior_basic: 'A1 (Junior / Lớp 3-4)',
+    level_3_junior_advanced: 'A1+ (Junior+ / Lớp 5)',
+    level_4_discovery_basic: 'A2 (Discovery / Lớp 6-7)',
+    level_5_discovery_advanced: 'A2+ (Discovery+ / Lớp 8-9)',
+    level_6_pre_ielts: 'B1 (Pre-IELTS / Lớp 10 - IELTS 4.0)',
+    level_7_breakthrough: 'B1+ (Breakthrough / Lớp 11-12 - IELTS 5.0)',
+    level_8_academic: 'B2 (Academic / IELTS 5.5-6.5)',
+    level_9_expert: 'C1-C2 (Expert / IELTS 7.0+)'
   },
 
   /**
-   * Quy đổi mã cấp độ sang nhãn chuẩn quốc tế CEFR / HSK.
+   * Quy đổi mã cấp độ sang nhãn chuẩn quốc tế CEFR / HSK 3.0.
    * @param {string | string[] | null | undefined} levelKey
    * @returns {string}
    */
   getCefrLevel: function (levelKey) {
-    if (!levelKey) return 'B1 (Intermediate)';
+    if (!levelKey) return 'A2 (Discovery / Lớp 6-7)';
     const resolvedKey = Array.isArray(levelKey)
       ? String(levelKey[0] || '').trim()
       : String(levelKey).trim();
-    return this.LEVEL_MAPPINGS[resolvedKey] || 'B1 (Intermediate)';
+    if (!resolvedKey) return 'A2 (Discovery / Lớp 6-7)';
+    if (this.LEVEL_MAPPINGS[resolvedKey]) {
+      return this.LEVEL_MAPPINGS[resolvedKey];
+    }
+    const lowerKey = resolvedKey.toLowerCase();
+    if (this.LEVEL_MAPPINGS[lowerKey]) {
+      return this.LEVEL_MAPPINGS[lowerKey];
+    }
+    if (lowerKey.startsWith('zh') || lowerKey.includes('hsk')) {
+      return 'HSK 3 (B1 - Intermediate)';
+    }
+    return 'A2 (Discovery / Lớp 6-7)';
   },
 
   // 2. HÀM XUẤT BẢN VẼ CHI TIẾT (BLUEPRINT GENERATOR)
@@ -168,8 +186,8 @@ export const ExamProfiles = {
       typeof rawRepLevel === 'string' && rawRepLevel.trim()
         ? rawRepLevel.trim()
         : config.track === 'hsk'
-        ? 'zh_level_1'
-        : 'en_level_4';
+          ? 'zh_level_1'
+          : 'en_level_4';
 
     // Xác định cấp Tiểu học (Để điều phối kết hợp Game Hình ảnh và Game Nghe)
     const isPrimary = [
@@ -181,7 +199,7 @@ export const ExamProfiles = {
       'level_3_junior_advanced'
     ].includes(repLevel);
 
-    // [BẢN VÁ 1.10] ĐỘNG CƠ BỐC THĂM BẪY NGỮ PHÁP TỪ BLOCK 2.9
+    // ĐỘNG CƠ BỐC THĂM BẪY NGỮ PHÁP THEO TRỌNG SỐ TRÌNH ĐỘ (KHÔNG VƯỢT CẤP)
     /**
      * @param {string} qType
      * @param {string | string[]} levelStr
@@ -210,7 +228,18 @@ export const ExamProfiles = {
       const isEnglish =
         track === 'ielts' || track === 'ioe' || checkLvlStr.startsWith('en');
 
+      const userWeight =
+        typeof _getLevelWeight === 'function'
+          ? _getLevelWeight(levelStr)
+          : 99;
+
       const availableKeys = Object.keys(pool).filter((k) => {
+        const topicWeight =
+          typeof _getGrammarTopicWeight === 'function'
+            ? _getGrammarTopicWeight(k)
+            : 0;
+        if (topicWeight > userWeight) return false;
+
         if (isChinese && k.startsWith('zh_')) return true;
         if (isEnglish && (k.startsWith('eng_') || k.startsWith('pre_'))) {
           return true;
@@ -224,7 +253,7 @@ export const ExamProfiles = {
     };
 
     // =========================================================================
-    // [THUẬT TOÁN MỚI] DYNAMIC TOPIC HYBRID V3 (MACRO TOPICS 8+1 ADAPTATION)
+    // DYNAMIC TOPIC HYBRID V3 (MACRO TOPICS 8+1 ADAPTATION)
     // =========================================================================
     /** @type {string[]} */
     let availableTopics = [];
@@ -248,7 +277,7 @@ export const ExamProfiles = {
 
     for (let p = 1; p <= 10; p++) {
       // Phân bổ xoay vòng (Round-robin) 3 chủ đề cho mỗi chặng.
-      // Điều này đảm bảo dù mảng có 8 phần tử vẫn rải đều liên tục và an toàn vào 10 Phase.
+      // Đảm bảo dù mảng có 8 phần tử vẫn rải đều liên tục và an toàn vào 10 Phase.
       phaseTopics[p] = [
         shuffled[topicPointer++ % shuffled.length],
         shuffled[topicPointer++ % shuffled.length],
@@ -263,8 +292,8 @@ export const ExamProfiles = {
           .map((item) => String(item || '').trim())
           .filter((item) => item.length > 0)
       : typeof targetTopic === 'string' && targetTopic.trim()
-      ? [targetTopic.trim()]
-      : [];
+        ? [targetTopic.trim()]
+        : [];
 
     // Dành riêng cho Đọc hiểu: Đếm số lượng passage group
     /** @type {Record<string, number>} */
@@ -308,11 +337,11 @@ export const ExamProfiles = {
         if (!selectedTopic) {
           const phaseTopicsList = phaseTopics[phaseNum] || ['', '', ''];
           if (isPassage && passageGroup) {
-            // [LƯU Ý 1] Các câu hỏi con trong cùng Tổ kén phải chung 1 chủ đề
+            // Các câu hỏi con trong cùng Tổ kén phải chung 1 chủ đề
             const groupIdx = passageCountTracker[passageGroup] || 0;
             selectedTopic = phaseTopicsList[groupIdx % 3];
           } else {
-            // [LƯU Ý 2] Các câu hỏi rời rạc phải được đan xen 3 chủ đề liên tục
+            // Các câu hỏi rời rạc được đan xen 3 chủ đề liên tục
             selectedTopic = phaseTopicsList[i % 3];
           }
         }
@@ -341,7 +370,7 @@ export const ExamProfiles = {
           microTopic = 'ANY';
         }
 
-        // [BẢN VÁ 1.10] Ép AI sử dụng bẫy ngữ pháp linh động từ kho
+        // Ép AI sử dụng bẫy ngữ pháp linh động đúng trình độ từ kho
         /** @type {string | null} */
         let dynamicGrammarId = null;
         const isGrammarFocusType =

@@ -1,35 +1,47 @@
 // ============================================================================
-// FILE 20/85: src/engines/queueEngine.js
-// NGUỒN GỐC: Tầng 2 - Block 2.5 (Queue Engine)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 28/11/2026 - 05:19 (GMT+7)
+// FILE: src/engines/queueEngine.js
+// NGUỒN GỐC: Tầng 3 (Engines) — Block 2.5 (Queue Engine)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 22:41 (GMT+7)
 // NHIỆM VỤ: Động cơ nạp đạn ngầm bất đồng bộ (Sequential Early Resolve,
 //           Batch Queue Coordinator & Mock Test Chunking), tự động cắt tiến
 //           trình treo (_triggerZombieKiller / _disarmZombieKiller) và quản lý
 //           an toàn vòng đời AbortController + Timer.
-//           Nâng cấp Ver 1.0 (Giai đoạn 5 - Lượt 5.1 - Diệt 11M Radar & 0 tsc):
-//           1. Diệt 11/11 MEDIUM Radar (11x R06B): Import ES Module chuẩn
-//              AiFactoryEngine thay cho window.AiFactoryEngine; đọc fc_ai_config
-//              an toàn qua safeJsonParse.
-//           2. Diệt Q1 & S3: Bổ sung _disarmZombieKiller() tự động gỡ phong ấn
-//              ngay khi khởi tạo Coordinator mới (chống StrictMode / mở game mới
-//              trong 1.5s bị bắn chết oan), vẫn giữ cờ window.__zombieKillerActive.
-//           3. Diệt S1 (Lỗi đơ 22 giây giữa ván): Chỉ ép enforcedWaitMs khi
-//              Boolean(isInitial) && isQueueEmptyStart && !isOfflineFastTrack;
-//              truyền tiếp _lastOfflineFastTrack từ pop() -> maintain() và đồng
-//              bộ cờ _isRearmed giúp đánh thức ngay nhánh chờ re-arm giữa ván.
-//           4. Diệt Q2, Q3 & S2: Thêm timeout bảo vệ cho BatchCoordinator nhánh
-//              re-arm, giới hạn MAX_CONSECUTIVE_ERRORS = 4 chống vòng lặp lỗi
-//              10s vô hạn, dọn sạch mọi timer & giải phóng Promise khi destroy(),
-//              và kiểm tra đúng chủ sở hữu AbortController trước khi abort/kill.
+//           Nâng cấp Ver 1.1 (Băng đạn AI Tinh khiết & Tự hồi sinh Backoff):
+//           1. Bổ sung tùy chọn `strictAiOnly` (+ `setStrictAiOnly(bool)`):
+//              tuyệt đối từ chối đẩy đạn cứu hộ (`_isRescued === true` hoặc
+//              `isAiGenerated === false`) vào băng đạn AI tinh khiết.
+//           2. Thay thế trạng thái "tắt vĩnh viễn sau 4 lỗi" bằng cơ chế tự
+//              hồi sinh ngầm sau `RECOVERY_BACKOFF_MS = 15000ms` (tự dọn sạch
+//              khi `destroy()`), kết hợp backoff tăng dần `2.5s -> 5s -> 8s`
+//              nhanh hơn và ổn định hơn mức treo cứng `10s` cũ.
+//           3. Xuất `isQueueFetching()` phục vụ UI báo trạng thái đang nạp khi
+//              `ammo === 0`, và hỗ trợ `pop({ skipMaintain: true })` giúp
+//              `useGameQueueCoordinator` xóa triệt để lỗi gọi đúp `maintain()`.
+//           4. Bảo toàn 100% hợp đồng Exports & tương thích ngược mọi caller.
 // ============================================================================
 
 import { safeJsonParse } from '../utils/helpers.js';
 import { AiFactoryEngine } from './aiFactory.js';
 
 const MAX_CONSECUTIVE_ERRORS = 4;
-const ERROR_RETRY_DELAY_MS = 10000;
+const ERROR_RETRY_DELAYS_MS = [2500, 5000, 8000];
+const GLOBAL_PAUSE_RETRY_DELAY_MS = 5000;
+const RECOVERY_BACKOFF_MS = 15000;
+const MOCK_ERROR_RETRY_DELAY_MS = 10000;
 const ZOMBIE_KILLER_DURATION_MS = 1500;
+
+/**
+ * @typedef {Object} QueueCoordinatorOptions
+ * @property {boolean} [strictAiOnly=false]
+ */
+
+/**
+ * @typedef {Object} QueuePopOptions
+ * @property {boolean} [skipMaintain=false]
+ * @property {number} [timeoutMs=22000]
+ * @property {boolean | null} [isOfflineFastTrack=null]
+ */
 
 /**
  * Đọc cấu hình lõi AI (fc_ai_config) an toàn kèm biên hợp lệ.
@@ -93,8 +105,53 @@ const isAbortLikeError = (err) => {
   return (
     name === 'AbortError' ||
     msg.includes('User exited') ||
-    msg.includes('Zombies Terminated')
+    msg.includes('Zombies Terminated') ||
+    msg.includes('Người dùng đã hủy')
   );
+};
+
+/**
+ * Tính thời gian ngủ backoff thông minh theo số lỗi liên tiếp & loại lỗi.
+ * @param {number} consecutiveErrors
+ * @param {any} err
+ * @returns {number}
+ */
+const resolveErrorRetryDelayMs = (consecutiveErrors, err) => {
+  const msg = getErrorMessage(err);
+  if (msg.includes('[GLOBAL_PAUSE]')) {
+    return GLOBAL_PAUSE_RETRY_DELAY_MS;
+  }
+  const idx = Math.max(
+    0,
+    Math.min(ERROR_RETRY_DELAYS_MS.length - 1, consecutiveErrors - 1)
+  );
+  return ERROR_RETRY_DELAYS_MS[idx];
+};
+
+/**
+ * Kiểm định phần tử có phải đạn cứu hộ/giả bị lọt vào băng đạn AI tinh khiết hay không.
+ * @param {any} item
+ * @returns {boolean}
+ */
+const isRescuedOrNonAiItem = (item) => {
+  if (!item || typeof item !== 'object') return true;
+  if (item._isRescued === true || item.isFallback === true) return true;
+  if (item.origin && typeof item.origin === 'object' && item.origin._isRescued === true) {
+    return true;
+  }
+  if (item.question && typeof item.question === 'object' && item.question._isRescued === true) {
+    return true;
+  }
+  if (item.passageData && typeof item.passageData === 'object') {
+    if (
+      item.passageData._isRescued === true ||
+      item.passageData.isAiGenerated === false
+    ) {
+      return true;
+    }
+  }
+  if (item.isAiGenerated === false) return true;
+  return false;
 };
 
 /**
@@ -261,6 +318,340 @@ const zombieKillerState = {
   origBase: null
 };
 
+/**
+ * Tạo lõi điều phối dùng chung cho cả Single (`createQueueCoordinator`) và
+ * Batch (`createBatchQueueCoordinator`) để tránh trùng lặp mã nguồn.
+ * @param {(...args: any[]) => Promise<any>} fetchDataFn
+ * @param {number} defaultMaxConcurrent
+ * @param {boolean} isBatchMode
+ * @param {QueueCoordinatorOptions | null} [options=null]
+ */
+const buildQueueCoordinator = (
+  fetchDataFn,
+  defaultMaxConcurrent,
+  isBatchMode,
+  options = null
+) => {
+  QueueEngine._disarmZombieKiller();
+  const aiConfig = readQueueAiConfig(defaultMaxConcurrent);
+  const maxConcurrent = aiConfig.maxAmmo;
+  const abortCtrl = registerActiveAbortController('New coordinator initialized');
+  const timerReg = createTimerRegistry();
+
+  const coordinator = {
+    /** @type {any[]} */
+    queue: [],
+    isFetching: false,
+    isActive: true,
+    isBankrupt: false,
+    strictAiOnly: Boolean(options && options.strictAiOnly),
+    /** @type {Promise<void> | null} */
+    _currentPromise: null,
+    _isResolved: false,
+    _isRearmed: false,
+    /** @type {(() => void) | null} */
+    _resolveEarly: null,
+    _lastOfflineFastTrack: false,
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    _recoveryTimerId: null,
+    _abortCtrl: abortCtrl,
+
+    /**
+     * Bật/tắt chế độ Băng đạn AI Tinh khiết (từ chối đẩy đạn `_isRescued` / non-AI vào băng).
+     * @param {boolean} enabled
+     */
+    setStrictAiOnly: function (enabled) {
+      this.strictAiOnly = Boolean(enabled);
+    },
+
+    /**
+     * Kiểm tra bộ điều phối có đang chạy vòng đúc đạn ngầm hay không.
+     * @returns {boolean}
+     */
+    isQueueFetching: function () {
+      return Boolean(this.isFetching);
+    },
+
+    /**
+     * Lên lịch tự hồi sinh ngầm sau 15s nếu vòng đúc bị ngắt vì đạt ngưỡng lỗi liên tiếp.
+     */
+    _scheduleRecovery: function () {
+      if (
+        !this.isActive ||
+        this.isBankrupt ||
+        this.queue.length >= maxConcurrent ||
+        this._recoveryTimerId !== null
+      ) {
+        return;
+      }
+      this._recoveryTimerId = timerReg.schedule(() => {
+        this._recoveryTimerId = null;
+        if (
+          this.isActive &&
+          !this.isBankrupt &&
+          !this.isFetching &&
+          this.queue.length < maxConcurrent
+        ) {
+          this.maintain(false, 22000, this._lastOfflineFastTrack).catch(() => {});
+        }
+      }, RECOVERY_BACKOFF_MS);
+    },
+
+    /**
+     * @param {boolean} [isInitial=false]
+     * @param {number} [timeoutMs=22000]
+     * @param {boolean} [isOfflineFastTrack=false]
+     * @returns {Promise<void>}
+     */
+    maintain: function (
+      isInitial = false,
+      timeoutMs = 22000,
+      isOfflineFastTrack = false
+    ) {
+      if (!this.isActive || this.isBankrupt) return Promise.resolve();
+      if (this.queue.length >= maxConcurrent) return Promise.resolve();
+
+      // Đã có tín hiệu duy trì mới -> hủy timer hồi sinh cũ để tránh chồng lấn
+      if (this._recoveryTimerId !== null) {
+        timerReg.cancel(this._recoveryTimerId);
+        this._recoveryTimerId = null;
+      }
+
+      if (isInitial || isOfflineFastTrack) {
+        this._lastOfflineFastTrack = Boolean(isOfflineFastTrack);
+      }
+
+      const safeTimeoutMs = Math.max(1000, Number(timeoutMs) || 22000);
+      const isQueueEmptyStart = this.queue.length === 0;
+
+      if (this.isFetching) {
+        if (this.queue.length === 0 && this._isResolved) {
+          this._isResolved = false;
+          this._isRearmed = true;
+          this._currentPromise = new Promise((resolve) => {
+            /** @type {ReturnType<typeof setTimeout> | null} */
+            let rearmTimer = null;
+            this._resolveEarly = () => {
+              if (!this._isResolved) {
+                this._isResolved = true;
+                this._isRearmed = false;
+                timerReg.cancel(rearmTimer);
+                rearmTimer = null;
+                resolve(undefined);
+              }
+            };
+            rearmTimer = timerReg.schedule(() => {
+              if (this._resolveEarly) this._resolveEarly();
+            }, safeTimeoutMs);
+          });
+        }
+        return this._currentPromise || Promise.resolve();
+      }
+
+      this.isFetching = true;
+      this._isResolved = false;
+      this._isRearmed = false;
+
+      this._currentPromise = new Promise((resolveOuter) => {
+        /** @type {ReturnType<typeof setTimeout> | null} */
+        let hardTimeoutId = null;
+
+        this._resolveEarly = () => {
+          if (!this._isResolved) {
+            this._isResolved = true;
+            this._isRearmed = false;
+            timerReg.cancel(hardTimeoutId);
+            hardTimeoutId = null;
+            resolveOuter(undefined);
+          }
+        };
+
+        const runBackground = async () => {
+          let consecutiveErrors = 0;
+          let hitErrorLimit = false;
+          try {
+            while (
+              this.queue.length < maxConcurrent &&
+              this.isActive &&
+              !this.isBankrupt
+            ) {
+              try {
+                const data = isBatchMode
+                  ? await fetchDataFn()
+                  : await fetchDataFn(1);
+                if (!this.isActive) break;
+
+                /** @type {any[]} */
+                let acceptedItems = [];
+                if (data) {
+                  const incoming =
+                    !isBatchMode && Array.isArray(data) ? data : [data];
+                  acceptedItems = this.strictAiOnly
+                    ? incoming.filter((item) => !isRescuedOrNonAiItem(item))
+                    : incoming.filter(Boolean);
+                }
+
+                if (acceptedItems.length > 0) {
+                  consecutiveErrors = 0;
+                  this.queue.push(...acceptedItems);
+                  // Đánh thức ngay nhánh chờ giữa ván hoặc re-arm (không chờ 22s)
+                  if (
+                    (!isInitial || this._isRearmed) &&
+                    this.queue.length >= 1 &&
+                    !this._isResolved &&
+                    this._resolveEarly
+                  ) {
+                    this._resolveEarly();
+                  }
+                  if (
+                    this.queue.length < maxConcurrent &&
+                    this.isActive &&
+                    !this.isBankrupt
+                  ) {
+                    await timerReg.sleep(aiConfig.delayMs);
+                  }
+                } else {
+                  // Từ chối đạn rỗng hoặc đạn Dự phòng lọt vào băng AI tinh khiết
+                  consecutiveErrors += 1;
+                  if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+                    hitErrorLimit = true;
+                    break;
+                  }
+                  const emptyRetryDelay = resolveErrorRetryDelayMs(
+                    consecutiveErrors,
+                    null
+                  );
+                  await timerReg.sleep(emptyRetryDelay);
+                }
+              } catch (e) {
+                if (isAbortLikeError(e) || !this.isActive) break;
+                consecutiveErrors += 1;
+                const retryDelayMs = resolveErrorRetryDelayMs(
+                  consecutiveErrors,
+                  e
+                );
+                console.warn(
+                  `[QueueEngine]${isBatchMode ? ' Batch' : ''} tạm nghỉ ${Math.round(
+                    retryDelayMs / 1000
+                  )}s do API lỗi (${consecutiveErrors}/${MAX_CONSECUTIVE_ERRORS}):`,
+                  getErrorMessage(e)
+                );
+                if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+                  hitErrorLimit = true;
+                  break;
+                }
+                await timerReg.sleep(retryDelayMs);
+              }
+            }
+          } finally {
+            this.isFetching = false;
+            if (
+              !this._isResolved &&
+              this._resolveEarly &&
+              (!this.isActive ||
+                this.isBankrupt ||
+                !isInitial ||
+                this._isRearmed ||
+                hitErrorLimit)
+            ) {
+              this._resolveEarly();
+            }
+            if (hitErrorLimit && this.isActive && !this.isBankrupt) {
+              this._scheduleRecovery();
+            }
+          }
+        };
+
+        runBackground();
+
+        const ammoPromise = new Promise((resolveAmmo) => {
+          const checkAmmo = () => {
+            if (
+              !this.isActive ||
+              this._isResolved ||
+              this.queue.length >= 1 ||
+              !this.isFetching ||
+              this.isBankrupt
+            ) {
+              resolveAmmo(undefined);
+            } else {
+              timerReg.schedule(checkAmmo, 200);
+            }
+          };
+          checkAmmo();
+        });
+
+        // Chỉ ép thời gian chờ loadingTime ở lượt khởi tạo ban đầu (isInitial === true)
+        const enforcedWaitMs =
+          Boolean(isInitial) && isQueueEmptyStart && !isOfflineFastTrack
+            ? aiConfig.loadingTime * 1000
+            : 0;
+        const timerPromise = timerReg.sleep(enforcedWaitMs);
+
+        Promise.all([ammoPromise, timerPromise]).then(() => {
+          if (this._resolveEarly) this._resolveEarly();
+        });
+
+        hardTimeoutId = timerReg.schedule(() => {
+          if (this._resolveEarly) this._resolveEarly();
+        }, enforcedWaitMs + safeTimeoutMs);
+      });
+
+      return this._currentPromise;
+    },
+
+    /**
+     * Rút phần tử đầu hàng đợi; hỗ trợ `{ skipMaintain: true }` để caller chủ động gọi 1 lần `maintain`.
+     * @param {QueuePopOptions | null} [popOptions=null]
+     * @returns {any}
+     */
+    pop: function (popOptions = null) {
+      const item = this.queue.shift();
+      const skipMaintain = Boolean(popOptions && popOptions.skipMaintain);
+      if (!skipMaintain) {
+        const timeoutMs =
+          popOptions && typeof popOptions.timeoutMs === 'number'
+            ? popOptions.timeoutMs
+            : 22000;
+        const fastTrack =
+          popOptions && typeof popOptions.isOfflineFastTrack === 'boolean'
+            ? popOptions.isOfflineFastTrack
+            : this._lastOfflineFastTrack;
+        this.maintain(false, timeoutMs, fastTrack);
+      }
+      return item;
+    },
+
+    peek: function () {
+      return this.queue.length > 0 ? this.queue[0] : null;
+    },
+
+    destroy: function () {
+      this.isActive = false;
+      this.isFetching = false;
+      this.queue = [];
+      this._recoveryTimerId = null;
+      timerReg.clearAll();
+      if (this._resolveEarly) {
+        this._resolveEarly();
+      }
+      releaseOwnedAbortController(this._abortCtrl, () => {
+        QueueEngine._triggerZombieKiller();
+      });
+    },
+
+    length: function () {
+      return this.queue.length;
+    },
+
+    getPendingItems: function () {
+      return [...this.queue];
+    }
+  };
+
+  return coordinator;
+};
+
 export const QueueEngine = {
   // GỠ PHONG ẤN NGAY LẬP TỨC KHI MỞ PHIÊN CHƠI MỚI (Chống StrictMode / mở lại game trong 1.5s)
   _disarmZombieKiller: function () {
@@ -326,424 +717,28 @@ export const QueueEngine = {
   /**
    * @param {(count: number) => Promise<any>} fetchDataFn
    * @param {number} [defaultMaxConcurrent=4]
+   * @param {QueueCoordinatorOptions | null} [options=null]
    */
-  createQueueCoordinator: function (fetchDataFn, defaultMaxConcurrent = 4) {
-    QueueEngine._disarmZombieKiller();
-    const aiConfig = readQueueAiConfig(defaultMaxConcurrent);
-    const maxConcurrent = aiConfig.maxAmmo;
-    const abortCtrl = registerActiveAbortController('New coordinator initialized');
-    const timerReg = createTimerRegistry();
-
-    const coordinator = {
-      /** @type {any[]} */
-      queue: [],
-      isFetching: false,
-      isActive: true,
-      isBankrupt: false,
-      /** @type {Promise<void> | null} */
-      _currentPromise: null,
-      _isResolved: false,
-      _isRearmed: false,
-      /** @type {(() => void) | null} */
-      _resolveEarly: null,
-      _lastOfflineFastTrack: false,
-      _abortCtrl: abortCtrl,
-
-      /**
-       * @param {boolean} [isInitial=false]
-       * @param {number} [timeoutMs=22000]
-       * @param {boolean} [isOfflineFastTrack=false]
-       * @returns {Promise<void>}
-       */
-      maintain: function (isInitial = false, timeoutMs = 22000, isOfflineFastTrack = false) {
-        if (!this.isActive || this.isBankrupt) return Promise.resolve();
-        if (this.queue.length >= maxConcurrent) return Promise.resolve();
-
-        if (isInitial || isOfflineFastTrack) {
-          this._lastOfflineFastTrack = Boolean(isOfflineFastTrack);
-        }
-
-        const safeTimeoutMs = Math.max(1000, Number(timeoutMs) || 22000);
-        const isQueueEmptyStart = this.queue.length === 0;
-
-        if (this.isFetching) {
-          if (this.queue.length === 0 && this._isResolved) {
-            this._isResolved = false;
-            this._isRearmed = true;
-            this._currentPromise = new Promise((resolve) => {
-              /** @type {ReturnType<typeof setTimeout> | null} */
-              let rearmTimer = null;
-              this._resolveEarly = () => {
-                if (!this._isResolved) {
-                  this._isResolved = true;
-                  this._isRearmed = false;
-                  timerReg.cancel(rearmTimer);
-                  rearmTimer = null;
-                  resolve(undefined);
-                }
-              };
-              rearmTimer = timerReg.schedule(() => {
-                if (this._resolveEarly) this._resolveEarly();
-              }, safeTimeoutMs);
-            });
-          }
-          return this._currentPromise || Promise.resolve();
-        }
-
-        this.isFetching = true;
-        this._isResolved = false;
-        this._isRearmed = false;
-
-        this._currentPromise = new Promise((resolveOuter) => {
-          /** @type {ReturnType<typeof setTimeout> | null} */
-          let hardTimeoutId = null;
-
-          this._resolveEarly = () => {
-            if (!this._isResolved) {
-              this._isResolved = true;
-              this._isRearmed = false;
-              timerReg.cancel(hardTimeoutId);
-              hardTimeoutId = null;
-              resolveOuter(undefined);
-            }
-          };
-
-          const runBackground = async () => {
-            let consecutiveErrors = 0;
-            try {
-              while (this.queue.length < maxConcurrent && this.isActive && !this.isBankrupt) {
-                try {
-                  const data = await fetchDataFn(1);
-                  if (!this.isActive) break;
-
-                  if (data) {
-                    consecutiveErrors = 0;
-                    if (Array.isArray(data)) {
-                      this.queue.push(...data);
-                    } else {
-                      this.queue.push(data);
-                    }
-                    // Đánh thức ngay nhánh chờ giữa ván hoặc re-arm (không chờ 22s)
-                    if (
-                      (!isInitial || this._isRearmed) &&
-                      this.queue.length >= 1 &&
-                      !this._isResolved &&
-                      this._resolveEarly
-                    ) {
-                      this._resolveEarly();
-                    }
-                    if (this.queue.length < maxConcurrent && this.isActive && !this.isBankrupt) {
-                      await timerReg.sleep(aiConfig.delayMs);
-                    }
-                  } else {
-                    break;
-                  }
-                } catch (e) {
-                  if (isAbortLikeError(e) || !this.isActive) break;
-                  consecutiveErrors += 1;
-                  console.warn(
-                    `[QueueEngine] Tạm ngưng 10s do API lỗi (${consecutiveErrors}/${MAX_CONSECUTIVE_ERRORS}):`,
-                    getErrorMessage(e)
-                  );
-                  if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
-                    break;
-                  }
-                  await timerReg.sleep(ERROR_RETRY_DELAY_MS);
-                }
-              }
-            } finally {
-              this.isFetching = false;
-              if (
-                !this._isResolved &&
-                this._resolveEarly &&
-                (!this.isActive || this.isBankrupt || !isInitial || this._isRearmed)
-              ) {
-                this._resolveEarly();
-              }
-            }
-          };
-
-          runBackground();
-
-          const ammoPromise = new Promise((resolveAmmo) => {
-            const checkAmmo = () => {
-              if (
-                !this.isActive ||
-                this._isResolved ||
-                this.queue.length >= 1 ||
-                !this.isFetching ||
-                this.isBankrupt
-              ) {
-                resolveAmmo(undefined);
-              } else {
-                timerReg.schedule(checkAmmo, 200);
-              }
-            };
-            checkAmmo();
-          });
-
-          // [S1] Chỉ ép thời gian chờ loadingTime ở lượt khởi tạo ban đầu (isInitial === true)
-          const enforcedWaitMs =
-            Boolean(isInitial) && isQueueEmptyStart && !isOfflineFastTrack
-              ? aiConfig.loadingTime * 1000
-              : 0;
-          const timerPromise = timerReg.sleep(enforcedWaitMs);
-
-          Promise.all([ammoPromise, timerPromise]).then(() => {
-            if (this._resolveEarly) this._resolveEarly();
-          });
-
-          hardTimeoutId = timerReg.schedule(() => {
-            if (this._resolveEarly) this._resolveEarly();
-          }, enforcedWaitMs + safeTimeoutMs);
-        });
-
-        return this._currentPromise;
-      },
-
-      pop: function () {
-        const item = this.queue.shift();
-        this.maintain(false, 22000, this._lastOfflineFastTrack);
-        return item;
-      },
-
-      peek: function () {
-        return this.queue.length > 0 ? this.queue[0] : null;
-      },
-
-      destroy: function () {
-        this.isActive = false;
-        this.isFetching = false;
-        this.queue = [];
-        timerReg.clearAll();
-        if (this._resolveEarly) {
-          this._resolveEarly();
-        }
-        releaseOwnedAbortController(this._abortCtrl, () => {
-          QueueEngine._triggerZombieKiller();
-        });
-      },
-
-      length: function () {
-        return this.queue.length;
-      },
-
-      getPendingItems: function () {
-        return [...this.queue];
-      }
-    };
-
-    return coordinator;
+  createQueueCoordinator: function (
+    fetchDataFn,
+    defaultMaxConcurrent = 4,
+    options = null
+  ) {
+    return buildQueueCoordinator(fetchDataFn, defaultMaxConcurrent, false, options);
   },
 
   // ĐỘNG CƠ BATCH COORDINATOR (Dành cho Match Game)
   /**
    * @param {() => Promise<any>} fetchDataFn
    * @param {number} [defaultMaxConcurrent=2]
+   * @param {QueueCoordinatorOptions | null} [options=null]
    */
-  createBatchQueueCoordinator: function (fetchDataFn, defaultMaxConcurrent = 2) {
-    QueueEngine._disarmZombieKiller();
-    const aiConfig = readQueueAiConfig(defaultMaxConcurrent);
-    const maxConcurrent = aiConfig.maxAmmo;
-    const abortCtrl = registerActiveAbortController('New coordinator initialized');
-    const timerReg = createTimerRegistry();
-
-    const coordinator = {
-      /** @type {any[]} */
-      queue: [],
-      isFetching: false,
-      isActive: true,
-      isBankrupt: false,
-      /** @type {Promise<void> | null} */
-      _currentPromise: null,
-      _isResolved: false,
-      _isRearmed: false,
-      /** @type {(() => void) | null} */
-      _resolveEarly: null,
-      _lastOfflineFastTrack: false,
-      _abortCtrl: abortCtrl,
-
-      /**
-       * @param {boolean} [isInitial=false]
-       * @param {number} [timeoutMs=22000]
-       * @param {boolean} [isOfflineFastTrack=false]
-       * @returns {Promise<void>}
-       */
-      maintain: function (isInitial = false, timeoutMs = 22000, isOfflineFastTrack = false) {
-        if (!this.isActive || this.isBankrupt) return Promise.resolve();
-        if (this.queue.length >= maxConcurrent) return Promise.resolve();
-
-        if (isInitial || isOfflineFastTrack) {
-          this._lastOfflineFastTrack = Boolean(isOfflineFastTrack);
-        }
-
-        const safeTimeoutMs = Math.max(1000, Number(timeoutMs) || 22000);
-        const isQueueEmptyStart = this.queue.length === 0;
-
-        if (this.isFetching) {
-          if (this.queue.length === 0 && this._isResolved) {
-            this._isResolved = false;
-            this._isRearmed = true;
-            this._currentPromise = new Promise((resolve) => {
-              /** @type {ReturnType<typeof setTimeout> | null} */
-              let rearmTimer = null;
-              this._resolveEarly = () => {
-                if (!this._isResolved) {
-                  this._isResolved = true;
-                  this._isRearmed = false;
-                  timerReg.cancel(rearmTimer);
-                  rearmTimer = null;
-                  resolve(undefined);
-                }
-              };
-              // [Q2] Thêm timeout bảo vệ nhánh re-arm tránh treo Promise vô hạn
-              rearmTimer = timerReg.schedule(() => {
-                if (this._resolveEarly) this._resolveEarly();
-              }, safeTimeoutMs);
-            });
-          }
-          return this._currentPromise || Promise.resolve();
-        }
-
-        this.isFetching = true;
-        this._isResolved = false;
-        this._isRearmed = false;
-
-        this._currentPromise = new Promise((resolveOuter) => {
-          /** @type {ReturnType<typeof setTimeout> | null} */
-          let hardTimeoutId = null;
-
-          this._resolveEarly = () => {
-            if (!this._isResolved) {
-              this._isResolved = true;
-              this._isRearmed = false;
-              timerReg.cancel(hardTimeoutId);
-              hardTimeoutId = null;
-              resolveOuter(undefined);
-            }
-          };
-
-          const runBackground = async () => {
-            let consecutiveErrors = 0;
-            try {
-              while (this.queue.length < maxConcurrent && this.isActive && !this.isBankrupt) {
-                try {
-                  const data = await fetchDataFn();
-                  if (!this.isActive) break;
-
-                  if (data) {
-                    consecutiveErrors = 0;
-                    this.queue.push(data);
-                    if (
-                      (!isInitial || this._isRearmed) &&
-                      this.queue.length >= 1 &&
-                      !this._isResolved &&
-                      this._resolveEarly
-                    ) {
-                      this._resolveEarly();
-                    }
-                    if (this.queue.length < maxConcurrent && this.isActive && !this.isBankrupt) {
-                      await timerReg.sleep(aiConfig.delayMs);
-                    }
-                  } else {
-                    break;
-                  }
-                } catch (e) {
-                  if (isAbortLikeError(e) || !this.isActive) break;
-                  consecutiveErrors += 1;
-                  console.warn(
-                    `[QueueEngine] Batch tạm ngưng 10s do API lỗi (${consecutiveErrors}/${MAX_CONSECUTIVE_ERRORS}):`,
-                    getErrorMessage(e)
-                  );
-                  if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
-                    break;
-                  }
-                  await timerReg.sleep(ERROR_RETRY_DELAY_MS);
-                }
-              }
-            } finally {
-              this.isFetching = false;
-              if (
-                !this._isResolved &&
-                this._resolveEarly &&
-                (!this.isActive || this.isBankrupt || !isInitial || this._isRearmed)
-              ) {
-                this._resolveEarly();
-              }
-            }
-          };
-
-          runBackground();
-
-          const ammoPromise = new Promise((resolveAmmo) => {
-            const checkAmmo = () => {
-              if (
-                !this.isActive ||
-                this._isResolved ||
-                this.queue.length >= 1 ||
-                !this.isFetching ||
-                this.isBankrupt
-              ) {
-                resolveAmmo(undefined);
-              } else {
-                timerReg.schedule(checkAmmo, 200);
-              }
-            };
-            checkAmmo();
-          });
-
-          // [S1] Chỉ ép thời gian chờ loadingTime ở lượt khởi tạo ban đầu (isInitial === true)
-          const enforcedWaitMs =
-            Boolean(isInitial) && isQueueEmptyStart && !isOfflineFastTrack
-              ? aiConfig.loadingTime * 1000
-              : 0;
-          const timerPromise = timerReg.sleep(enforcedWaitMs);
-
-          Promise.all([ammoPromise, timerPromise]).then(() => {
-            if (this._resolveEarly) this._resolveEarly();
-          });
-
-          hardTimeoutId = timerReg.schedule(() => {
-            if (this._resolveEarly) this._resolveEarly();
-          }, enforcedWaitMs + safeTimeoutMs);
-        });
-
-        return this._currentPromise;
-      },
-
-      pop: function () {
-        const item = this.queue.shift();
-        this.maintain(false, 22000, this._lastOfflineFastTrack);
-        return item;
-      },
-
-      peek: function () {
-        return this.queue.length > 0 ? this.queue[0] : null;
-      },
-
-      destroy: function () {
-        this.isActive = false;
-        this.isFetching = false;
-        this.queue = [];
-        timerReg.clearAll();
-        if (this._resolveEarly) {
-          this._resolveEarly();
-        }
-        releaseOwnedAbortController(this._abortCtrl, () => {
-          QueueEngine._triggerZombieKiller();
-        });
-      },
-
-      length: function () {
-        return this.queue.length;
-      },
-
-      getPendingItems: function () {
-        return [...this.queue];
-      }
-    };
-
-    return coordinator;
+  createBatchQueueCoordinator: function (
+    fetchDataFn,
+    defaultMaxConcurrent = 2,
+    options = null
+  ) {
+    return buildQueueCoordinator(fetchDataFn, defaultMaxConcurrent, true, options);
   },
 
   // ĐỘNG CƠ NẠP ĐỢT CHO BÀI THI TỔNG HỢP (MOCK TEST CHUNKING)
@@ -752,7 +747,11 @@ export const QueueEngine = {
    * @param {number} [chunkSize=10]
    * @param {number} [prefetchThreshold=3]
    */
-  createMockTestCoordinator: function (fetchChunkFn, chunkSize = 10, prefetchThreshold = 3) {
+  createMockTestCoordinator: function (
+    fetchChunkFn,
+    chunkSize = 10,
+    prefetchThreshold = 3
+  ) {
     QueueEngine._disarmZombieKiller();
     const abortCtrl = registerActiveAbortController('New mock test initialized');
     const timerReg = createTimerRegistry();
@@ -769,6 +768,10 @@ export const QueueEngine = {
       _resolveEarly: null,
       totalLoaded: 0,
       _abortCtrl: abortCtrl,
+
+      isQueueFetching: function () {
+        return Boolean(this.isFetching);
+      },
 
       maintain: function () {
         if (!this.isActive || this.isBankrupt) return Promise.resolve();
@@ -799,7 +802,7 @@ export const QueueEngine = {
                   '[QueueEngine] MockTest tạm ngưng 10s do API lỗi:',
                   getErrorMessage(e)
                 );
-                await timerReg.sleep(ERROR_RETRY_DELAY_MS);
+                await timerReg.sleep(MOCK_ERROR_RETRY_DELAY_MS);
               }
             } finally {
               this.isFetching = false;
@@ -860,16 +863,29 @@ export const QueueEngine = {
 /**
  * @param {(count: number) => Promise<any>} fetchDataFn
  * @param {number} [defaultMaxConcurrent=4]
+ * @param {QueueCoordinatorOptions | null} [options=null]
  */
-export const createQueueCoordinator = (fetchDataFn, defaultMaxConcurrent = 4) =>
-  QueueEngine.createQueueCoordinator(fetchDataFn, defaultMaxConcurrent);
+export const createQueueCoordinator = (
+  fetchDataFn,
+  defaultMaxConcurrent = 4,
+  options = null
+) => QueueEngine.createQueueCoordinator(fetchDataFn, defaultMaxConcurrent, options);
 
 /**
  * @param {() => Promise<any>} fetchDataFn
  * @param {number} [defaultMaxConcurrent=2]
+ * @param {QueueCoordinatorOptions | null} [options=null]
  */
-export const createBatchQueueCoordinator = (fetchDataFn, defaultMaxConcurrent = 2) =>
-  QueueEngine.createBatchQueueCoordinator(fetchDataFn, defaultMaxConcurrent);
+export const createBatchQueueCoordinator = (
+  fetchDataFn,
+  defaultMaxConcurrent = 2,
+  options = null
+) =>
+  QueueEngine.createBatchQueueCoordinator(
+    fetchDataFn,
+    defaultMaxConcurrent,
+    options
+  );
 
 /**
  * @param {(chunkSize: number) => Promise<any[]>} fetchChunkFn
@@ -880,7 +896,12 @@ export const createMockTestCoordinator = (
   fetchChunkFn,
   chunkSize = 10,
   prefetchThreshold = 3
-) => QueueEngine.createMockTestCoordinator(fetchChunkFn, chunkSize, prefetchThreshold);
+) =>
+  QueueEngine.createMockTestCoordinator(
+    fetchChunkFn,
+    chunkSize,
+    prefetchThreshold
+  );
 
 if (typeof window !== 'undefined') {
   /** @type {any} */ (window).QueueEngine = QueueEngine;

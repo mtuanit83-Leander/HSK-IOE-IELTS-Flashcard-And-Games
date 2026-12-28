@@ -1,23 +1,28 @@
 // ============================================================================
 // FILE: src/engines/exam/examAiHydrator.js
 // NGUỒN GỐC: Tầng 3 (Engines/Exam) — Đường ống nạp & đúc câu hỏi Khảo thí / AI Thuần
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 11:35 (GMT+7)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 23:06 (GMT+7)
 // NHIỆM VỤ: Mô-đun điều phối đường ống nạp & đúc câu hỏi bất đồng bộ
 //           (`executeHydrateQuestion`): đọc Kho đề Lai Offline (`FcDB`),
 //           ủy thác Luồng Đọc Hiểu sang `examPassageBuilder.js` (`16/16`
 //           thuộc tính), điều phối 3 khối AI (Legacy 2-Shot, Fast 1-Shot,
 //           7 dạng bài đặc thù), kiểm định cấu trúc & 3 tín hiệu ngôn ngữ,
 //           xáo trộn sạch bias nguồn và chuẩn hóa đầu ra Mini-Games.
-//           Nâng cấp Ver 1.2 (Đồng bộ Trắc Nghiệm AI Thuần & Khôi phục `hardMode`):
-//           1. Tính thống nhất `isHardMode = Boolean(safeMeta.hardMode || safeMeta.difficulty === 'hard')`.
-//           2. Nối thông `isHardMode` xuống `AiFactoryEngine.forgeContext(..., isReverse, isHardMode)`
-//              ở nhánh Fast 1-Shot (`vocab_mcq` / `grammar_mcq`) để chế độ Khó kích hoạt
-//              đầy đủ trên toàn tuyến `ai_pure`.
-//           3. Nối thông `isHardMode` xuống cả `ai_generateOptions` và nhánh bù
-//              `offline_generateOptions` ở khối Legacy 2-Shot & tái sử dụng cho `match_hard`.
-//           4. Bảo toàn 100% kiểm tra `'result' in passageOutcome` / `'generatedData' in passageOutcome`
-//              giữ sạch `0` lỗi `tsc` & `Knip`.
+//           Nâng cấp Ver 1.3 (Phân tầng Sư phạm FillBlank theo 9 cấp độ EN/ZH):
+//           1. Gỡ bỏ hoàn toàn lỗi cưỡng ép 35% Collocations/Phrasal Verbs/Idioms
+//              ở mọi cấp độ trong `ioe_fill_blank`; thay bằng bộ phân tầng 4 bậc
+//              chuẩn CEFR 9 cấp (`Level 1-3` Tiểu học, `Level 4` A2 Lớp 6-7 cấm
+//              Idioms/B1-B2/chuỗi 4 Phrasal Verbs cùng gốc, `Level 5-6` A2+-B1,
+//              `Level 7-9` B1+-C2) và 4 bậc HSK 3.0 cho Tiếng Trung.
+//           2. Yêu cầu tường minh AI trả về đầy đủ `distractors` (3 từ nhiễu
+//              đúng cấp độ) và `explanation` (giải thích ngữ pháp Tiếng Việt)
+//              cho `ioe_fill_blank`.
+//           3. Truyền thông tham số `level` xuống `ensureFillBlankDistractors`
+//              tương thích 100% `tsc` với cả `examLanguageGuard` Ver 1.0 & Ver 1.1.
+//           4. Bảo toàn 100% hợp đồng Exports (`executeHydrateQuestion`), `hardMode`,
+//              `'result' in passageOutcome` / `'generatedData' in passageOutcome`
+//              (0 lỗi `tsc`, 0 Radar, 0 `export default` thừa).
 // ============================================================================
 
 import { FcDB } from '../../services/db.js';
@@ -43,6 +48,133 @@ import {
   validateRawQuestionData
 } from './examLanguageGuard.js';
 import { hydratePassageFlow } from './examPassageBuilder.js';
+
+// ============================================================================
+// HELPER PHÂN TẦNG SƯ PHẠM FILL-BLANK THEO 9 CẤP ĐỘ CEFR / HSK 3.0
+// ============================================================================
+
+/**
+ * Trích xuất bậc cấp độ số (1..9) an toàn không va chạm chuỗi con (`a1p` trước `a1`, `pre_a1` trước `a1`).
+ * @param {string[]} levelList
+ * @param {'en' | 'zh'} targetLang
+ * @returns {number}
+ */
+const resolveFillBlankLevelNumber = (levelList, targetLang) => {
+  const first = Array.isArray(levelList) && levelList.length > 0 ? levelList[0] : '';
+  const str = String(first || '')
+    .trim()
+    .toLowerCase();
+  if (!str) return targetLang === 'zh' ? 3 : 4;
+
+  const explicit = str.match(/(?:^|[^a-z0-9])(?:en_|zh_)?(?:level|hsk)[_\s-]*([1-9])(?:$|[^0-9])/);
+  if (explicit) return parseInt(explicit[1], 10);
+
+  if (/(?:^|[^a-z0-9])(?:pre[_\s-]*a1|kiddie|starters)(?:$|[^a-z0-9])/.test(str)) return 1;
+  if (/(?:^|[^a-z0-9])(?:a1\+|a1p|junior\+)(?:$|[^a-z0-9])/.test(str)) return 3;
+  if (/(?:^|[^a-z0-9])(?:a1|junior)(?:$|[^a-z0-9])/.test(str)) return 2;
+  if (/(?:^|[^a-z0-9])(?:a2\+|a2p|discovery\+)(?:$|[^a-z0-9])/.test(str)) return 5;
+  if (/(?:^|[^a-z0-9])(?:a2|discovery)(?:$|[^a-z0-9])/.test(str)) return 4;
+  if (/(?:^|[^a-z0-9])(?:b1\+|b1p|breakthrough)(?:$|[^a-z0-9])/.test(str)) return 7;
+  if (/(?:^|[^a-z0-9])(?:b1|pre[_\s-]*ielts)(?:$|[^a-z0-9])/.test(str)) return 6;
+  if (/(?:^|[^a-z0-9])(?:b2|academic)(?:$|[^a-z0-9])/.test(str)) return 8;
+  if (/(?:^|[^a-z0-9])(?:c1|c2|expert)(?:$|[^a-z0-9])/.test(str)) return 9;
+
+  const pureDigit = str.match(/^([1-9])$/);
+  if (pureDigit) return parseInt(pureDigit[1], 10);
+
+  return targetLang === 'zh' ? 3 : 4;
+};
+
+/**
+ * Dựng chỉ dẫn sư phạm phân tầng chuẩn 9 cấp độ cho dạng bài Điền Từ (`ioe_fill_blank`),
+ * bảo đảm Level 1–4 không bao giờ bị ép Phrasal Verbs/Idioms/từ vựng vượt cấp B1–B2.
+ * @param {string[]} levelList
+ * @param {'en' | 'zh'} targetLang
+ * @param {string} userGrammarConstraint
+ * @returns {string}
+ */
+const buildFillBlankPedagogyInstruction = (
+  levelList,
+  targetLang,
+  userGrammarConstraint
+) => {
+  const levelNum = resolveFillBlankLevelNumber(levelList, targetLang);
+  let instruction = '\n[YÊU CẦU SƯ PHẠM PHÂN TẦNG CHO GAME ĐIỀN TỪ]:\n';
+  instruction +=
+    "1. BẮT BUỘC TRẢ VỀ ĐỦ TRƯỜNG: Mảng 'distractors' chứa CHÍNH XÁC 3 từ nhiễu sai (khác hẳn 'targetWord', cùng từ loại & đúng cấp độ, không để rỗng), và trường 'explanation' viết bằng TIẾNG VIỆT CÓ DẤU giải thích ngắn gọn vì sao chọn 'targetWord' và tại sao 3 từ nhiễu sai.\n";
+
+  if (userGrammarConstraint) {
+    instruction +=
+      "2. CHIẾN LƯỢC NGỮ PHÁP (Khóa cứng): Câu đố PHẢI tuân thủ tuyệt đối [YÊU CẦU NGỮ PHÁP ÉP BUỘC TỪ NGƯỜI DÙNG] ở trên. 'targetWord' phản ánh đúng cấu trúc ngữ pháp đó và toàn bộ câu văn giữ đúng từ vựng cấp độ mục tiêu.\n";
+    return instruction;
+  }
+
+  const roll = Math.random();
+
+  if (targetLang === 'zh') {
+    if (levelNum <= 2) {
+      instruction +=
+        roll < 0.55
+          ? "2. CHIẾN LƯỢC TỪ VỰNG CƠ BẢN HSK 1-2: Câu ngắn 5-10 chữ Hán, dùng từ giao tiếp sinh tồn HSK 1-2 (động từ, danh từ, tính từ cơ bản). TUYỆT ĐỐI CẤM dùng Thành ngữ (成语) hoặc từ vựng HSK 3+.\n"
+          : "2. CHIẾN LƯỢC NGỮ PHÁP CƠ BẢN HSK 1-2: Kiểm tra lượng từ phổ biến (个/本/张), phủ định (不/没), giới từ 在, hoặc trợ từ 了/吗/呢 trong câu đơn giản. TUYỆT ĐỐI CẤM cấu trúc HSK 3+.\n";
+    } else if (levelNum <= 4) {
+      instruction +=
+        roll < 0.55
+          ? "2. CHIẾN LƯỢC NGỮ PHÁP TRỌNG TÂM HSK 3-4: Kiểm tra câu chữ 把/被, bổ ngữ kết quả/trạng thái cơ bản, câu so sánh 比 hoặc liên từ quen thuộc HSK 3-4. Hạn chế tối đa Thành ngữ khó.\n"
+          : "2. CHIẾN LƯỢC TỪ VỰNG & KẾT HỢP QUEN THUỘC HSK 3-4: Chọn từ vựng thực tế trình độ HSK 3-4 có ngữ cảnh rõ ràng; 3 distractors khác nghĩa rõ rệt nhưng cùng từ loại.\n";
+    } else if (levelNum <= 6) {
+      instruction +=
+        roll < 0.45
+          ? "2. CHIẾN LƯỢC CẬN NGHĨA TỪ & KẾT HỢP HSK 5-6: Kiểm tra phân biệt cận nghĩa từ (近义词) hoặc cụm kết hợp văn viết phổ biến HSK 5-6.\n"
+          : "2. CHIẾN LƯỢC NGỮ PHÁP & THÀNH NGỮ HSK 5-6: Kiểm tra liên từ câu phức đa tầng hoặc Thành ngữ (成语) thông dụng trong ngữ cảnh xã hội/công việc.\n";
+    } else {
+      instruction +=
+        "2. CHIẾN LƯỢC HỌC THUẬT HSK 7-9: Kiểm tra từ vựng văn viết trang trọng, cận nghĩa tinh tế hoặc Thành ngữ/ngữ pháp cao cấp trong ngữ cảnh chuyên sâu.\n";
+    }
+    return instruction;
+  }
+
+  // Nhánh Tiếng Anh (Chuẩn 9 cấp CEFR: Level 1-3 Tiểu học, Level 4 = A2 Lớp 6-7, Level 5-6 = A2+/B1, Level 7-9 = B1+/B2/C1-C2)
+  if (levelNum <= 3) {
+    instruction +=
+      roll < 0.55
+        ? "2. CHIẾN LƯỢC TỪ VỰNG TIỂU HỌC (Pre-A1 -> A1+ / Lớp 1-5): Tạo câu ngắn gọn 5-10 từ với danh từ, động từ hành động hoặc tính từ cực kỳ quen thuộc hằng ngày. TUYỆT ĐỐI CẤM Idioms, CẤM Phrasal Verbs khó, CẤM từ vựng trình độ A2+/B1 trở lên.\n"
+        : "2. CHIẾN LƯỢC NGỮ PHÁP TIỂU HỌC (Pre-A1 -> A1+ / Lớp 1-5): Kiểm tra to be (am/is/are), mạo từ (a/an), số ít/số nhiều, Hiện tại đơn/tiếp diễn, giới từ vị trí đơn giản (in/on/under/at) hoặc tính từ sở hữu. TUYỆT ĐỐI CẤM từ học thuật/Idioms.\n";
+    instruction +=
+      "3. GỢI Ý ('hint'): Bản dịch Tiếng Việt ngắn gọn, tự nhiên và dễ hiểu cho học sinh Tiểu học.\n";
+  } else if (levelNum === 4) {
+    instruction +=
+      roll < 0.6
+        ? "2. CHIẾN LƯỢC NGỮ PHÁP TRỌNG TÂM A2 (Discovery / Lớp 6-7): Kiểm tra Quá khứ đơn, So sánh hơn, Giới từ thời gian/nơi chốn thông dụng, Trạng từ tần suất/thể cách cơ bản, Động từ phổ thông, 'be going to' hoặc 'should/must'. Độ dài câu vừa phải (8-13 từ).\n"
+        : "2. CHIẾN LƯỢC TỪ VỰNG & CỤM QUEN THUỘC A2 (Discovery / Lớp 6-7): Kiểm tra từ vựng đời sống/trường học hoặc cụm cố định rất quen thuộc mức A2 (VD: interested in, good at, look after, listen to, make/do). Độ dài câu vừa phải (8-13 từ).\n";
+    instruction +=
+      "3. HÀNG RÀO CHỐNG VƯỢT CẤP A2 (BẮT BUỘC): TUYỆT ĐỐI CẤM dùng Idioms, CẤM từ vựng mức B1/B2/C1 (như 'exhausted', 'nevertheless', 'furthermore', 'mitigate'...) và TUYỆT ĐỐI CẤM tạo bẫy 4 Phrasal Verbs cùng gốc dễ gây nhầm lẫn kiểu B1-B2 (như give up / give in / give away / give back). Trường 'hint' PHẢI là bản dịch Tiếng Việt tự nhiên của cả câu.\n";
+  } else if (levelNum <= 6) {
+    if (roll < 0.45) {
+      instruction +=
+        "2. CHIẾN LƯỢC NGỮ PHÁP A2+ / B1 (Lớp 8-10): Kiểm tra Hiện tại hoàn thành, Câu điều kiện loại 1, Động từ khuyết thiếu, Liên từ cơ bản (because/although/however), So sánh nhất hoặc V-ing/To-V.\n";
+    } else if (roll < 0.8) {
+      instruction +=
+        "2. CHIẾN LƯỢC COLLOCATIONS & PHRASAL VERBS THÔNG DỤNG A2+ / B1: Kiểm tra cụm động từ hoặc kết hợp từ phổ biến trình độ A2+/B1 (tránh thành ngữ cổ/quá hiếm gặp).\n";
+    } else {
+      instruction +=
+        "2. CHIẾN LƯỢC TỪ VỰNG NGỮ CẢNH A2+ / B1: Kiểm tra từ vựng thực tế trình độ A2+/B1 trong ngữ cảnh rõ ràng. Trường 'hint' ghi bản dịch Tiếng Việt tự nhiên.\n";
+    }
+  } else {
+    if (roll < 0.35) {
+      instruction +=
+        "2. CHIẾN LƯỢC COLLOCATIONS & IDIOMS HỌC THUẬT (B1+ -> C2): Kiểm tra cụm từ cố định trang trọng, Phrasal Verbs nâng cao hoặc Idioms đúng cấp độ. 3 distractors là các từ dễ nhầm khi dịch word-by-word.\n";
+    } else if (roll < 0.7) {
+      instruction +=
+        "2. CHIẾN LƯỢC NGỮ PHÁP HỌC THUẬT (B1+ -> C2): Kiểm tra Câu bị động, Mệnh đề quan hệ, Điều kiện loại 2/3/hỗn hợp, Đảo ngữ hoặc Liên từ học thuật.\n";
+    } else {
+      instruction +=
+        "2. CHIẾN LƯỢC PARAPHRASING & SẮC THÁI TỪ VỰNG (B1+ -> C2): Kiểm tra lựa chọn từ chính xác theo ngữ cảnh học thuật. Trường 'hint' ghi bản dịch Tiếng Việt tự nhiên kèm từ đồng nghĩa Tiếng Anh trong ngoặc đơn.\n";
+    }
+  }
+
+  return instruction;
+};
 
 // ============================================================================
 // CỖ MÁY NẠP ĐẠN NGUYÊN TỬ TỐI THƯỢNG (HYDRATION PIPELINE)
@@ -457,25 +589,12 @@ export const executeHydrateQuestion = async (
             tType === 'ioe_fill_blank' ||
             tType === 'fillblank'
           ) {
-            let matrixInstruction = '\n[YÊU CẦU SƯ PHẠM QUỐC TẾ CHO GAME ĐIỀN TỪ]:\n';
-            matrixInstruction +=
-              "1. BẮT BUỘC TRẢ VỀ: Sinh thêm một mảng 'distractors' chứa CHÍNH XÁC 3 từ nhiễu sai (Bẫy), khác hẳn 'targetWord'. TUYỆT ĐỐI không để mảng này rỗng.\n";
-            if (userGrammarConstraint) {
-              matrixInstruction +=
-                "2. CHIẾN LƯỢC NGỮ PHÁP (Khóa cứng): Câu đố PHẢI tuân thủ tuyệt đối [YÊU CẦU NGỮ PHÁP ÉP BUỘC TỪ NGƯỜI DÙNG] ở trên. 'targetWord' phải phản ánh đúng cấu trúc ngữ pháp đó.\n";
-            } else {
-              const matrixRoll = Math.random();
-              if (matrixRoll < 0.35) {
-                matrixInstruction +=
-                  '2. CHIẾN LƯỢC COLLOCATIONS (35%): Câu đố kiểm tra Cụm từ cố định / Phrasal Verbs / Idioms. Từ đục lỗ (targetWord) nằm trong cụm đó. 3 distractors là các từ dễ nhầm lẫn khi dịch word-by-word.\n';
-              } else if (matrixRoll < 0.7) {
-                matrixInstruction +=
-                  "2. CHIẾN LƯỢC NGỮ PHÁP (35%): Kiểm tra chuyên sâu một mảng Ngữ pháp phù hợp cấp độ (Giới từ, Mạo từ, Liên từ, Chia động từ...). 'targetWord' mang chức năng ngữ pháp.\n";
-              } else {
-                matrixInstruction +=
-                  "2. CHIẾN LƯỢC PARAPHRASING (30%): Kiểm tra từ đồng nghĩa theo ngữ cảnh. Trường 'hint' ghi bản dịch Tiếng Việt tự nhiên kèm từ đồng nghĩa bằng ngôn ngữ đích trong ngoặc đơn.\n";
-              }
-            }
+            // [Ver 1.3] Phân tầng chiến lược sư phạm chuẩn 9 cấp độ EN/ZH (chống vượt cấp Level 4 = A2)
+            const matrixInstruction = buildFillBlankPedagogyInstruction(
+              levelList,
+              targetLang,
+              userGrammarConstraint
+            );
 
             tempGeneratedData = await safeFactory.forgeContext(
               'fill_blank',
@@ -493,11 +612,15 @@ export const executeHydrateQuestion = async (
                 tempGeneratedData.displaySentence,
                 tempGeneratedData.targetWord
               );
-              tempGeneratedData.distractors = ensureFillBlankDistractors(
+              const safeEnsureDistractors = /** @type {any} */ (
+                ensureFillBlankDistractors
+              );
+              tempGeneratedData.distractors = safeEnsureDistractors(
                 tempGeneratedData.distractors,
                 tempGeneratedData.targetWord,
                 targetLang,
-                localDeckForOffline
+                localDeckForOffline,
+                level
               );
             }
           } else if (

@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/engines/aiFactory.js
 // NGUỒN GỐC: Tầng 3 (Engines) — Vỏ Facade mỏng (Giải phẫu AiFactoryEngine 1.445 dòng)
-// PHIÊN BẢN: Ver 2.0
-// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 11:10 (GMT+7)
+// PHIÊN BẢN: Ver 2.1
+// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 22:37 (GMT+7)
 // NHIỆM VỤ: Vỏ Facade mỏng điều phối và bảo toàn 100% hợp đồng API gốc của
 //           `AiFactoryEngine` (`batchEnrich`, `getHistoryPrompt`, `_buildSystemPrompt`,
 //           `_getMasterSchema`, `_executeForgeCall`, `forgeBaseCard`, `forgeMatrix`,
@@ -14,8 +14,16 @@
 //             chống đồng nghĩa 2 chiều, cân bằng câu văn ±25% & `hardMode`.
 //           - `aiFactorySchemas.js`: Bộ dựng JSON Schema khóa ngôn ngữ 2 chiều,
 //             `Same-Arity` & `hardMode`.
-//           - Vá triệt để cạm bẫy `args[8]` trên named export `forgeContext` để
-//             truyền trọn vẹn cờ `hardMode` cho chế độ AI Thuần (`ai_pure`).
+//           Nâng cấp Ver 2.1 (Diệt 100% Request Thây ma & Ngủ đúp delayMs x 2):
+//           - Tạo `localAbortCtrl` nội bộ liên động với `window.__currentGameAbortController`
+//             và dọn sạch event listener trong `finally` (0 memory leak).
+//           - Truyền trực tiếp `{ signal, timeoutMs, skipPostDelay: true }` xuống
+//             `callGeminiApi` trong cả `_executeForgeCall` và `batchEnrich`:
+//             + Khi chạm trần timeout, lập tức `localAbortCtrl.abort()` để cắt
+//               fetch và nhả khóa `withApiLock` trong 0ms (chống Domino Mutex Starvation).
+//             + Xóa ngủ đúp `delayMs x 2` vì `QueueEngine` đã quản lý nhịp đúc đạn.
+//           - Cân chỉnh biên độ timeout vật lý `innerApiTimeoutMs <= outerTimeoutMs`
+//             và bảo toàn 100% hợp đồng Exports / `args[8]` (`hardMode`).
 // ============================================================================
 
 import { parseAiJson, shuffleArray } from '../utils/helpers.js';
@@ -30,6 +38,60 @@ import {
 } from './factory/aiFactoryUtils.js';
 import { buildForgeSystemPrompt } from './factory/aiFactoryPrompts.js';
 import { getForgeMasterSchema } from './factory/aiFactorySchemas.js';
+
+/**
+ * Tạo một AbortController cục bộ tự động hủy theo `window.__currentGameAbortController`
+ * (nếu đang có phiên game hoạt động) kèm hàm `cleanup` tháo listener an toàn trong `finally`.
+ * @returns {{ controller: AbortController, signal: AbortSignal, cleanup: () => void }}
+ */
+const createLinkedAbortScope = () => {
+  const controller = new AbortController();
+  /** @type {AbortSignal | null} */
+  const gameSignal =
+    typeof window !== 'undefined' &&
+    /** @type {any} */ (window).__currentGameAbortController?.signal
+      ? /** @type {any} */ (window).__currentGameAbortController.signal
+      : null;
+
+  const onGameAbort = () => {
+    try {
+      controller.abort('Game session aborted');
+    } catch {
+      // Bỏ qua lỗi abort trên môi trường cũ
+    }
+  };
+
+  if (gameSignal) {
+    if (gameSignal.aborted) {
+      onGameAbort();
+    } else {
+      gameSignal.addEventListener('abort', onGameAbort, { once: true });
+    }
+  }
+
+  const cleanup = () => {
+    if (gameSignal) {
+      gameSignal.removeEventListener('abort', onGameAbort);
+    }
+  };
+
+  return {
+    controller,
+    signal: controller.signal,
+    cleanup
+  };
+};
+
+/**
+ * Tính trần timeout nội bộ truyền xuống `geminiApi.js` luôn nhỏ hơn biên vòng ngoài
+ * của `aiFactory.js` để tầng mạng tự cắt sạch trước khi vòng ngoài nổ timeout.
+ * @param {number} outerTimeoutMs
+ * @returns {number}
+ */
+const resolveInnerApiTimeoutMs = (outerTimeoutMs) => {
+  const safeOuter = Math.max(10000, Number(outerTimeoutMs) || 25000);
+  return Math.max(8000, safeOuter - 2500);
+};
 
 export const AiFactoryEngine = {
   // ==========================================================================
@@ -72,8 +134,9 @@ export const AiFactoryEngine = {
     }
 
     if (batchTargets.length > 0) {
-      /** @type {any} */
+      /** @type {ReturnType<typeof setTimeout> | null} */
       let timeoutId = null;
+      const abortScope = createLinkedAbortScope();
       try {
         const targetLangName = safeLang === 'zh' ? 'Tiếng Trung' : 'Tiếng Anh';
         let prompt =
@@ -94,11 +157,25 @@ export const AiFactoryEngine = {
           required: ['translations']
         };
 
-        const aiPromise = callGeminiApi(prompt, schema, apiKey);
-        const dynamicTimeout = resolveDynamicTimeout(30000);
+        const dynamicTimeout = resolveDynamicTimeout(25000);
+        const innerApiTimeout = resolveInnerApiTimeoutMs(dynamicTimeout);
+
+        const aiPromise = callGeminiApi(prompt, schema, apiKey, {
+          signal: abortScope.signal,
+          timeoutMs: innerApiTimeout,
+          skipRetryOnTimeout: true,
+          skipPostDelay: true
+        });
 
         const timeoutPromise = new Promise((_, reject) => {
-          timeoutId = setTimeout(() => reject(new Error('Timeout')), dynamicTimeout);
+          timeoutId = setTimeout(() => {
+            reject(new Error('Timeout'));
+            try {
+              abortScope.controller.abort('Batch enrich timeout');
+            } catch {
+              // Bỏ qua lỗi abort
+            }
+          }, dynamicTimeout);
         });
 
         const res = await Promise.race([aiPromise, timeoutPromise]);
@@ -125,7 +202,8 @@ export const AiFactoryEngine = {
         console.warn('Pre-flight Batch enrich error:', e);
         logFactoryEvent('Lỗi tự động điền từ (Batch Enrich) sập', e);
       } finally {
-        if (timeoutId) clearTimeout(timeoutId);
+        if (timeoutId !== null) clearTimeout(timeoutId);
+        abortScope.cleanup();
       }
     }
 
@@ -211,7 +289,8 @@ export const AiFactoryEngine = {
   },
 
   /**
-   * Lõi gọi chung cho 3 Lò đúc: Prompt + Schema khóa ngôn ngữ + Timeout + Null-Safety + Dọn Timer.
+   * Lõi gọi chung cho 3 Lò đúc: Prompt + Schema khóa ngôn ngữ + AbortController
+   * liên động cắt fetch 0ms khi quá hạn + `skipPostDelay: true` diệt ngủ đúp.
    * @param {any} params
    */
   _executeForgeCall: async function ({
@@ -225,12 +304,13 @@ export const AiFactoryEngine = {
     dataMode = 'vocab',
     isReverse = false,
     hardMode = false,
-    defaultTimeoutMs = 32000,
+    defaultTimeoutMs = 25000,
     extraTimeoutMs = 0,
     timeoutLabel = 'AI Forge Timeout'
   }) {
-    /** @type {any} */
+    /** @type {ReturnType<typeof setTimeout> | null} */
     let timeoutId = null;
+    const abortScope = createLinkedAbortScope();
     try {
       const safeLang = normalizeForgeLang(lang);
       const actualIsReverse = Boolean(isReverse);
@@ -257,14 +337,27 @@ export const AiFactoryEngine = {
         isHardMode
       );
 
-      const aiPromise = callGeminiApi(prompt, schema, apiKey);
       const dynamicTimeout = resolveDynamicTimeout(defaultTimeoutMs, extraTimeoutMs);
+      const innerApiTimeout = resolveInnerApiTimeoutMs(dynamicTimeout);
+
+      // Truyền xuyên suốt signal + timeoutMs nội bộ + skipPostDelay: true xuống geminiApi.js
+      // (diệt 100% Request Thây ma ôm khóa withApiLock và xóa ngủ đúp delayMs x 2)
+      const aiPromise = callGeminiApi(prompt, schema, apiKey, {
+        signal: abortScope.signal,
+        timeoutMs: innerApiTimeout,
+        skipRetryOnTimeout: true,
+        skipPostDelay: true
+      });
 
       const timeoutPromise = new Promise((_, reject) => {
-        timeoutId = setTimeout(
-          () => reject(new Error(timeoutLabel)),
-          dynamicTimeout
-        );
+        timeoutId = setTimeout(() => {
+          reject(new Error(timeoutLabel));
+          try {
+            abortScope.controller.abort(timeoutLabel);
+          } catch {
+            // Bỏ qua lỗi abort
+          }
+        }, dynamicTimeout);
       });
 
       const res = await Promise.race([aiPromise, timeoutPromise]);
@@ -278,7 +371,8 @@ export const AiFactoryEngine = {
 
       return { parsed, tokenMetadata: res?.tokenMetadata || null };
     } finally {
-      if (timeoutId) clearTimeout(timeoutId);
+      if (timeoutId !== null) clearTimeout(timeoutId);
+      abortScope.cleanup();
     }
   },
 
@@ -317,7 +411,7 @@ export const AiFactoryEngine = {
         dataMode,
         isReverse,
         hardMode: false,
-        defaultTimeoutMs: 32000,
+        defaultTimeoutMs: 25000,
         timeoutLabel: 'AI Base Card Timeout'
       });
 
@@ -386,7 +480,7 @@ export const AiFactoryEngine = {
         dataMode,
         isReverse,
         hardMode: false,
-        defaultTimeoutMs: 35000,
+        defaultTimeoutMs: 25000,
         timeoutLabel: 'AI Matrix Timeout'
       });
 
@@ -462,7 +556,7 @@ export const AiFactoryEngine = {
         dataMode,
         isReverse: actualIsReverse,
         hardMode: isHardMode,
-        defaultTimeoutMs: isReading ? 42000 : 35000,
+        defaultTimeoutMs: isReading ? 32000 : 25000,
         extraTimeoutMs: isReading ? 5000 : 0,
         timeoutLabel: `AI Context Timeout (${subType})`
       });
@@ -514,7 +608,7 @@ export const AiFactoryEngine = {
   }
 };
 
-// Named Exports tương thích trực tiếp với Mapping.md (đã vá trọn bẫy `args[8]` cho `forgeContext`)
+// Named Exports tương thích trực tiếp với Mapping.md (đã bảo toàn trọn `args[8]` cho `forgeContext`)
 /** @param {any[]} args */
 export const batchEnrich = (...args) =>
   AiFactoryEngine.batchEnrich(args[0], args[1], args[2], args[3], args[4]);

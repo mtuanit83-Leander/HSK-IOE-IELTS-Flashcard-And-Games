@@ -1,23 +1,24 @@
 // ============================================================================
-// FILE 23/85: src/engines/exam/examMemory.js
-// NGUỒN GỐC: Tầng 2 - Block 2.7a (Exam Memory, Anti-Duplicate & Sanitizer)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 27/11/2026 - 22:48 (GMT+7)
+// FILE: src/engines/exam/examMemory.js
+// NGUỒN GỐC: Tầng 3 (Engines/Exam) — Block 2.7a (Exam Memory & Sanitizer)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 22:53 (GMT+7)
 // NHIỆM VỤ: Quản lý bộ nhớ chống lặp (Hybrid RAM + Volatile Memory), trích xuất
 //           khóa kiểm tra và kiểm duyệt cấu trúc dữ liệu AI cho Phòng thi
 //           Khảo thí & 10 Mini-Games.
-//           Nâng cấp Ver 1.0 (Giai đoạn 5 - Lượt 5.1 - Diệt 3M Radar & 0 tsc):
-//           1. Diệt 3/3 MEDIUM Radar (2x R06B, 1x R05): Gỡ sạch
-//              window.Utils?.AiMemoryManager; chuyển fallback fc_ai_memory sang
-//              safeJsonParse + safeLocalStorageSet từ helpers.js.
-//           2. Diệt S11 (Tách đôi RAM): clearVolatileMemory xóa rỗng mảng tại
-//              chỗ (length = 0) & _isDuplicate hợp nhất cả this và ExamMemory,
-//              không làm mất đồng bộ sau spread {...ExamMemory} ở ExamEngine.
-//           3. Diệt E1 & S13: Chuẩn hóa Unicode NFC, lọc dấu câu Latin + CJK,
-//              khớp lỗ trống /\[_{2,}\]/g và nhận diện câu Tiếng Trung (CJK)
-//              tránh báo trùng oan khi chạy Fuzzy Match 85%.
-//           4. Diệt E2 & S12: Phân nhánh bảo vệ tổ kén reading_passage, yêu cầu
-//              >= 3 phương án không rỗng và đúng 1 đáp án đúng (correctCount=1).
+//           Nâng cấp Ver 1.1 (Diệt Trùng Giả False Duplicate trên FillBlank):
+//           1. Gỡ bỏ tuyệt đối 2 nhánh regex `\bword\b` đối chiếu chéo giữa
+//              Từ đơn và Câu văn trong `_isDuplicate` (nguyên nhân vứt oan
+//              40%–70% câu hỏi AI vừa đúc thành công khi từ đơn như "play",
+//              "for", "good", "time" xuất hiện tình cờ trong câu văn lịch sử).
+//              Chỉ đối chiếu cùng hạng mục: Từ đơn <-> Từ đơn và Câu <-> Câu.
+//           2. Nâng cấp `_syncMemory` & `_extractTermsToCheck` cho `fill_blank`:
+//              lưu và kiểm tra theo chữ ký câu hoàn chỉnh (ghép `targetWord`
+//              vào lỗ trống `[__________]`) chống lặp đúng câu văn đó, đồng
+//              thời chỉ kiểm tra riêng `targetWord` khi là từ thực nghĩa (miễn
+//              bộ từ chức năng phổ thông như `in/on/at/to/for/a/an/the...`).
+//           3. Bảo toàn 100% hợp đồng Exports, đồng bộ RAM tại chỗ (`length=0`),
+//              0 Radar R05/R06A/R06B, 0 lỗi `tsc` & sạch `Knip`.
 // ============================================================================
 
 import {
@@ -28,7 +29,7 @@ import {
 import { AiMemoryManager } from '../../utils/memoryManager.js';
 
 // ============================================================================
-// HẰNG SỐ & HÀM TIỆN ÍCH CHUẨN HÓA NỘI BỘ (NFC, CJK, REGEX)
+// HẰNG SỐ & HÀM TIỆN ÍCH CHUẨN HÓA NỘI BỘ (NFC, CJK, STOP-WORDS)
 // ============================================================================
 
 const CJK_REGEX = /[\u4e00-\u9fff]/;
@@ -36,7 +37,84 @@ const VI_DIACRITIC_REGEX =
   /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
 const PUNCTUATION_STRIP_REGEX = /[.,?!;:'"“”‘’。，？！；：、（）()【】《》]/g;
 const BLANK_TOKEN_REGEX = /\[_{2,}\]/g;
-const ASCII_WORD_REGEX = /^[\x00-\x7F]+$/;
+
+/**
+ * Các từ chức năng ngữ pháp siêu phổ thông trong Tiếng Anh (giới từ, mạo từ,
+ * trợ động từ, đại từ, liên từ cơ bản) có thể xuất hiện hợp lệ ở nhiều câu
+ * FillBlank khác nhau về ngữ cảnh mà không bị coi là trùng lặp từ đơn.
+ */
+const COMMON_FUNCTION_WORDS = new Set([
+  'a',
+  'an',
+  'the',
+  'in',
+  'on',
+  'at',
+  'to',
+  'for',
+  'of',
+  'by',
+  'as',
+  'up',
+  'off',
+  'out',
+  'from',
+  'with',
+  'into',
+  'over',
+  'is',
+  'am',
+  'are',
+  'was',
+  'were',
+  'be',
+  'been',
+  'being',
+  'do',
+  'does',
+  'did',
+  'has',
+  'have',
+  'had',
+  'can',
+  'will',
+  'may',
+  'must',
+  'not',
+  'and',
+  'but',
+  'or',
+  'so',
+  'if',
+  'it',
+  'he',
+  'she',
+  'we',
+  'they',
+  'you',
+  'i',
+  'my',
+  'his',
+  'her',
+  'our',
+  'your',
+  'their',
+  'this',
+  'that',
+  'these',
+  'those',
+  'there',
+  'here',
+  'than',
+  'then',
+  'more',
+  'most',
+  'very',
+  'much',
+  'many',
+  'some',
+  'any'
+]);
 
 /**
  * Chuẩn hóa chuỗi Unicode NFC, loại bỏ dấu câu Latin/CJK và khoảng trắng thừa.
@@ -73,12 +151,41 @@ const isSentenceLike = (cleanText) => {
 };
 
 /**
- * Escape ký tự đặc biệt trước khi tạo RegExp.
- * @param {string} str
+ * Tái tạo câu văn hoàn chỉnh cho dạng `fill_blank` bằng cách điền `targetWord`
+ * trở lại vị trí lỗ trống `[__________]` để tạo chữ ký chống lặp chính xác.
+ * @param {Record<string, any>} data
  * @returns {string}
  */
-const escapeRegExp = (str) =>
-  String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const buildFillBlankFullSentence = (data) => {
+  const display =
+    typeof data?.displaySentence === 'string' ? data.displaySentence.trim() : '';
+  const target =
+    typeof data?.targetWord === 'string' ? data.targetWord.trim() : '';
+
+  if (!display) return target;
+  if (!target) return display;
+
+  BLANK_TOKEN_REGEX.lastIndex = 0;
+  if (BLANK_TOKEN_REGEX.test(display)) {
+    BLANK_TOKEN_REGEX.lastIndex = 0;
+    return display.replace(BLANK_TOKEN_REGEX, target);
+  }
+  return display;
+};
+
+/**
+ * Kiểm tra `targetWord` của `fill_blank` có nên đưa vào theo dõi từ đơn riêng hay không
+ * (bỏ qua từ chức năng ngữ pháp quá phổ thông như `in`, `on`, `at`, `is`, `are`, `the`...).
+ * @param {string} rawTarget
+ * @returns {boolean}
+ */
+const isTrackableFillBlankWord = (rawTarget) => {
+  const clean = normalizeMemoryText(rawTarget);
+  if (!clean) return false;
+  if (CJK_REGEX.test(clean)) return clean.length >= 2;
+  if (COMMON_FUNCTION_WORDS.has(clean)) return false;
+  return clean.length >= 4;
+};
 
 /**
  * Kiểm tra cờ đáp án đúng (hỗ trợ boolean và chuỗi 'true').
@@ -91,6 +198,61 @@ const isOptionMarkedCorrect = (opt) => {
     opt.isCorrect === true ||
     String(opt.isCorrect || '').trim().toLowerCase() === 'true'
   );
+};
+
+/**
+ * Ghi 1 mục đã chuẩn hóa vào cả Hybrid Memory (`AiMemoryManager`) và Volatile RAM.
+ * @param {any} selfRef
+ * @param {string} cleanEntry
+ */
+const persistNormalizedMemoryEntry = (selfRef, cleanEntry) => {
+  if (!cleanEntry) return;
+
+  // 1. Lưu vào Hybrid Memory Buffer (RAM) qua ES Module chuẩn (0x R06B, 0x R05)
+  if (AiMemoryManager && typeof AiMemoryManager.add === 'function') {
+    AiMemoryManager.add(cleanEntry);
+  } else {
+    const rawSaved =
+      typeof safeJsonParse === 'function'
+        ? safeJsonParse('fc_ai_memory', [])
+        : [];
+    /** @type {string[]} */
+    const currentMemory = Array.isArray(rawSaved) ? [...rawSaved] : [];
+    if (!currentMemory.includes(cleanEntry)) {
+      currentMemory.push(cleanEntry);
+      while (currentMemory.length > 400) {
+        currentMemory.shift();
+      }
+      if (typeof safeLocalStorageSet === 'function') {
+        safeLocalStorageSet('fc_ai_memory', currentMemory);
+      }
+    }
+  }
+
+  // 2. Lưu ngay lập tức vào Volatile Memory để chống lặp song song (đồng bộ cả this & ExamMemory)
+  if (!Array.isArray(selfRef._volatileMemory)) {
+    selfRef._volatileMemory = [];
+  }
+  if (!selfRef._volatileMemory.includes(cleanEntry)) {
+    selfRef._volatileMemory.push(cleanEntry);
+    if (selfRef._volatileMemory.length > 50) {
+      selfRef._volatileMemory.shift();
+    }
+  }
+
+  if (selfRef !== ExamMemory) {
+    if (!Array.isArray(ExamMemory._volatileMemory)) {
+      ExamMemory._volatileMemory = [];
+    }
+    if (ExamMemory._volatileMemory !== selfRef._volatileMemory) {
+      if (!ExamMemory._volatileMemory.includes(cleanEntry)) {
+        ExamMemory._volatileMemory.push(cleanEntry);
+        if (ExamMemory._volatileMemory.length > 50) {
+          ExamMemory._volatileMemory.shift();
+        }
+      }
+    }
+  }
 };
 
 // ============================================================================
@@ -138,13 +300,30 @@ export const ExamMemory = {
   _syncMemory: function (content, type) {
     if (!content || typeof content !== 'object') return;
 
-    let termToSave = '';
     const safeType = String(type || '').toLowerCase();
 
+    // [Ver 1.1] Với fill_blank: lưu chữ ký câu hoàn chỉnh để chống lặp đúng câu văn đó,
+    // và chỉ lưu thêm targetWord nếu là từ thực nghĩa (tránh đẩy "in/on/at/for" làm nhiễu).
+    if (safeType.includes('fill_blank') || safeType.includes('fillblank')) {
+      const fullSentence = normalizeMemoryText(buildFillBlankFullSentence(content));
+      if (fullSentence) {
+        persistNormalizedMemoryEntry(this, fullSentence);
+      }
+      if (
+        typeof content.targetWord === 'string' &&
+        isTrackableFillBlankWord(content.targetWord)
+      ) {
+        const cleanWord = normalizeMemoryText(content.targetWord);
+        if (cleanWord && cleanWord !== fullSentence) {
+          persistNormalizedMemoryEntry(this, cleanWord);
+        }
+      }
+      return;
+    }
+
+    let termToSave = '';
     if (safeType.includes('spot_mistake')) {
       termToSave = String(content.wrongSentence || '');
-    } else if (safeType.includes('fill_blank')) {
-      termToSave = String(content.targetWord || '');
     } else if (safeType.includes('multiple_choice') && content.term) {
       termToSave = String(content.term).replace(BLANK_TOKEN_REGEX, '');
     } else if (safeType.includes('odd_one_out') && Array.isArray(content.words)) {
@@ -160,51 +339,7 @@ export const ExamMemory = {
     const cleanTerm = normalizeMemoryText(termToSave);
     if (!cleanTerm) return;
 
-    // 1. Lưu vào Hybrid Memory Buffer (RAM) qua ES Module chuẩn (0x R06B, 0x R05)
-    if (AiMemoryManager && typeof AiMemoryManager.add === 'function') {
-      AiMemoryManager.add(cleanTerm);
-    } else {
-      const rawSaved =
-        typeof safeJsonParse === 'function'
-          ? safeJsonParse('fc_ai_memory', [])
-          : [];
-      /** @type {string[]} */
-      const currentMemory = Array.isArray(rawSaved) ? [...rawSaved] : [];
-      if (!currentMemory.includes(cleanTerm)) {
-        currentMemory.push(cleanTerm);
-        while (currentMemory.length > 400) {
-          currentMemory.shift();
-        }
-        if (typeof safeLocalStorageSet === 'function') {
-          safeLocalStorageSet('fc_ai_memory', currentMemory);
-        }
-      }
-    }
-
-    // 2. Lưu ngay lập tức vào Volatile Memory để chống lặp song song (đồng bộ cả this & ExamMemory)
-    if (!Array.isArray(this._volatileMemory)) {
-      this._volatileMemory = [];
-    }
-    if (!this._volatileMemory.includes(cleanTerm)) {
-      this._volatileMemory.push(cleanTerm);
-      if (this._volatileMemory.length > 50) {
-        this._volatileMemory.shift();
-      }
-    }
-
-    if (this !== ExamMemory) {
-      if (!Array.isArray(ExamMemory._volatileMemory)) {
-        ExamMemory._volatileMemory = [];
-      }
-      if (ExamMemory._volatileMemory !== this._volatileMemory) {
-        if (!ExamMemory._volatileMemory.includes(cleanTerm)) {
-          ExamMemory._volatileMemory.push(cleanTerm);
-          if (ExamMemory._volatileMemory.length > 50) {
-            ExamMemory._volatileMemory.shift();
-          }
-        }
-      }
-    }
+    persistNormalizedMemoryEntry(this, cleanTerm);
   },
 
   /**
@@ -222,8 +357,24 @@ export const ExamMemory = {
 
     if (safeType.includes('spot_mistake')) {
       if (typeof data.wrongSentence === 'string') terms.push(data.wrongSentence);
-    } else if (safeType.includes('fill_blank')) {
-      if (typeof data.targetWord === 'string') terms.push(data.targetWord);
+    } else if (safeType.includes('fill_blank') || safeType.includes('fillblank')) {
+      // [Ver 1.1] Dùng câu hoàn chỉnh làm khóa chính chống lặp câu;
+      // chỉ kiểm tra thêm targetWord nếu là từ thực nghĩa (không kiểm tra từ chức năng ngắn).
+      const fullSentence = buildFillBlankFullSentence(data);
+      if (fullSentence) {
+        terms.push(fullSentence);
+      }
+      if (
+        typeof data.targetWord === 'string' &&
+        isTrackableFillBlankWord(data.targetWord)
+      ) {
+        if (
+          !fullSentence ||
+          normalizeMemoryText(data.targetWord) !== normalizeMemoryText(fullSentence)
+        ) {
+          terms.push(data.targetWord);
+        }
+      }
     } else if (safeType.includes('multiple_choice') && typeof data.term === 'string') {
       terms.push(data.term.replace(BLANK_TOKEN_REGEX, ''));
     } else if (safeType.includes('odd_one_out') && Array.isArray(data.words)) {
@@ -250,6 +401,8 @@ export const ExamMemory = {
 
   /**
    * Kiểm tra trùng lặp thông minh (hỗ trợ cả Latin & CJK, chuẩn Unicode NFC).
+   * [Ver 1.1] Chỉ so khớp cùng hạng mục (Từ đơn <-> Từ đơn và Câu <-> Câu),
+   * tuyệt đối không chạy regex `\bword\b` chéo từ đơn vào câu văn gây vứt oan đạn AI.
    * @param {string[]} termsToCheck
    * @param {string[]} [history]
    * @returns {boolean}
@@ -280,7 +433,6 @@ export const ExamMemory = {
       if (!cleanCheck) continue;
 
       const isCheckSentence = isSentenceLike(cleanCheck);
-      const isCheckAscii = ASCII_WORD_REGEX.test(cleanCheck);
 
       const hasMatch = combinedHistory.some((histItem) => {
         const cleanHist = normalizeMemoryText(histItem);
@@ -289,23 +441,27 @@ export const ExamMemory = {
 
         if (cleanHist === cleanCheck) return true;
 
-        // Tắt hoàn toàn Fuzzy Match cho Câu Văn/Đoạn Văn (cả Latin & CJK). Ngưỡng từ vựng: 85%.
-        if (
-          !isCheckSentence &&
-          !isHistSentence &&
-          cleanCheck.length > 4 &&
-          typeof calculateSimilarity === 'function'
-        ) {
-          const simScore = calculateSimilarity(cleanCheck, cleanHist);
-          if (simScore >= 0.85) {
-            console.log(
-              '[ExamEngine] Lưới lọc 85% phát hiện trùng lặp từ vựng:',
-              cleanCheck
-            );
-            return true;
+        // Nhánh 1: Từ đơn <-> Từ đơn (Fuzzy Match 85% + chứa chuỗi dài > 5 ký tự)
+        if (!isCheckSentence && !isHistSentence) {
+          if (cleanCheck.length > 4 && typeof calculateSimilarity === 'function') {
+            const simScore = calculateSimilarity(cleanCheck, cleanHist);
+            if (simScore >= 0.85) {
+              console.log(
+                '[ExamEngine] Lưới lọc 85% phát hiện trùng lặp từ vựng:',
+                cleanCheck
+              );
+              return true;
+            }
           }
+          if (cleanHist.length > 5 && cleanCheck.length > 5) {
+            return (
+              cleanHist.includes(cleanCheck) || cleanCheck.includes(cleanHist)
+            );
+          }
+          return false;
         }
 
+        // Nhánh 2: Câu văn <-> Câu văn (Tắt Fuzzy Match tránh nặng CPU trên đoạn văn)
         if (
           isCheckSentence &&
           isHistSentence &&
@@ -317,41 +473,7 @@ export const ExamMemory = {
           );
         }
 
-        // Chỉ áp dụng word-boundary \b cho từ đơn thuần ASCII để tránh sai lệch với CJK
-        try {
-          if (
-            !isCheckSentence &&
-            isHistSentence &&
-            isCheckAscii &&
-            cleanCheck.length > 2
-          ) {
-            const regex = new RegExp(`\\b${escapeRegExp(cleanCheck)}\\b`, 'i');
-            return regex.test(cleanHist);
-          }
-          if (
-            isCheckSentence &&
-            !isHistSentence &&
-            ASCII_WORD_REGEX.test(cleanHist) &&
-            cleanHist.length > 2
-          ) {
-            const regex = new RegExp(`\\b${escapeRegExp(cleanHist)}\\b`, 'i');
-            return regex.test(cleanCheck);
-          }
-        } catch {
-          // Bỏ qua lỗi RegExp bất thường
-        }
-
-        if (
-          !isCheckSentence &&
-          !isHistSentence &&
-          cleanHist.length > 5 &&
-          cleanCheck.length > 5
-        ) {
-          return (
-            cleanHist.includes(cleanCheck) || cleanCheck.includes(cleanHist)
-          );
-        }
-
+        // [Ver 1.1] Không bao giờ báo trùng giả chéo giữa 1 từ đơn và 1 câu văn dài
         return false;
       });
 

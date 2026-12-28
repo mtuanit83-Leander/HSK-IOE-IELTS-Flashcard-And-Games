@@ -1,15 +1,24 @@
 // ============================================================================
 // FILE: src/engines/ai/aiWordGamesEngine.js
 // NGUỒN GỐC: Tầng 3 (Engines/AI) — Giải phẫu src/engines/gameAiEngine.js
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 09:30 (GMT+7)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 23:16 (GMT+7)
 // NHIỆM VỤ: Cụm 3 động cơ AI chuyên trách cho nhóm Mini-Games Ngữ cảnh & Từ vựng:
 //           1. `aiDistort`: Sinh lỗi sai tự nhiên cho Spot Mistake (Word/Sentence)
-//              kèm tự phục hồi khớp vật lý `wrongWord` và Gatekeeper ngôn ngữ.
+//              kèm tự phục hồi khớp vật lý `wrongWord`, Gatekeeper ngôn ngữ và
+//              trả kèm `_tokenUsage`.
 //           2. `aiGetNoise`: Sinh từ/chữ nhiễu cho Scramble Hard Mode kèm bộ lọc
 //              trùng lặp đa tầng EN/ZH.
-//           3. `aiMask`: Sinh câu đục lỗ Cloze Test (3 chiến lược Collocations /
-//              Grammar / Paraphrasing) kèm tự chuẩn hóa `[__________]` & Gatekeeper.
+//           3. `aiMask`: Sinh câu đục lỗ Cloze Test (phân tầng sư phạm theo cấp
+//              độ, giữ gợi ý Tiếng Việt dễ hiểu cho Level 1–4 thay vì ép đồng
+//              nghĩa ngoại ngữ ở Chiến lược 3), bổ sung trường `explanation`
+//              Tiếng Việt có dấu & `_tokenUsage`, kèm tự chuẩn hóa `[__________]`.
+//           Nâng cấp Ver 1.1:
+//           - Truyền `{ skipPostDelay: true }` xuống `callGeminiApi` để xóa ngủ
+//             đúp `delayMs x 2` khi chạy bên trong `QueueEngine`.
+//           - Gắn `_tokenUsage: res?._tokenUsage || res?.tokenMetadata || null`
+//             cho `aiMask` và `aiDistort` chống rớt thống kê token.
+//           - Phân tầng gợi ý & từ vựng `aiMask` cho cấp nhỏ (Level 1–4).
 //           (3 named exports sạch Knip & tsc, 0 export default thừa, Cycle-free DAG).
 // ============================================================================
 
@@ -30,6 +39,16 @@ import {
 
 /** @type {any} */
 const SafeIoeDataEngine = IoeDataEngine;
+
+/**
+ * Trích xuất bậc cấp độ số (1..9) từ mã cấp độ đã chuẩn hóa (`en_level_4` / `zh_level_2`).
+ * @param {string} mappedLevel
+ * @returns {number}
+ */
+const extractMappedLevelNumber = (mappedLevel) => {
+  const match = String(mappedLevel || '').match(/([1-9])/);
+  return match ? parseInt(match[1], 10) : 4;
+};
 
 // ============================================================================
 // 1. ĐỘNG CƠ TẠO LỖI SAI TRỰC TUYẾN (SPOT MISTAKE) + GATEKEEPER HẬU KIỂM
@@ -149,9 +168,10 @@ export const aiDistort = async (
   }
 
   // Giữ nguyên lan truyền lỗi mạng / GLOBAL_PAUSE lên tầng gọi
-  const res = await callGeminiApi(prompt, schema, apiKey);
+  const res = await callGeminiApi(prompt, schema, apiKey, { skipPostDelay: true });
   const parsed = safeParseGeminiResult(res);
   if (!parsed) return null;
+  const tokenUsage = res?._tokenUsage || res?.tokenMetadata || null;
 
   // GATEKEEPER HẬU KIỂM CHO AI_DISTORT
   if (type === 'word') {
@@ -174,7 +194,8 @@ export const aiDistort = async (
     return {
       ...parsed,
       wrongWord,
-      explanation: explanation || 'Lỗi chính tả/hình thái từ.'
+      explanation: explanation || 'Lỗi chính tả/hình thái từ.',
+      _tokenUsage: tokenUsage
     };
   }
 
@@ -227,7 +248,8 @@ export const aiDistort = async (
     wrongSentence,
     wrongWord: exactWrongWord,
     correction,
-    explanation: explanation || 'Lỗi ngữ pháp hoặc ngữ cảnh trong câu.'
+    explanation: explanation || 'Lỗi ngữ pháp hoặc ngữ cảnh trong câu.',
+    _tokenUsage: tokenUsage
   };
 };
 
@@ -326,7 +348,7 @@ export const aiGetNoise = async (
     required: ['noise']
   };
 
-  const res = await callGeminiApi(prompt, schema, apiKey);
+  const res = await callGeminiApi(prompt, schema, apiKey, { skipPostDelay: true });
   const parsed = safeParseGeminiResult(res);
   const rawNoise = Array.isArray(parsed?.noise) ? parsed.noise : [];
 
@@ -398,8 +420,8 @@ export const aiGetNoise = async (
 
 /**
  * Đục lỗ một từ trọng tâm trong câu và sinh 3 phương án nhiễu cho FillBlank
- * (3 chiến lược: Collocations / Grammar & Cohesion / Paraphrasing) kèm tự chuẩn hóa
- * `[__________]` và Gatekeeper kiểm định ngôn ngữ + khử trùng lặp.
+ * (phân tầng sư phạm theo cấp độ, bảo toàn gợi ý Tiếng Việt dễ hiểu cho Level 1–4)
+ * kèm tự chuẩn hóa `[__________]`, `explanation` Tiếng Việt & `_tokenUsage`.
  *
  * @param {string} text
  * @param {string} hintFallback
@@ -429,13 +451,20 @@ export const aiMask = async (
   );
   const safeTopic = normalizeTopic(topic);
   const mappedLevel = normalizeLevelKey(level, safeLang);
+  const levelNum = extractMappedLevelNumber(mappedLevel);
+  const isLowerLevel = safeLang === 'zh' ? levelNum <= 2 : levelNum <= 4;
   const targetLang = safeLang === 'zh' ? 'Chinese' : 'English';
   const langName = safeLang === 'zh' ? 'Tiếng Trung' : 'Tiếng Anh';
 
   const rand = Math.floor(Math.random() * 100);
   let strategy = 1;
-  if (rand >= 35 && rand < 70) strategy = 2;
-  else if (rand >= 70) strategy = 3;
+  if (isLowerLevel) {
+    // Cấp nhỏ (EN Level 1-4 / ZH HSK 1-2): ưu tiên Ngữ pháp trọng tâm & Từ vựng thực tế
+    strategy = rand < 55 ? 2 : 3;
+  } else {
+    if (rand >= 35 && rand < 70) strategy = 2;
+    else if (rand >= 70) strategy = 3;
+  }
 
   let microPrompt = '';
   if (card) {
@@ -460,22 +489,28 @@ export const aiMask = async (
     prompt += `[CHIẾN LƯỢC 1: COLLOCATIONS]\n`;
     prompt += `- Chỉ thị: Đục lỗ MỘT TỪ DUY NHẤT cấu thành nên một cụm từ cố định.\n`;
     prompt += `- Nhiễu: 3 đáp án nhiễu CÙNG TỪ LOẠI mà học viên dễ nhầm do thói quen dịch word-by-word.\n`;
-    prompt += `- Gợi ý (hint): Dịch nghĩa ngắn gọn của TỪ BỊ ĐỤC LỖ sang tiếng Việt.\n`;
+    prompt += `- Gợi ý (hint): Dịch nghĩa ngắn gọn, tự nhiên bằng Tiếng Việt có dấu.\n`;
   } else if (strategy === 2) {
     prompt += `[CHIẾN LƯỢC 2: GRAMMAR & COHESION]\n`;
     prompt += `- Chỉ thị: Đục lỗ vị trí ngữ pháp (Giới từ, Mạo từ, Đại từ, Từ nối, Chia thì).\n`;
-    prompt += `- Nhiễu: 3 đáp án nhiễu CÙNG TỪ LOẠI nhưng sai logic/cấu trúc.\n`;
-    prompt += `- Gợi ý (hint): Giải thích ngắn gọn bằng Tiếng Việt tại sao dùng từ này (VD: "Đi với danh từ X").\n`;
+    prompt += `- Nhiễu: 3 đáp án nhiễu CÙNG TỪ LOẠI và ĐÚNG CẤP ĐỘ nhưng sai logic/cấu trúc.\n`;
+    prompt += `- Gợi ý (hint): Bản dịch Tiếng Việt tự nhiên của câu hoặc gợi ý ngắn gọn bằng Tiếng Việt có dấu.\n`;
+  } else if (isLowerLevel) {
+    prompt += `[CHIẾN LƯỢC 3: TỪ VỰNG NGỮ CẢNH CẤP CƠ BẢN]\n`;
+    prompt += `- Chỉ thị: Đục lỗ Tính từ, Động từ, hoặc Danh từ quen thuộc trong câu.\n`;
+    prompt += `- Nhiễu: 3 từ đơn giản, đúng cấp độ, khác nghĩa rõ ràng với ngữ cảnh.\n`;
+    prompt += `- Gợi ý (hint): Bản dịch TIẾNG VIỆT CÓ DẤU tự nhiên, dễ hiểu của cả câu (KHÔNG viết gợi ý bằng ngoại ngữ gây khó hiểu cho học sinh cấp nhỏ).\n`;
   } else {
     prompt += `[CHIẾN LƯỢC 3: PARAPHRASING]\n`;
     prompt += `- Chỉ thị: Đục lỗ Tính từ, Động từ, hoặc Danh từ cốt lõi.\n`;
     prompt += `- Nhiễu: 3 từ hợp lệ ngữ pháp nhưng sai ý nghĩa ngữ cảnh.\n`;
-    prompt += `- Gợi ý (hint): KHÔNG DỊCH TIẾNG VIỆT. Viết lại (paraphrase) từ bị đục bằng từ đồng nghĩa (synonyms) BẰNG CHÍNH NGÔN NGỮ ĐÍCH (${langName}).\n`;
+    prompt += `- Gợi ý (hint): Bản dịch Tiếng Việt tự nhiên kèm từ đồng nghĩa (synonym) bằng ${langName} trong ngoặc đơn.\n`;
   }
 
   prompt += `\n[QUY TẮC ĐỤC LỖ]:\n`;
   prompt += `- Thay thế từ bị đục bằng CHÍNH XÁC: "[__________]" (10 dấu gạch dưới).\n`;
   prompt += `- Giữ nguyên dấu câu xung quanh.\n`;
+  prompt += `- Trường 'explanation': Giải thích ngắn gọn bằng TIẾNG VIỆT CÓ DẤU vì sao chọn 'targetWord' và vì sao 3 từ nhiễu sai.\n`;
   if (safeLang === 'zh') prompt += `- ABSOLUTELY NO UNICODE ESCAPING. Return raw UTF-8.\n`;
 
   let injectedRule = '';
@@ -509,16 +544,25 @@ export const aiMask = async (
       distractors: {
         type: 'ARRAY',
         items: { type: 'STRING' },
-        description: 'ARRAY OF 3 WRONG OPTIONS. MUST BE REAL WORDS.'
+        description: 'ARRAY OF 3 WRONG OPTIONS. MUST BE REAL WORDS AT TARGET LEVEL.'
       },
-      hint: { type: 'STRING', description: 'Hint in Vietnamese or paraphrased target language.' }
+      hint: {
+        type: 'STRING',
+        description: 'Natural Vietnamese translation/hint with diacritics.'
+      },
+      explanation: {
+        type: 'STRING',
+        description:
+          'Concise grammar/vocabulary explanation in Vietnamese with diacritics.'
+      }
     },
-    required: ['displaySentence', 'targetWord', 'distractors', 'hint']
+    required: ['displaySentence', 'targetWord', 'distractors', 'hint', 'explanation']
   };
 
-  const res = await callGeminiApi(prompt, schema, apiKey);
+  const res = await callGeminiApi(prompt, schema, apiKey, { skipPostDelay: true });
   const parsed = safeParseGeminiResult(res);
   if (!parsed) return null;
+  const tokenUsage = res?._tokenUsage || res?.tokenMetadata || null;
 
   // TỰ PHỤC HỒI & GATEKEEPER HẬU KIỂM CHO AI_MASK
   let displaySentence = String(parsed.displaySentence || '').trim();
@@ -529,6 +573,7 @@ export const aiMask = async (
 
   const targetWord = String(parsed.targetWord || '').trim();
   const hint = String(parsed.hint || '').trim() || String(hintFallback || '').trim();
+  const explanation = String(parsed.explanation || '').trim();
 
   if (!displaySentence || !displaySentence.includes('[__________]') || !targetWord) {
     console.warn(
@@ -573,6 +618,8 @@ export const aiMask = async (
     displaySentence,
     targetWord,
     distractors: validDistractors,
-    hint
+    hint,
+    explanation,
+    _tokenUsage: tokenUsage
   };
 };

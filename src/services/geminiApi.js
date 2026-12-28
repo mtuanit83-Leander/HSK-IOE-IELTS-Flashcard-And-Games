@@ -1,8 +1,8 @@
 // ============================================================================
-// FILE 14/100: src/services/geminiApi.js
+// FILE: src/services/geminiApi.js
 // NGUỒN GỐC: Tầng 2 - Block 2.1c (Gemini API Service — Sóng 3C Facade)
-// PHIÊN BẢN: Ver 2.0
-// NGÀY GIỜ NÂNG CẤP: 11/12/2026 - 05:51 (GMT+7)
+// PHIÊN BẢN: Ver 2.1
+// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 22:35 (GMT+7)
 // NHIỆM VỤ: Vỏ Facade mỏng + Động cơ lõi gọi mạng `executeGeminiRequest` và
 //           `callGeminiApi`, lắp ráp trọn vẹn 4 mô-đun con trong
 //           `src/services/gemini/`:
@@ -11,8 +11,17 @@
 //           2. `rpdTracker.js`: Bộ đếm RPD Ma trận 2 chiều.
 //           3. `proxyFetch.js`: 7 tầng Proxy Timeout 8s & Radar `pingGeminiKey`.
 //           4. `cardPrompts.js`: Dynamic Schema SmartFill, Distractors & Grammar.
-//           Bảo toàn 100% hợp đồng API Ver 1.3 (Zero Breaking Changes cho 4/4
-//           Suite A Vitest & toàn bộ 100 files), sạch 0/0/0/0 Radar & 0 tsc.
+//           Nâng cấp Ver 2.1 (Diệt xung đột khóa oan kho Key & Request Thây ma):
+//           - Khi 1 Key gặp 429 RPM: chỉ phạt riêng Key đó (5 phút) và lập tức
+//             xoay sang Key khỏe kế tiếp; CHỈ kích hoạt `triggerGlobalPause(15s)`
+//             khi toàn bộ Key khả dụng đều bị chặn/dính RPM (0 khóa oan 5-6 Key).
+//           - Khóa trần tổng `requestDeadline` cho mọi yêu cầu (diệt bão 8 models
+//             x N keys ôm cứng khóa đơn luồng `withApiLock`).
+//           - Giới hạn tối đa `MAX_TRANSIENT_ERRORS_PER_KEY = 3` (503/500/mạng)
+//             trên mỗi Key để xoay sang Key khỏe nhanh hơn.
+//           - Thay `setTimeout` trần ở `postDelay` bằng `cancellableAbortableDelay`
+//             nhả khóa 0ms khi người chơi thoát game.
+//           - Bảo toàn 100% hợp đồng Exports & tương thích ngược Suite A Vitest.
 // ============================================================================
 
 import { STORAGE_KEYS } from '../config/constants.js';
@@ -45,6 +54,11 @@ import {
 } from './gemini/cardPrompts.js';
 
 /**
+ * Số lỗi máy chủ tạm thời (503/500/mạng) tối đa trên 1 Key trước khi xoay sang Key khỏe kế tiếp.
+ */
+const MAX_TRANSIENT_ERRORS_PER_KEY = 3;
+
+/**
  * @typedef {Object} GeminiRequestOptions
  * @property {'high' | 'background'} [priority='high']
  * @property {AbortSignal | null} [signal=null]
@@ -70,7 +84,8 @@ export {
 // ============================================================================
 // 1. ĐỘNG CƠ LÕI GỌI MẠNG GEMINI (HỢP NHẤT DRY: FREE POOL -> PAID FALLBACK)
 // - Hỗ trợ Priority Mutex Lock 2 mức, Tổng đồng hồ trần `requestDeadline` bấm
-//   giờ sau khi giành khóa (F3/F7), `skipPostDelay` (F2) & vá bẫy 2 Key (F8).
+//   giờ sau khi giành khóa, xoay Key khỏe tức thì khi 1 Key dính RPM, giới hạn
+//   3 lỗi tạm thời/Key và `skipPostDelay`.
 // ============================================================================
 /**
  * Thực thi 1 request Gemini hoàn chỉnh qua Hàng đợi Ưu tiên 2 mức & Key/Model Cascade
@@ -124,14 +139,13 @@ const executeGeminiRequest = async (
         throw new Error('Chưa nhập API Key (Vui lòng cấu hình trong Settings)');
       }
 
-      // [F3 + F7] Tổng đồng hồ trần CHỈ bắt đầu bấm giờ SAU KHI giành được khóa withApiLock
+      // Tổng đồng hồ trần CHỈ bắt đầu bấm giờ SAU KHI giành được khóa withApiLock
+      // Áp trần tổng cho cả request thường lẫn custom timeout (diệt bão 8 models x N keys)
       const configuredTimeoutMs = getConfiguredTimeoutMs();
       const totalTimeoutMs = hasCustomTimeout
         ? Number(opts.timeoutMs)
         : configuredTimeoutMs;
-      const requestDeadline = hasCustomTimeout
-        ? Date.now() + totalTimeoutMs
-        : null;
+      const requestDeadline = Date.now() + totalTimeoutMs;
 
       const rawPointer = parseInt(safeStorageGet('fc_key_pointer', '0'), 10);
       const safePointer =
@@ -143,7 +157,7 @@ const executeGeminiRequest = async (
       const isPremium = safeStorageGet('fc_is_premium_key', 'false') === 'true';
       const cascadeModels = resolveCascadeModels();
 
-      // Xây dựng danh sách ứng viên: xoay tròn Free Keys trước, Paid Key ở cuối tuyệt đối (S1)
+      // Xây dựng danh sách ứng viên: xoay tròn Free Keys trước, Paid Key ở cuối tuyệt đối
       /** @type {Array<{ key: string, isPaid: boolean, freeIndex: number }>} */
       const keyCandidates = [];
       for (let i = 0; i < freeCount; i++) {
@@ -168,22 +182,25 @@ const executeGeminiRequest = async (
       /** @type {any} */
       let lastError = null;
       let shortestWaitMs = Infinity;
-      let hitGlobalPause = false;
+      let rpmHitKeysCount = 0;
+      let attemptedKeysCount = 0;
       let fatalBadRequest = false;
       let fatalTimeout = false;
 
-      // Cho phép tự chờ tối đa 1 nhịp cooldown xoay vòng ngắn <= 5500ms (F8)
+      // Cho phép tự chờ tối đa 1 nhịp cooldown xoay vòng ngắn <= 5500ms
       for (let cooldownAttempt = 0; cooldownAttempt <= 1; cooldownAttempt++) {
         if (effectiveSignal && effectiveSignal.aborted) {
           throw createAbortError();
         }
-        if (requestDeadline !== null && requestDeadline - Date.now() <= 0) {
+        if (requestDeadline - Date.now() <= 0) {
           fatalTimeout = true;
           lastError = createRequestTimeoutError(totalTimeoutMs);
           break;
         }
 
         shortestWaitMs = Infinity;
+        rpmHitKeysCount = 0;
+        attemptedKeysCount = 0;
         cleanExpiredCooldowns();
         const activeCooldowns = getPersistentCooldowns();
 
@@ -191,7 +208,7 @@ const executeGeminiRequest = async (
           if (effectiveSignal && effectiveSignal.aborted) {
             throw createAbortError();
           }
-          if (requestDeadline !== null && requestDeadline - Date.now() <= 0) {
+          if (requestDeadline - Date.now() <= 0) {
             fatalTimeout = true;
             lastError = createRequestTimeoutError(totalTimeoutMs);
             break;
@@ -209,20 +226,18 @@ const executeGeminiRequest = async (
             continue;
           }
 
+          attemptedKeysCount += 1;
           const effectiveIsPremium = isPremium || candidate.isPaid;
           const modelsToTry = isAuto ? cascadeModels : [cascadeModels[0]];
+          let transientErrorsOnKey = 0;
 
           for (const model of modelsToTry) {
             if (effectiveSignal && effectiveSignal.aborted) {
               throw createAbortError();
             }
 
-            const attemptTimeoutMs =
-              requestDeadline !== null
-                ? requestDeadline - Date.now()
-                : configuredTimeoutMs;
-
-            if (requestDeadline !== null && attemptTimeoutMs <= 0) {
+            const attemptTimeoutMs = requestDeadline - Date.now();
+            if (attemptTimeoutMs <= 0) {
               fatalTimeout = true;
               lastError = createRequestTimeoutError(totalTimeoutMs);
               break;
@@ -290,6 +305,7 @@ const executeGeminiRequest = async (
                 const msgLower = errMsg.toLowerCase();
 
                 // 1. Nhánh 429 / Cạn Quota / Spam RPM
+                // [Ver 2.1] 1 Key dính RPM chỉ phạt riêng Key đó và xoay ngay sang Key khỏe kế tiếp
                 if (
                   res.status === 429 ||
                   errCode === 429 ||
@@ -304,13 +320,13 @@ const executeGeminiRequest = async (
                     msgLower.includes('rpm')
                   ) {
                     setKeyCooldown(cleanK, 5 * 60 * 1000);
-                    triggerGlobalPause(15000);
-                    hitGlobalPause = true;
+                    rpmHitKeysCount += 1;
                     lastError = new Error(
                       `[GLOBAL_PAUSE] [Spam 429] Key ...${cleanK.slice(
                         -4
                       )} gọi quá nhanh (RPM).`
                     );
+                    // Chỉ break vòng modelsToTry của riêng Key này để xoay sang Key khỏe tiếp theo
                     break;
                   } else {
                     if (!effectiveIsPremium) {
@@ -338,6 +354,7 @@ const executeGeminiRequest = async (
                 }
 
                 // 3. Nhánh 503 / 500 (Quá tải máy chủ Google)
+                // Giới hạn tối đa 3 lần lỗi tạm thời trên 1 Key để xoay sang Key tiếp theo nhanh hơn
                 if (
                   res.status === 503 ||
                   res.status === 500 ||
@@ -346,9 +363,13 @@ const executeGeminiRequest = async (
                   msgLower.includes('overloaded') ||
                   msgLower.includes('unavailable')
                 ) {
+                  transientErrorsOnKey += 1;
                   lastError = new Error(
                     `${errCode}: Nghẽn mô hình ${model.id}`
                   );
+                  if (transientErrorsOnKey >= MAX_TRANSIENT_ERRORS_PER_KEY) {
+                    break;
+                  }
                   continue;
                 }
 
@@ -366,7 +387,7 @@ const executeGeminiRequest = async (
                   break;
                 }
 
-                // 5. Nhánh 400 — Phân tách rõ API_KEY_INVALID vs Bad Request cú pháp (S2)
+                // 5. Nhánh 400 — Phân tách rõ API_KEY_INVALID vs Bad Request cú pháp
                 if (res.status === 400 || errCode === 400) {
                   if (isInvalidApiKeyError(errObj, msgLower)) {
                     setKeyCooldown(cleanK, 24 * 60 * 60 * 1000);
@@ -412,7 +433,7 @@ const executeGeminiRequest = async (
             } catch (e) {
               if (isTimedOut) {
                 const timeoutErr = createRequestTimeoutError(totalTimeoutMs);
-                if (skipRetryOnTimeout) {
+                if (skipRetryOnTimeout || requestDeadline - Date.now() <= 0) {
                   fatalTimeout = true;
                   lastError = timeoutErr;
                   break;
@@ -429,7 +450,11 @@ const executeGeminiRequest = async (
               ) {
                 throw e;
               }
+              transientErrorsOnKey += 1;
               lastError = e;
+              if (transientErrorsOnKey >= MAX_TRANSIENT_ERRORS_PER_KEY) {
+                break;
+              }
             } finally {
               if (timeoutId) clearTimeout(timeoutId);
               if (effectiveSignal) {
@@ -438,22 +463,30 @@ const executeGeminiRequest = async (
             }
           }
 
-          if (finalData || hitGlobalPause || fatalBadRequest || fatalTimeout) {
+          if (finalData || fatalBadRequest || fatalTimeout) {
             break;
           }
         }
 
-        if (finalData || hitGlobalPause || fatalBadRequest || fatalTimeout) {
+        if (finalData || fatalBadRequest || fatalTimeout) {
           break;
         }
 
-        // [F8] Tự chờ ngắn khi cả kho Key chỉ đang bị cooldown xoay vòng ngắn <= 5.5s
+        // [Ver 2.1] Chỉ bật cầu dao GLOBAL_PAUSE (15s) khi toàn bộ Key khả dụng
+        // đã thử trong lượt này đều bị dính RPM và không có Key khỏe nào cứu được
+        const allAttemptedHitRpm =
+          rpmHitKeysCount > 0 && rpmHitKeysCount >= attemptedKeysCount;
+        if (allAttemptedHitRpm) {
+          triggerGlobalPause(15000);
+          break;
+        }
+
+        // Tự chờ ngắn khi cả kho Key chỉ đang bị cooldown xoay vòng ngắn <= 5.5s
         const canWaitShortCooldown =
           cooldownAttempt === 0 &&
           shortestWaitMs > 0 &&
           shortestWaitMs <= 5500 &&
-          (requestDeadline === null ||
-            requestDeadline - Date.now() > shortestWaitMs + 1500);
+          requestDeadline - Date.now() > shortestWaitMs + 1500;
 
         if (canWaitShortCooldown) {
           await cancellableAbortableDelay(shortestWaitMs + 60, effectiveSignal);
@@ -467,10 +500,12 @@ const executeGeminiRequest = async (
         if (fatalTimeout && lastError) {
           throw lastError;
         }
+        const hitGlobalRpmPause =
+          rpmHitKeysCount > 0 && rpmHitKeysCount >= attemptedKeysCount;
         if (
           shortestWaitMs !== Infinity &&
           shortestWaitMs > 0 &&
-          !hitGlobalPause &&
+          !hitGlobalRpmPause &&
           !fatalBadRequest
         ) {
           throw new Error(
@@ -485,13 +520,12 @@ const executeGeminiRequest = async (
 
       RPDTracker.incrementUsage(usedApiKey, usedModelId);
 
-      // [F8] Giảm cooldown xoay vòng nhẹ giữa nhiều Free Keys từ 5000ms -> 2500ms
-      // (Vẫn > 1500ms để xoay vòng đều Key 1 <-> Key 2 mà không gây kẹt ở thẻ #3)
+      // Cooldown xoay vòng nhẹ giữa nhiều Free Keys (2500ms) để phân bổ đều tải
       if (!usedIsPaid && freeCount > 1) {
         setKeyCooldown(usedApiKey, 2500);
       }
 
-      // [S1] Tuyệt đối KHÔNG ghi đè Paid Key lên slot API Key chính `fc_gemini_api_key`
+      // Tuyệt đối KHÔNG ghi đè Paid Key lên slot API Key chính `fc_gemini_api_key`
       if (!usedIsPaid) {
         const activeStorageKey = STORAGE_KEYS?.API_KEY || 'fc_gemini_api_key';
         if (usedApiKey !== safeStorageGet(activeStorageKey, '')) {
@@ -499,13 +533,12 @@ const executeGeminiRequest = async (
         }
       }
 
-      // [F2] Bỏ qua ngủ cứng 2.5s trong khóa khi caller (Worker làm giàu) tự quản lý nhịp 1.5s
+      // Bỏ qua ngủ cứng trong khóa khi caller tự quản lý nhịp (Worker làm giàu / AiFactory)
+      // Nếu có ngủ postDelay, hỗ trợ hủy tức thì 0ms theo effectiveSignal khi user thoát game
       if (!skipPostDelay) {
         const delayMs = getConfiguredDelayMs();
         if (delayMs > 0) {
-          await /** @type {Promise<void>} */ (
-            new Promise((r) => setTimeout(() => r(undefined), delayMs))
-          );
+          await cancellableAbortableDelay(delayMs, effectiveSignal);
         }
       }
 
@@ -597,7 +630,7 @@ export const callGeminiApi = async (
     'CallAPI',
     requestOptions
   );
-  // [S4] Trả về đồng thời `tokenMetadata` và `_tokenUsage` để khớp 100% mọi caller
+  // Trả về đồng thời `tokenMetadata` và `_tokenUsage` để khớp 100% mọi caller
   return { text, tokenMetadata, _tokenUsage: tokenMetadata };
 };
 

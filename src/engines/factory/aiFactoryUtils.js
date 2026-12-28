@@ -1,17 +1,24 @@
 // ============================================================================
 // FILE: src/engines/factory/aiFactoryUtils.js
 // NGUỒN GỐC: Tầng 3 (Engines/Factory) — Giải phẫu src/engines/aiFactory.js
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 09:35 (GMT+7)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 22:48 (GMT+7)
 // NHIỆM VỤ: Mô-đun tiện ích lõi cho cụm Nhà máy AI (`src/engines/factory/*`):
 //           1. Chuẩn hóa ngôn ngữ (`en`/`zh`), quy đổi cấp độ CEFR/HSK đa chọn,
 //              tính ngưỡng từ loại động (`10%`/`20%`) và Array Armor chủ đề.
-//           2. Tính timeout động cho Cascade đa model và ghi nhận `fc_total_tokens`
-//              an toàn tuyệt đối qua `safeLocalStorageSet` (R05 = 0).
+//           2. Tính timeout động khớp chuỗi timeout vật lý `geminiApi <= aiFactory`
+//              và ghi nhận `fc_total_tokens` an toàn qua `safeLocalStorageSet` (R05 = 0).
 //           3. Ma trận Chuyển hóa Thị giác EN/ZH, lọc từ khóa ảnh rác/chữ Hán,
 //              dựng URL ảnh sạch qua `buildSmartImageUrl` và dựng khối lịch sử
 //              chống lặp (`buildHistoryPrompt`).
-//           (11 named exports sạch Knip & tsc, 0 export default thừa, Cycle-free DAG).
+//           Nâng cấp Ver 1.1 (Đồng bộ CEFR 9 cấp & Biên Timeout Vật lý):
+//           - Đồng bộ 1:1 `DEFAULT_CEFR_MAP` & fallback `resolveCefrLevel` với
+//             `ExamProfiles (Ver 1.1)` và `pedagogyEngine.js` (khóa cứng
+//             `en_level_4 = 'A2 (Discovery / Lớp 6-7)'`, diệt lỗi lệch +1..+2 bậc).
+//           - Cân chỉnh `resolveDynamicTimeout` từ `+12000ms` về `+3000ms`
+//             (default `25000ms`, kẹp sàn `>= 10000ms`) để khớp tuyệt đối với
+//             `innerApiTimeout = outerTimeout - 2500ms` của `aiFactory.js (Ver 2.1)`.
+//           - Bảo toàn 100% 11 named exports sạch Knip & tsc, 0 export default thừa.
 // ============================================================================
 
 import {
@@ -25,20 +32,20 @@ import { ExamProfiles } from '../examProfiles.js';
 const SafeExamProfiles = ExamProfiles;
 
 // ============================================================================
-// 1. HẰNG SỐ CẤP ĐỘ CEFR / HSK & BỘ LỌC TỪ KHÓA ẢNH
+// 1. HẰNG SỐ CẤP ĐỘ CEFR / HSK (ĐỒNG BỘ 1:1) & BỘ LỌC TỪ KHÓA ẢNH
 // ============================================================================
 
 /** @type {Record<string, string>} */
 const DEFAULT_CEFR_MAP = {
-  en_level_1: 'Pre-A1 (Starters/Beginner)',
-  en_level_2: 'A1 (Movers/Elementary)',
-  en_level_3: 'A2 (Flyers/Pre-Intermediate)',
-  en_level_4: 'B1 (PET/Intermediate)',
-  en_level_5: 'B2 (FCE/Upper-Intermediate)',
-  en_level_6: 'B2+ (IELTS 5.5 - 6.0)',
-  en_level_7: 'C1 (IELTS 6.5 - 7.0/Advanced)',
-  en_level_8: 'C1+ (IELTS 7.5)',
-  en_level_9: 'C2 (IELTS 8.0+/Proficiency)',
+  en_level_1: 'Pre-A1 (Kiddie / Lớp 1-2)',
+  en_level_2: 'A1 (Junior / Lớp 3-4)',
+  en_level_3: 'A1+ (Junior+ / Lớp 5)',
+  en_level_4: 'A2 (Discovery / Lớp 6-7)',
+  en_level_5: 'A2+ (Discovery+ / Lớp 8-9)',
+  en_level_6: 'B1 (Pre-IELTS / Lớp 10 - IELTS 4.0)',
+  en_level_7: 'B1+ (Breakthrough / Lớp 11-12 - IELTS 5.0)',
+  en_level_8: 'B2 (Academic / IELTS 5.5-6.5)',
+  en_level_9: 'C1-C2 (Expert / IELTS 7.0+)',
   zh_level_1: 'HSK 1 (A1 - Beginner)',
   zh_level_2: 'HSK 2 (A2 - Elementary)',
   zh_level_3: 'HSK 3 (B1 - Intermediate)',
@@ -48,15 +55,15 @@ const DEFAULT_CEFR_MAP = {
   zh_level_7: 'HSK 7 (Expert/Academic)',
   zh_level_8: 'HSK 8 (Mastery/Academic)',
   zh_level_9: 'HSK 9 (Native-like/Academic)',
-  level_1_kiddie: 'Pre-A1 (Starters)',
-  level_2_junior_basic: 'A1 (Movers)',
-  level_3_junior_advanced: 'A2 (Flyers)',
-  level_4_discovery_basic: 'B1 (PET)',
-  level_5_discovery_advanced: 'B2 (FCE)',
-  level_6_pre_ielts: 'B2+ (IELTS 5.5 - 6.0)',
-  level_7_breakthrough: 'C1 (IELTS 6.5 - 7.0)',
-  level_8_academic: 'C1+ (IELTS 7.5)',
-  level_9_expert: 'C2 (IELTS 8.0+)'
+  level_1_kiddie: 'Pre-A1 (Kiddie / Lớp 1-2)',
+  level_2_junior_basic: 'A1 (Junior / Lớp 3-4)',
+  level_3_junior_advanced: 'A1+ (Junior+ / Lớp 5)',
+  level_4_discovery_basic: 'A2 (Discovery / Lớp 6-7)',
+  level_5_discovery_advanced: 'A2+ (Discovery+ / Lớp 8-9)',
+  level_6_pre_ielts: 'B1 (Pre-IELTS / Lớp 10 - IELTS 4.0)',
+  level_7_breakthrough: 'B1+ (Breakthrough / Lớp 11-12 - IELTS 5.0)',
+  level_8_academic: 'B2 (Academic / IELTS 5.5-6.5)',
+  level_9_expert: 'C1-C2 (Expert / IELTS 7.0+)'
 };
 
 export const IMAGE_KEYWORD_SCHEMA_DESC =
@@ -151,18 +158,20 @@ export const normalizeForgeLang = (lang) => {
 };
 
 /**
- * Quy đổi mã cấp độ đơn hoặc mảng Multi-select sang nhãn CEFR / HSK tương đương.
+ * Quy đổi mã cấp độ đơn hoặc mảng Multi-select sang nhãn CEFR / HSK 3.0 tương đương.
  * @param {any} level
  * @param {'en' | 'zh'} [lang='en']
  * @returns {string}
  */
 export const resolveCefrLevel = (level, lang = 'en') => {
   const fallbackLabel =
-    lang === 'zh' ? 'HSK 3 (B1 - Intermediate)' : 'B1 (Intermediate)';
+    lang === 'zh' ? 'HSK 3 (B1 - Intermediate)' : 'A2 (Discovery / Lớp 6-7)';
 
   /** @param {any} lvlKey */
   const resolveSingle = (lvlKey) => {
     const keyStr = String(lvlKey || '').trim();
+    if (!keyStr) return fallbackLabel;
+
     if (
       SafeExamProfiles &&
       typeof SafeExamProfiles.getCefrLevel === 'function'
@@ -170,8 +179,12 @@ export const resolveCefrLevel = (level, lang = 'en') => {
       const fromProfile = SafeExamProfiles.getCefrLevel(keyStr);
       if (fromProfile) return String(fromProfile);
     }
+
     if (DEFAULT_CEFR_MAP[keyStr]) return DEFAULT_CEFR_MAP[keyStr];
-    return keyStr.toLowerCase().includes('zh') || keyStr.toLowerCase().includes('hsk')
+    const lowerKey = keyStr.toLowerCase();
+    if (DEFAULT_CEFR_MAP[lowerKey]) return DEFAULT_CEFR_MAP[lowerKey];
+
+    return lowerKey.includes('zh') || lowerKey.includes('hsk')
       ? 'HSK 3 (B1 - Intermediate)'
       : fallbackLabel;
   };
@@ -206,22 +219,23 @@ export const resolvePosThreshold = (level) => {
 };
 
 /**
- * Đọc động Timeout với biên độ rộng hơn tầng `geminiApi.js` (`+12000ms`) để đủ dư địa Cascade.
- * @param {number} [defaultMs=32000]
+ * Đọc động Timeout khớp biên vật lý (`geminiApi` = `outer - 2.5s` <= `aiFactory` = `loadingTime + 3s`).
+ * @param {number} [defaultMs=25000]
  * @param {number} [extraMs=0]
  * @returns {number}
  */
-export const resolveDynamicTimeout = (defaultMs = 32000, extraMs = 0) => {
+export const resolveDynamicTimeout = (defaultMs = 25000, extraMs = 0) => {
+  const safeExtra = Math.max(0, Number(extraMs) || 0);
   try {
     const aiCfg = safeJsonParse('fc_ai_config', null);
     const loadingSec = parseInt(String(aiCfg?.loadingTime ?? ''), 10);
     if (!Number.isNaN(loadingSec) && loadingSec > 0) {
-      return loadingSec * 1000 + 12000 + extraMs;
+      return Math.max(10000, loadingSec * 1000 + 3000 + safeExtra);
     }
   } catch {
     // Bỏ qua lỗi đọc cấu hình
   }
-  return defaultMs + extraMs;
+  return Math.max(10000, (Number(defaultMs) || 25000) + safeExtra);
 };
 
 /**
