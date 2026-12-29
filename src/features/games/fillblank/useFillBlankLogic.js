@@ -1,12 +1,11 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/useFillBlankLogic.js
-// NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Giai đoạn 4 (Lượt 4.2)
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 06:20 (GMT+7)
+// NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Sub-Hook Điều phối Điền Từ
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 18:38 (GMT+7)
 // NHIỆM VỤ: Sub-Hook điều khiển toàn bộ vòng đời trò chơi Điền Từ (Fill in the
-//           Blank — 1/1 named export, 0 export default thừa, < 650 dòng đóng
-//           dứt điểm Nợ #16, sạch Knip/tsc/Radar):
-//           Nâng cấp Ver 1.1 (Phanh AI Option A + Băng đạn AI Tinh khiết):
+//           Blank — 1/1 named export, 0 export default thừa, < 650 dòng, sạch
+//           Knip / tsc / Radar):
 //           1. Băng đạn AI 100% Tinh khiết (`strictAiOnly: sourceMode === 'ai_pure'`):
 //              - Dùng `popNextValidItem()` rút sạch tuần tự các viên hợp lệ còn
 //                trong băng; CHỈ kích hoạt `getJitFallbackFillQuestion` (Cứu hộ
@@ -16,9 +15,14 @@
 //                khi vẫn còn thời gian làm nguội AI (`aiCooldownUntilRef > Date.now()`).
 //           3. Cách ly tuyệt đối đạn cứu hộ (`_isRescued`) khỏi `globalRetryBag`
 //              trên mọi cổng (sai/skip/timeout, Back, `beforeunload`, `unmount_exit`).
-//           4. Xuất thêm `isQueueFetching` cho UI báo trạng thái `Đang tạo đạn AI...`
-//              khi `ammo === 0`, bỏ bộ đếm polling 500ms thừa (dùng đồng bộ từ
-//              `useGameQueueCoordinator Ver 1.1`) và bảo toàn đủ 25 thuộc tính gốc.
+//           4. Nâng cấp Ver 1.2 (Đường ống `contentTier` & `grammarFocusId`):
+//              - Khôi phục tự động `contentTier` (`'low' | 'middle' | 'high'`) và
+//                `grammarFocusId` (`'auto'` hoặc mã chuyên đề cố định) từ
+//                `savedState.config` thông qua `resolveFillBlankConfig (Ver 1.1)`.
+//              - Lưu tường minh `contentTier` & `grammarFocusId` vào `config` của
+//                `buildSessionSnapshot` khi AutoSave / Back / `beforeunload` để
+//                bảo toàn 100% bậc độ sâu & chuyên đề đang ghim khi Resume.
+//              - Giữ nguyên đủ 26 thuộc tính trả về (25 gốc + `isQueueFetching`).
 // ============================================================================
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -60,7 +64,8 @@ import {
 
 /**
  * Sub-Hook quản lý toàn bộ state, hàng đợi AI tinh khiết, phanh làm nguội Option A,
- * chấm điểm EN/ZH + Pinyin 1-1, chế độ Địa ngục (Hell Mode) và tự lưu cho Điền Từ.
+ * chấm điểm EN/ZH + Pinyin 1-1, chế độ Địa ngục (Hell Mode), bậc kiến thức
+ * `contentTier`, chuyên đề `grammarFocusId` và tự lưu cho Điền Từ.
  *
  * @param {Array<Record<string, any>>} [cards=[]]
  * @param {Record<string, any>} [config={}]
@@ -81,7 +86,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       ? savedState.fillBlankState
       : null;
 
-  // Hợp nhất cấu hình ưu tiên `savedState.config` bảo toàn Hell Mode & Array Armor
+  // Hợp nhất cấu hình ưu tiên `savedState.config` bảo toàn Hell Mode, contentTier, grammarFocusId & Array Armor
   const resolved = resolveFillBlankConfig({
     savedState,
     config: cfg,
@@ -569,6 +574,8 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
           dataMode: curCfg.dataMode,
           sourceMode: curCfg.sourceMode,
           difficulty: curCfg.difficulty,
+          contentTier: curCfg.contentTier,
+          grammarFocusId: curCfg.grammarFocusId,
           aiChallenge: curCfg.aiChallenge,
           isAiMode: curCfg.effectiveAiMode,
           aiMode: curCfg.effectiveAiMode,

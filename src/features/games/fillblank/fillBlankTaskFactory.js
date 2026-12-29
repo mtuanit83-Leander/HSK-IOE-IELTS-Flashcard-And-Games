@@ -1,31 +1,37 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/fillBlankTaskFactory.js
-// NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Giai đoạn 4 (Lượt 4.1)
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 06:04 (GMT+7)
+// NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Nhà máy Đúc Đạn Điền Từ
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 18:35 (GMT+7)
 // NHIỆM VỤ: Nhà máy nạp đạn bất đồng bộ cho trò chơi Điền Từ (Fill in the Blank
 //           — 0 React Hook, 0 DOM, 4/4 named exports, 0 export default thừa):
-//           Nâng cấp Ver 1.1 (Băng đạn AI Tinh khiết + Cứu hộ 2 Tầng Không Lặp):
 //           1. Băng đạn AI 100% Tinh khiết (`sourceMode === 'ai_pure'`):
 //              - Khi `ExamEngine.hydrateQuestion` lỗi, quá hạn hoặc trả đạn hỏng /
 //                đạn cứu hộ -> BẮT BUỘC `throw err` để `QueueEngine (Ver 1.1)`
 //                tự backoff & hồi sinh, TUYỆT ĐỐI KHÔNG tự nhét đạn Dự phòng vào
 //                băng đạn AI trong luồng Producer.
 //              - Tầng 1 (`RetryBag 30%`): chặn tuyệt đối đạn `_isRescued === true`
-//                ở mọi chế độ và chặn thẻ `isAiGenerated === false` ở `ai_pure`.
+//                ở mọi chế độ, chặn thẻ `isAiGenerated === false` ở `ai_pure` và
+//                tôn trọng chuyên đề đang ghim (`grammarFocusId !== 'auto'`).
 //              - Đồng bộ biên timeout vật lý (`loadingTime + 6s` >= `aiFactory`
 //                `+ 3s` >= `geminiApi`) diệt 100% Request Thây ma ôm `withApiLock`.
 //           2. Cứu hộ 2 Tầng Ngẫu nhiên Không Lặp Có Lưu Lịch sử (CHỈ kích hoạt
 //              tại `getJitFallbackFillQuestion` khi băng đạn AI bằng 0):
 //              - Ưu tiên 1 (`tier: 'deck'`): `resolveUserDeckFallbackPool` (từ
 //                `enrichedCardsRef` -> RAM Mirror 0ms cùng `lang/dataMode/level[]`)
-//                + `pickNonRepeatingFallbackItems` (ngẫu nhiên, không lặp cho đến
-//                khi hết trọn 1 lượt, có Boundary Anti-Repeat, `_rescueSource: 'deck'`).
-//              - Ưu tiên 2 (`tier: 'rescue'`): Khi Bộ thẻ không có/không đủ ->
-//                gom Kho cứu hộ (FallbackDataEngine + bộ câu chuẩn cấp độ EN/ZH)
-//                + `pickNonRepeatingFallbackItems` (`_rescueSource: 'fallback_bank'`).
-//           3. Card Mode (`ai_mask`): truyền đủ tham số `baseCard` (7 tham số)
-//              và bảo toàn 100% 4 named exports gốc (0 lỗi tsc/Knip, 0 Radar).
+//                + `pickNonRepeatingFallbackItems` (`_rescueSource: 'deck'`).
+//              - Ưu tiên 2 (`tier: 'rescue'`): Kho cứu hộ (`BUILTIN_FILLBLANK_RESCUE_BANK`
+//                + `FallbackDataEngine`) + `pickNonRepeatingFallbackItems`
+//                (`_rescueSource: 'fallback_bank'`).
+//           3. Nâng cấp Ver 1.2 (Đường ống `contentTier` & `grammarFocusId`):
+//              - Truyền chuẩn hóa `contentTier` (`'low' | 'middle' | 'high'`) và
+//                `grammarFocusId` (`'auto'` hoặc ID chuyên đề cố định) vào `meta`
+//                của `ExamEngine.hydrateQuestion` ở nhánh `ai_pure`.
+//              - Truyền bất biến `_contentTier` qua bản sao nông `cardForAiMask`
+//                cho tham số thứ 7 của `GameAlgoEngine.ClozeEngine.ai_mask` ở
+//                nhánh Card Mode + AI Đục lỗ (không đột biến `baseCard` gốc).
+//              - Bảo toàn `contentTier` trên câu hỏi chuẩn hóa và giữ nguyên
+//                100% 4/4 named exports sạch `tsc` / `Knip` / Radar.
 // ============================================================================
 
 import { Utils } from '../../../utils/helpers.js';
@@ -61,6 +67,7 @@ import {
 
 /**
  * @typedef {import('./fillBlankUtils.js').FillBlankQuestion} FillBlankQuestion
+ * @typedef {import('./fillBlankUtils.js').FillBlankContentTier} FillBlankContentTier
  *
  * @typedef {{
  *   configRef: { current: Record<string, any> },
@@ -185,6 +192,36 @@ const BUILTIN_FILLBLANK_RESCUE_BANK = {
       explanation: 'Lượng từ chuyên biệt dùng cho quần áo ("衣服") là "件".'
     }
   ]
+};
+
+/**
+ * Chuẩn hóa bậc độ sâu kiến thức (`'low' | 'middle' | 'high'`, mặc định `'middle'`).
+ *
+ * @param {any} rawTier
+ * @returns {FillBlankContentTier}
+ */
+const normalizeTaskContentTier = (rawTier) => {
+  const clean = String(rawTier || '')
+    .trim()
+    .toLowerCase();
+  if (clean === 'low' || clean === 'high') return clean;
+  return 'middle';
+};
+
+/**
+ * Chuẩn hóa mã chuyên đề ngữ pháp cố định (`'auto'` cho xoay vòng tự động).
+ *
+ * @param {any} rawFocusId
+ * @returns {string}
+ */
+const normalizeTaskGrammarFocusId = (rawFocusId) => {
+  const clean = String(rawFocusId || '').trim();
+  if (!clean) return 'auto';
+  const lower = clean.toLowerCase();
+  if (lower === 'auto' || lower === 'random' || lower === 'all') {
+    return 'auto';
+  }
+  return clean;
 };
 
 /**
@@ -679,9 +716,10 @@ export const getJitFallbackFillQuestion = (ctx) => {
 
 /**
  * Tải & chế biến 1 câu hỏi Điền Từ hoàn chỉnh cho `QueueEngine`:
- * - Ở chế độ `ai_pure`: BẮT BUỘC trả câu AI sạch 100% hoặc `throw err` (tuyệt đối
- *   không nuốt lỗi nhét đạn Dự phòng vào băng đạn AI).
- * - Ở chế độ `card`: rút từ `deckRef` và dùng `ai_mask` (nếu bật AI) hoặc `offline_mask`.
+ * - Ở chế độ `ai_pure`: BẮT BUỘC trả câu AI sạch 100% (kèm `contentTier` &
+ *   `grammarFocusId` gửi sang `ExamEngine.hydrateQuestion`) hoặc `throw err`.
+ * - Ở chế độ `card`: rút từ `deckRef` và dùng `ai_mask` (truyền bất biến
+ *   `_contentTier` qua bản sao thẻ khi bật AI) hoặc `offline_mask`.
  *
  * @param {FillBlankTaskFactoryContext} ctx
  * @returns {Promise<FillBlankQuestion>}
@@ -691,6 +729,8 @@ export const fetchFillBlankTask = async (ctx) => {
   /** @type {'en' | 'zh'} */
   const activeLang = toSafeLang(curCfg.safeLang || curCfg.lang);
   const isPureMode = curCfg.sourceMode === 'ai_pure';
+  const contentTier = normalizeTaskContentTier(curCfg.contentTier);
+  const grammarFocusId = normalizeTaskGrammarFocusId(curCfg.grammarFocusId);
   const allCards = Array.isArray(ctx?.enrichedCardsRef?.current)
     ? ctx.enrichedCardsRef.current
     : [];
@@ -706,8 +746,9 @@ export const fetchFillBlankTask = async (ctx) => {
   const safeTopicStr = String(pickedTopic || '').trim();
 
   // 1. Đánh chặn 30%: Bốc từ Túi Nháp bằng khóa nguyên tử ('fillblank')
-  // [Ver 1.1] Cấm tuyệt đối hồi sinh thẻ Dự phòng (`_isRescued`) ở mọi chế độ,
-  // và cấm hồi sinh thẻ gốc (`isAiGenerated === false`) vào băng đạn `ai_pure`.
+  // Cấm tuyệt đối hồi sinh thẻ Dự phòng (`_isRescued`) ở mọi chế độ,
+  // cấm hồi sinh thẻ gốc (`isAiGenerated === false`) vào băng đạn `ai_pure`,
+  // và không trộn nhầm chuyên đề khác khi người học đang ghim `grammarFocusId`.
   try {
     if (
       typeof pullRetryCardWithLock === 'function' &&
@@ -723,8 +764,14 @@ export const fetchFillBlankTask = async (ctx) => {
         const isRescuedCard = Boolean(
           pulledCard._isRescued || pulledCard.origin?._isRescued
         );
+        const matchesPinnedFocus =
+          !isPureMode ||
+          grammarFocusId === 'auto' ||
+          String(pulledCard.grammarTopicId || '').trim() === grammarFocusId;
         const isAllowedForMode =
-          !isRescuedCard && (!isPureMode || pulledCard.isAiGenerated === true);
+          !isRescuedCard &&
+          (!isPureMode || pulledCard.isAiGenerated === true) &&
+          matchesPinnedFocus;
 
         if (isAllowedForMode) {
           const normalizedRetry = normalizeFillBlankQuestion(
@@ -766,7 +813,9 @@ export const fetchFillBlankTask = async (ctx) => {
         topic: safeTopicStr,
         dataMode: 'sentence',
         lang: activeLang,
-        mode: 'minigame'
+        mode: 'minigame',
+        contentTier,
+        grammarFocusId
       };
       const freshHistory = readFreshAiMemory();
 
@@ -795,6 +844,7 @@ export const fetchFillBlankTask = async (ctx) => {
       const normalized = normalizeFillBlankQuestion(
         {
           ...qData.content,
+          contentTier: qData.content.contentTier || contentTier,
           isAiGenerated: true,
           _isRescued: false
         },
@@ -871,7 +921,7 @@ export const fetchFillBlankTask = async (ctx) => {
     isSentenceLikeTerm(baseCard.term, activeLang);
   const maskType = isSentenceCard ? 'sentence' : 'word';
 
-  // 5. Động cơ đục lỗ AI cho Card Mode (`ai_mask` — truyền đủ 7 tham số gồm `baseCard`)
+  // 5. Động cơ đục lỗ AI cho Card Mode (`ai_mask` — truyền bất biến `_contentTier` qua bản sao thẻ)
   if (
     curCfg.effectiveAiMode &&
     currentApiKey &&
@@ -879,6 +929,11 @@ export const fetchFillBlankTask = async (ctx) => {
     typeof GameAlgoEngine?.ClozeEngine?.ai_mask === 'function'
   ) {
     try {
+      const cardForAiMask = {
+        ...baseCard,
+        _contentTier: contentTier
+      };
+
       /** @type {Record<string, any> | null} */
       const res = await runWithTimeout(
         GameAlgoEngine.ClozeEngine.ai_mask(
@@ -888,7 +943,7 @@ export const fetchFillBlankTask = async (ctx) => {
           currentApiKey,
           activeLevelStr,
           safeTopicStr,
-          baseCard
+          cardForAiMask
         ),
         outerTaskTimeoutMs,
         'AI Mask Timeout'
@@ -903,6 +958,7 @@ export const fetchFillBlankTask = async (ctx) => {
           ...(res && typeof res === 'object' ? res : {}),
           origin: baseCard,
           hint: res?.hint || baseCard.definition || '',
+          contentTier: res?.contentTier || contentTier,
           type: maskType,
           isAiGenerated: true,
           _isRescued: false

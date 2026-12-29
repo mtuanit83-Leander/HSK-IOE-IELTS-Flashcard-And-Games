@@ -1,8 +1,8 @@
 // ============================================================================
-// FILE 60a/144: src/features/games/fillblank/fillBlankUtils.js
-// NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Đợt 4C-2 (Sóng 4 — Pure JS)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 13/12/2026 - 18:05 (GMT+7)
+// FILE: src/features/games/fillblank/fillBlankUtils.js
+// NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Pure JS Utilities
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 18:29 (GMT+7)
 // NHIỆM VỤ: Bộ tiện ích Pure JS chuyên biệt cho trò chơi Điền Từ (Fill in the
 //           Blank — 0 React, 0 DOM, 0 export default thừa, sạch Knip/tsc/Radar):
 //           1. Chuẩn hóa ngôn ngữ EN/ZH (`toSafeLang`), khóa NFC O(1) bỏ dấu
@@ -15,15 +15,25 @@
 //              `sanitizeFillBlankDeck`) và chấm điểm EN/ZH + Pinyin 1-1 chuẩn xác
 //              (`evaluateFillBlankAnswer` qua `Utils.comparePinyin`).
 //           3. Đóng gói payload Túi Nháp gắn khóa `term` top-level cho cả 3 cổng
-//              (`buildFillBlankRetryPayload` — Vá Phát hiện #9), thẻ Sổ Lỗi Sai
+//              (`buildFillBlankRetryPayload`), thẻ Sổ Lỗi Sai
 //              (`buildFillBlankMistakeCard`) và dữ liệu Thu hoạch AI đủ 12 cột
-//              Excel (`buildFillBlankHarvestPayload` — Vá Phát hiện #14).
+//              Excel (`buildFillBlankHarvestPayload`).
 //           4. Hợp nhất cấu hình ưu tiên `savedState.config` bảo toàn Hell Mode
 //              (`<= 15s`, `x3` điểm) + Array Armor `normalizeLevelAndTopic(..., safeLang)`
 //              (`resolveFillBlankConfig`), vá Soft-Lock `wrong_retry` giữ chuẩn
-//              `'idle' | 'correct' | 'wrong'` khớp `FillBlankUI.jsx`
-//              (`sanitizeFillBlankStatusForSave`) và khiên chống `SyntheticEvent`
-//              (`resolveFinalStatsOverride`).
+//              `'idle' | 'correct' | 'wrong'` (`sanitizeFillBlankStatusForSave`)
+//              và khiên chống `SyntheticEvent` (`resolveFinalStatsOverride`).
+//           Nâng cấp Ver 1.1 (Hệ thống Low/Middle/High & Giáo trình Ngữ pháp):
+//           - Chuẩn hóa `contentTier` (`'low' | 'middle' | 'high'`, mặc định `'middle'`)
+//             và `grammarFocusId` (`'auto'` hoặc mã chuyên đề cố định) trong
+//             `resolveFillBlankConfig` (ưu tiên `savedState.config` khi Resume).
+//           - Bảo toàn sạch metadata sư phạm (`grammarTopicId`, `grammarLabel`,
+//             `contentTier`, `contentTierLabel`, `sentenceForm`) qua
+//             `normalizeFillBlankQuestion`.
+//           - Tự động ghi `grammarLabel` (kèm bậc `Tier: LOW/MIDDLE/HIGH`) vào
+//             cột `grammar_type` khi thu hoạch Excel (`buildFillBlankHarvestPayload`)
+//             và gắn `grammarLabel` vào tags thẻ Sổ Lỗi Sai nếu có.
+//           - Bảo toàn 100% 16/16 named exports gốc (0 export thừa Knip, 0 tsc).
 // ============================================================================
 
 import { Utils } from '../../../utils/helpers.js';
@@ -32,6 +42,7 @@ import { normalizeLevelAndTopic } from '../common/gameHelpers.js';
 
 /**
  * @typedef {'idle' | 'wrong_retry' | 'correct' | 'wrong'} FillBlankCheckStatus
+ * @typedef {'low' | 'middle' | 'high'} FillBlankContentTier
  *
  * @typedef {{
  *   targetWord: string,
@@ -43,6 +54,11 @@ import { normalizeLevelAndTopic } from '../common/gameHelpers.js';
  *   origin: Record<string, any> | null,
  *   type?: string,
  *   grammar_type?: string[],
+ *   grammarTopicId?: string,
+ *   grammarLabel?: string,
+ *   contentTier?: FillBlankContentTier | '',
+ *   contentTierLabel?: string,
+ *   sentenceForm?: string,
  *   isAiGenerated: boolean,
  *   _isRescued: boolean,
  *   [key: string]: any
@@ -66,6 +82,8 @@ import { normalizeLevelAndTopic } from '../common/gameHelpers.js';
  *   sourceMode: 'card' | 'ai_pure',
  *   difficulty: string,
  *   isHellMode: boolean,
+ *   contentTier: FillBlankContentTier,
+ *   grammarFocusId: string,
  *   aiChallenge: boolean,
  *   isAiMode: boolean,
  *   aiMode: boolean,
@@ -77,7 +95,7 @@ import { normalizeLevelAndTopic } from '../common/gameHelpers.js';
  */
 
 // ============================================================================
-// 1. HẰNG SỐ ĐỤC LỖ, CHUẨN HÓA NGÔN NGỮ / NFC & CỘNG TOKEN AN TOÀN
+// 1. HẰNG SỐ ĐỤC LỖ, CHUẨN HÓA NGÔN NGỮ / NFC / BẬC KIẾN THỨC & CỘNG TOKEN
 // ============================================================================
 
 export const DEFAULT_BLANK = '[__________]';
@@ -85,6 +103,52 @@ export const DEFAULT_BLANK = '[__________]';
 const BLANK_TOKEN_REGEX = /\[_{2,}\]/g;
 const CJK_CHAR_REGEX = /[\u4e00-\u9fff\u3400-\u4dbf]/g;
 const LATIN_ONLY_REGEX = /^[a-zA-Z\s']+$/;
+
+/**
+ * Chuẩn hóa bậc độ sâu kiến thức nội bộ (`'low' | 'middle' | 'high'`, mặc định `'middle'`).
+ *
+ * @param {any} rawTier
+ * @returns {FillBlankContentTier}
+ */
+const normalizeContentTier = (rawTier) => {
+  const clean = String(rawTier || '')
+    .trim()
+    .toLowerCase();
+  if (clean === 'low' || clean === 'high') return clean;
+  return 'middle';
+};
+
+/**
+ * Chuẩn hóa bậc độ sâu tùy chọn gắn trên đối tượng câu hỏi (giữ `''` nếu không có).
+ *
+ * @param {any} rawTier
+ * @returns {FillBlankContentTier | ''}
+ */
+const normalizeOptionalContentTier = (rawTier) => {
+  const clean = String(rawTier || '')
+    .trim()
+    .toLowerCase();
+  if (clean === 'low' || clean === 'middle' || clean === 'high') {
+    return clean;
+  }
+  return '';
+};
+
+/**
+ * Chuẩn hóa mã chuyên đề ngữ pháp cố định (`'auto'` cho xoay vòng tự động).
+ *
+ * @param {any} rawFocusId
+ * @returns {string}
+ */
+const normalizeGrammarFocusId = (rawFocusId) => {
+  const clean = String(rawFocusId || '').trim();
+  if (!clean) return 'auto';
+  const lower = clean.toLowerCase();
+  if (lower === 'auto' || lower === 'random' || lower === 'all') {
+    return 'auto';
+  }
+  return clean;
+};
 
 /**
  * Chuẩn hóa ngôn ngữ học chỉ chấp nhận `'en' | 'zh'` (R06A = 0).
@@ -190,7 +254,8 @@ export const isSentenceLikeTerm = (term, safeLang) => {
 // ============================================================================
 
 /**
- * Chuẩn hóa đối tượng câu hỏi Điền Từ (bọc thép chống rỗng, đồng bộ lỗ trống & Pinyin mục tiêu).
+ * Chuẩn hóa đối tượng câu hỏi Điền Từ (bọc thép chống rỗng, đồng bộ lỗ trống,
+ * Pinyin mục tiêu và bảo toàn trọn vẹn metadata giáo trình ngữ pháp).
  *
  * @param {any} raw
  * @param {Record<string, any> | null} [baseCard=null]
@@ -281,6 +346,23 @@ export const normalizeFillBlankQuestion = (
     targetPinyin = String(origin.pronunciation).trim();
   }
 
+  // Bảo toàn metadata sư phạm (Chuyên đề Ngữ pháp & Bậc độ sâu Low/Middle/High)
+  const grammarTopicId = String(
+    raw.grammarTopicId || origin?.grammarTopicId || ''
+  ).trim();
+  const grammarLabel = String(
+    raw.grammarLabel || origin?.grammarLabel || ''
+  ).trim();
+  const contentTier = normalizeOptionalContentTier(
+    raw.contentTier ?? raw._contentTier ?? origin?.contentTier ?? origin?._contentTier
+  );
+  const contentTierLabel = String(
+    raw.contentTierLabel || origin?.contentTierLabel || ''
+  ).trim();
+  const sentenceForm = String(
+    raw.sentenceForm || origin?.sentenceForm || ''
+  ).trim();
+
   return {
     ...raw,
     targetWord,
@@ -290,6 +372,11 @@ export const normalizeFillBlankQuestion = (
     explanation,
     targetPinyin,
     origin,
+    grammarTopicId,
+    grammarLabel,
+    contentTier,
+    contentTierLabel,
+    sentenceForm,
     isAiGenerated: Boolean(raw.isAiGenerated),
     _isRescued: Boolean(raw._isRescued || origin?._isRescued)
   };
@@ -462,8 +549,7 @@ export const evaluateFillBlankAnswer = (
 
 /**
  * Đóng gói payload chuẩn cho Túi Nháp (`addToRetryBag('fillblank', ...)`),
- * luôn gắn khóa `term` ở top-level đồng nhất cho cả 3 cổng: sai/skip/timeout, Back & `beforeunload`
- * (Vá Phát hiện #9).
+ * luôn gắn khóa `term` ở top-level đồng nhất cho cả 3 cổng: sai/skip/timeout, Back & `beforeunload`.
  *
  * @param {FillBlankQuestion | Record<string, any> | null} questionData
  * @returns {Record<string, any> | null}
@@ -511,6 +597,13 @@ export const buildFillBlankMistakeCard = (question, ctx = {}) => {
   const fullSentence = replaceBlankTokens(displayStr, targetWordStr);
   const safeLevel = String(ctx.safeLevelString || 'en_level_4');
   const safeSource = String(ctx.sourceMode || 'card');
+  const grammarLabel = String(
+    question.grammarLabel || baseData.grammarLabel || ''
+  ).trim();
+  const tags = ['fillblank', safeLevel, safeSource];
+  if (grammarLabel) {
+    tags.push(grammarLabel);
+  }
 
   return {
     ...baseData,
@@ -527,14 +620,71 @@ export const buildFillBlankMistakeCard = (question, ctx = {}) => {
       'Thử thách Điền Từ (Fill in the Blank)',
     analysis: String(question.explanation || baseData.analysis || ''),
     example: fullSentence,
-    tags: ['fillblank', safeLevel, safeSource],
+    tags,
     timestamp: Date.now()
   };
 };
 
 /**
+ * Xây dựng mảng `grammar_type` sạch cho cột J Excel khi thu hoạch câu Điền Từ AI:
+ * ưu tiên `grammarLabel` (kèm bậc `Tier: LOW/MIDDLE/HIGH` nếu có) thay vì nhãn chung.
+ *
+ * @param {Record<string, any>} question
+ * @param {Record<string, any>} origin
+ * @returns {string[]}
+ */
+const buildHarvestGrammarTypes = (question, origin) => {
+  /** @type {string[]} */
+  const tags = [];
+  /** @type {Set<string>} */
+  const seen = new Set();
+
+  /** @param {any} rawTag */
+  const pushTag = (rawTag) => {
+    const clean = String(rawTag || '').trim();
+    const key = normalizeCompareKey(clean);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    tags.push(clean);
+  };
+
+  const grammarLabel = String(
+    question.grammarLabel || origin.grammarLabel || ''
+  ).trim();
+  const contentTier = normalizeOptionalContentTier(
+    question.contentTier ?? origin.contentTier
+  );
+
+  if (grammarLabel) {
+    pushTag(grammarLabel);
+  }
+  if (contentTier) {
+    pushTag('Tier: ' + contentTier.toUpperCase());
+  }
+
+  const rawExisting = Array.isArray(question.grammar_type)
+    ? question.grammar_type
+    : Array.isArray(origin.grammar_type)
+      ? origin.grammar_type
+      : [];
+
+  for (let i = 0; i < rawExisting.length; i += 1) {
+    const entry = String(rawExisting[i] || '').trim();
+    if (!entry) continue;
+    // Bỏ nhãn chung chung nếu đã có tên chuyên đề ngữ pháp cụ thể
+    if (grammarLabel && normalizeCompareKey(entry) === 'fill in the blank') {
+      continue;
+    }
+    pushTag(entry);
+  }
+
+  return tags.length > 0 ? tags : ['Fill in the Blank'];
+};
+
+/**
  * Đóng gói dữ liệu thu hoạch AI đủ 12 cột chuẩn Excel cho `harvestSafe`
- * (bổ sung `pronunciation`, `sinoViet`, `image` — Vá Phát hiện #14, chặn tuyệt đối `_isRescued`).
+ * (bổ sung `pronunciation`, `sinoViet`, `image`, ghi `grammarLabel` + bậc `Tier`
+ * vào cột `grammar_type` và chặn tuyệt đối `_isRescued`).
  *
  * @param {FillBlankQuestion | Record<string, any> | null} question
  * @param {{ safeLang?: 'en' | 'zh' | string, level?: any, topic?: string }} [ctx={}]
@@ -559,10 +709,7 @@ export const buildFillBlankHarvestPayload = (question, ctx = {}) => {
       : {};
   const topicText =
     String(ctx.topic || origin.topic || '').trim() || 'General';
-  const grammarType =
-    Array.isArray(question.grammar_type) && question.grammar_type.length > 0
-      ? question.grammar_type
-      : ['Fill in the Blank'];
+  const grammarType = buildHarvestGrammarTypes(question, origin);
 
   return {
     term: fullSentence,
@@ -586,14 +733,16 @@ export const buildFillBlankHarvestPayload = (question, ctx = {}) => {
 };
 
 // ============================================================================
-// 4. HỢP NHẤT CẤU HÌNH (BẢO TOÀN HELL MODE + ARRAY ARMOR) & KHIÊN AN TOÀN
+// 4. HỢP NHẤT CẤU HÌNH (HELL MODE + CONTENT TIER + GRAMMAR FOCUS + ARRAY ARMOR)
 // ============================================================================
 
 /**
  * Hợp nhất cấu hình Điền Từ theo thứ tự ưu tiên chuẩn:
  * `savedState.config` -> `config` -> props phẳng -> mặc định an toàn.
- * Bảo toàn 100% chế độ Địa ngục (`difficulty === 'hell'` -> `<= 15s`, `x3` điểm)
- * khi Resume (Vá Phát hiện #14) và chuẩn hóa Array Armor qua `normalizeLevelAndTopic(..., safeLang)`.
+ * Bảo toàn 100% chế độ Địa ngục (`difficulty === 'hell'` -> `<= 15s`, `x3` điểm),
+ * bậc độ sâu kiến thức (`contentTier`: `low` / `middle` / `high`),
+ * chuyên đề ngữ pháp cố định (`grammarFocusId`: `'auto'` hoặc ID chuyên đề)
+ * khi Resume và chuẩn hóa Array Armor qua `normalizeLevelAndTopic(..., safeLang)`.
  *
  * @param {{
  *   savedState?: Record<string, any> | null,
@@ -650,6 +799,13 @@ export const resolveFillBlankConfig = (params = {}) => {
   );
   const isHellMode = difficulty === 'hell';
 
+  const contentTier = normalizeContentTier(
+    resumeCfg.contentTier ?? incomingCfg.contentTier
+  );
+  const grammarFocusId = normalizeGrammarFocusId(
+    resumeCfg.grammarFocusId ?? incomingCfg.grammarFocusId
+  );
+
   const aiChallenge = Boolean(
     resumeCfg.aiChallenge ?? incomingCfg.aiChallenge ?? false
   );
@@ -691,6 +847,8 @@ export const resolveFillBlankConfig = (params = {}) => {
     sourceMode,
     difficulty,
     isHellMode,
+    contentTier,
+    grammarFocusId,
     aiChallenge,
     isAiMode: effectiveAiMode,
     aiMode: effectiveAiMode,

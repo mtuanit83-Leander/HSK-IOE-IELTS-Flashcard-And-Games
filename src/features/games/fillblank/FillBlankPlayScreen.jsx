@@ -1,25 +1,22 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/FillBlankPlayScreen.jsx
-// NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Giải phẫu FillBlankUI.jsx (GĐ 4 - Lượt 4.4)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 06:39 (GMT+7)
-// NHIỆM VỤ: Màn hình chơi chính trò chơi Điền Từ (`FillBlankPlayScreen`) tách
-//           từ `src/features/games/FillBlankUI.jsx` (< 650 dòng, đóng Nợ #04):
-//           1. Đấu nối trực tiếp `GameResultFooter` & `SourceAndAmmoBadges`
-//              (`GameSharedUI.jsx Ver 1.3`):
-//              - Phanh AI `Option A`: khóa cứng `disabled`, đổi nền xám mờ và
-//                hiển thị `Chờ AI (Xs)` trực tiếp trên CẢ nút `Tiếp theo` lẫn
-//                nút `Bỏ qua` khi `aiWaitTime > 0`.
-//              - Hiển thị rõ spinner `Đang nạp AI...` / `Đang tạo đạn AI...`
-//                khi `ammo === 0 && isQueueFetching`.
-//              - Phân tách minh bạch nguồn cứu hộ 2 tầng: `Bộ thẻ (Tạm)`
-//                (`_rescueSource === 'deck'`) vs `Kho dự phòng`
-//                (`_rescueSource === 'fallback_bank'`).
-//           2. Placeholder ô nhập liệu động theo ngôn ngữ học EN vs ZH
-//              (chấm dứt hiện gợi ý Pinyin khi đang học Tiếng Anh).
+// NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Màn hình Chơi Điền Từ
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 18:42 (GMT+7)
+// NHIỆM VỤ: Màn hình chơi chính trò chơi Điền Từ (`FillBlankPlayScreen`,
+//           < 650 dòng, 1/1 named export, 0 export default thừa):
+//           1. Đấu nối `GameResultFooter` & `SourceAndAmmoBadges` (Phanh AI
+//              `Option A` xám mờ + `Chờ AI (Xs)` trên cả `Tiếp theo` & `Bỏ qua`,
+//              trạng thái `Đang nạp AI...` / `Đang tạo đạn AI...` và nhãn Cứu hộ
+//              2 tầng `Bộ thẻ (Tạm)` vs `Kho dự phòng`).
+//           2. Nâng cấp Ver 1.1 (Hệ thống `Low / Middle / High` & Giáo trình):
+//              - Hiển thị pill nhỏ gọn `LOW` / `MID` / `HIGH` (bảng màu tĩnh
+//                chống Tailwind JIT purge) trên thanh Header khi bật AI.
+//              - Hiển thị badge `[Tên chuyên đề]` ngay cạnh `✨ Giải thích ngữ pháp`
+//                CHỈ sau khi chốt đáp án (`isResultState === true`, ẩn trên câu
+//                cứu hộ để không lộ đề trước khi làm bài & Zero Breaking Changes).
 //           3. Bảo toàn 100% hợp đồng Props từ `FillBlankGame.jsx`, Hell Mode,
-//              Anti-Cheat Bookmark lock, bảo vệ bộ gõ IME (`!e.nativeEvent?.isComposing`),
-//              Modal thoát 2 nhịp A11y, 0 `export default` thừa & sạch `tsc`/`Knip`/Radar.
+//              placeholder động EN/ZH, Anti-Cheat Bookmark lock, IME Guard & A11y.
 // ============================================================================
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
@@ -33,6 +30,41 @@ import { getFillBlankTheme } from './FillBlankSetup';
 const BLANK_TOKEN_REGEX = /\[_{2,}\]/g;
 const OPTION_LABELS = ['A', 'B', 'C', 'D'];
 const NOOP = () => {};
+
+/**
+ * Bảng màu tĩnh cho pill bậc độ sâu kiến thức (`LOW` / `MID` / `HIGH`) chống Tailwind JIT purge.
+ * @type {Record<'low' | 'middle' | 'high', { shortLabel: string, fullLabel: string, className: string }>}
+ */
+const CONTENT_TIER_BADGES = {
+  low: {
+    shortLabel: 'LOW',
+    fullLabel: 'Độ sâu kiến thức: Low (Nền tảng)',
+    className: 'bg-emerald-50 text-emerald-700 border-emerald-200'
+  },
+  middle: {
+    shortLabel: 'MID',
+    fullLabel: 'Độ sâu kiến thức: Middle (Chuẩn trọng tâm)',
+    className: 'bg-indigo-50 text-indigo-700 border-indigo-200'
+  },
+  high: {
+    shortLabel: 'HIGH',
+    fullLabel: 'Độ sâu kiến thức: High (Nâng cao)',
+    className: 'bg-purple-50 text-purple-700 border-purple-200'
+  }
+};
+
+/**
+ * Chuẩn hóa bậc độ sâu kiến thức về khóa hợp lệ trong `CONTENT_TIER_BADGES`.
+ * @param {any} rawTier
+ * @returns {'low' | 'middle' | 'high'}
+ */
+const resolveTierKey = (rawTier) => {
+  const clean = String(rawTier || '')
+    .trim()
+    .toLowerCase();
+  if (clean === 'low' || clean === 'high') return clean;
+  return 'middle';
+};
 
 /**
  * Chuẩn hóa nhãn cấp độ hiển thị trên Header & GlobalLoadingScreen.
@@ -190,6 +222,16 @@ export const FillBlankPlayScreen = ({
     currentQuestion?.origin?._rescueSource ||
     null;
 
+  // Nhãn bậc độ sâu kiến thức (LOW / MID / HIGH) trên Header khi bật AI
+  const activeTierKey = resolveTierKey(
+    (!isRescuedQuestion && currentQuestion?.contentTier) || config?.contentTier
+  );
+  const tierBadge = CONTENT_TIER_BADGES[activeTierKey];
+  const tierTooltip =
+    String(
+      (!isRescuedQuestion && currentQuestion?.contentTierLabel) || ''
+    ).trim() || tierBadge.fullLabel;
+
   const baseLimit = Number(config?.timeLimit);
   const safeBaseLimit =
     Number.isFinite(baseLimit) && baseLimit > 0 ? baseLimit : 30;
@@ -293,6 +335,16 @@ export const FillBlankPlayScreen = ({
     if (!exp || exp === resolvedHint) return '';
     return exp;
   }, [currentQuestion, resolvedHint]);
+
+  // Chỉ trích xuất tên chuyên đề ngữ pháp cho câu AI hợp lệ (ẩn trên câu cứu hộ & trước khi chốt)
+  const resolvedGrammarLabel = useMemo(() => {
+    if (!currentQuestion || isRescuedQuestion) return '';
+    return String(
+      currentQuestion.grammarLabel ||
+        currentQuestion.origin?.grammarLabel ||
+        ''
+    ).trim();
+  }, [currentQuestion, isRescuedQuestion]);
 
   const completedSentence = useMemo(() => {
     if (!currentQuestion) return '';
@@ -573,10 +625,22 @@ export const FillBlankPlayScreen = ({
           <Icons.ChevronLeft size={24} />
         </button>
 
-        <div className="flex items-center gap-1.5 sm:gap-3 flex-wrap justify-center min-w-0">
-          <div className="text-[10px] font-bold text-gray-400 bg-gray-50 border px-2 py-1 rounded hidden sm:block">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 flex-wrap justify-center min-w-0">
+          <div className="text-[10px] font-bold text-gray-400 bg-gray-50 border px-2 py-1 rounded hidden sm:block whitespace-nowrap">
             {formatLevelBadge(config?.level)}
           </div>
+
+          {isAiActiveMode && (
+            <span
+              className={
+                'text-[9px] sm:text-[10px] font-extrabold border px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full tracking-wide whitespace-nowrap shrink-0 ' +
+                tierBadge.className
+              }
+              title={tierTooltip}
+            >
+              {tierBadge.shortLabel}
+            </span>
+          )}
 
           <div className="text-xs sm:text-sm font-bold text-gray-500 bg-gray-100 px-2.5 sm:px-3 py-1 rounded-full shadow-inner flex items-center gap-1 whitespace-nowrap">
             Câu {playedCount + 1}{' '}
@@ -842,7 +906,7 @@ export const FillBlankPlayScreen = ({
             </p>
           )}
 
-          {/* Bảng Kết Quả + Nghĩa + Giải thích + Loa đọc lại */}
+          {/* Bảng Kết Quả + Nghĩa + Giải thích & Badge Chuyên đề + Loa đọc lại */}
           {isResultState && (
             <div
               className={
@@ -906,14 +970,26 @@ export const FillBlankPlayScreen = ({
                   </div>
                 )}
 
-                {resolvedExplanation && (
+                {(resolvedExplanation || resolvedGrammarLabel) && (
                   <div className="w-full max-w-2xl bg-blue-50 border border-blue-100 rounded-xl px-4 py-3 text-sm text-blue-900 text-left">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-blue-500 flex items-center gap-1 mb-1">
-                      <Icons.Sparkles size={13} /> Giải thích ngữ pháp
-                    </span>
-                    <p className="font-medium leading-relaxed">
-                      {resolvedExplanation}
-                    </p>
+                    <div className="flex items-center flex-wrap gap-1.5 mb-1">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-blue-500 flex items-center gap-1">
+                        <Icons.Sparkles size={13} /> Giải thích ngữ pháp
+                      </span>
+                      {resolvedGrammarLabel && (
+                        <span
+                          className="text-[10px] sm:text-[11px] font-bold text-indigo-700 bg-indigo-100/90 border border-indigo-200 px-2 py-0.5 rounded-full whitespace-nowrap"
+                          title={'Chuyên đề ngữ pháp: ' + resolvedGrammarLabel}
+                        >
+                          {resolvedGrammarLabel}
+                        </span>
+                      )}
+                    </div>
+                    {resolvedExplanation && (
+                      <p className="font-medium leading-relaxed">
+                        {resolvedExplanation}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>

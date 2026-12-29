@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/engines/ai/aiWordGamesEngine.js
 // NGUỒN GỐC: Tầng 3 (Engines/AI) — Giải phẫu src/engines/gameAiEngine.js
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 23:16 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 18:24 (GMT+7)
 // NHIỆM VỤ: Cụm 3 động cơ AI chuyên trách cho nhóm Mini-Games Ngữ cảnh & Từ vựng:
 //           1. `aiDistort`: Sinh lỗi sai tự nhiên cho Spot Mistake (Word/Sentence)
 //              kèm tự phục hồi khớp vật lý `wrongWord`, Gatekeeper ngôn ngữ và
@@ -13,13 +13,16 @@
 //              độ, giữ gợi ý Tiếng Việt dễ hiểu cho Level 1–4 thay vì ép đồng
 //              nghĩa ngoại ngữ ở Chiến lược 3), bổ sung trường `explanation`
 //              Tiếng Việt có dấu & `_tokenUsage`, kèm tự chuẩn hóa `[__________]`.
-//           Nâng cấp Ver 1.1:
-//           - Truyền `{ skipPostDelay: true }` xuống `callGeminiApi` để xóa ngủ
-//             đúp `delayMs x 2` khi chạy bên trong `QueueEngine`.
-//           - Gắn `_tokenUsage: res?._tokenUsage || res?.tokenMetadata || null`
-//             cho `aiMask` và `aiDistort` chống rớt thống kê token.
-//           - Phân tầng gợi ý & từ vựng `aiMask` cho cấp nhỏ (Level 1–4).
-//           (3 named exports sạch Knip & tsc, 0 export default thừa, Cycle-free DAG).
+//           Nâng cấp Ver 1.2 (Đọc bậc độ sâu `contentTier: low | middle | high`):
+//           - Đọc `card?._contentTier` (fallback `card?.contentTier`, mặc định
+//             `'middle'`) trong `aiMask` để tinh chỉnh chiến lược chọn vị trí
+//             đục lỗ và độ tinh vi của 3 đáp án nhiễu (Low: cốt lõi/nền tảng,
+//             khác nghĩa rõ ràng; Middle: chuẩn trọng tâm cấp độ; High: ưu tiên
+//             giới từ/liên từ/chia thì/Word Form/lượng từ/bổ ngữ với bẫy sát
+//             hình thái & L1 Interference EN/ZH).
+//           - Gắn trường `contentTier` sạch vào đầu ra `aiMask`, giữ nguyên
+//             `{ skipPostDelay: true }`, `_tokenUsage`, 3 named exports sạch
+//             `tsc` / `Knip` / Radar & 0 `export default` thừa (Cycle-free DAG).
 // ============================================================================
 
 import { callGeminiApi } from '../../services/geminiApi.js';
@@ -48,6 +51,62 @@ const SafeIoeDataEngine = IoeDataEngine;
 const extractMappedLevelNumber = (mappedLevel) => {
   const match = String(mappedLevel || '').match(/([1-9])/);
   return match ? parseInt(match[1], 10) : 4;
+};
+
+/**
+ * Chuẩn hóa bậc độ sâu kiến thức (`'low' | 'middle' | 'high'`, mặc định `'middle'`).
+ * @param {any} rawTier
+ * @returns {'low' | 'middle' | 'high'}
+ */
+const normalizeContentTier = (rawTier) => {
+  const clean = String(rawTier || '')
+    .trim()
+    .toLowerCase();
+  if (clean === 'low' || clean === 'high') return clean;
+  return 'middle';
+};
+
+/**
+ * Dựng chỉ thị độ sâu kiến thức (`Low / Middle / High`) cho `aiMask` (*Thẻ gốc + AI Đục lỗ*).
+ * @param {'low' | 'middle' | 'high'} contentTier
+ * @param {'en' | 'zh'} safeLang
+ * @param {boolean} isLowerLevel
+ * @returns {string}
+ */
+const buildClozeTierDirective = (contentTier, safeLang, isLowerLevel) => {
+  if (contentTier === 'low') {
+    return (
+      `\n[BẬC ĐỘ SÂU KIẾN THỨC: LOW (NỀN TẢNG / CẬN DƯỚI)]:\n` +
+      `- Vị trí đục lỗ: Chọn từ vựng cốt lõi hoặc điểm ngữ pháp nền tảng rõ ràng, dễ nhận diện nhất trong câu gốc.\n` +
+      `- 3 đáp án nhiễu ('distractors'): Cùng từ loại, dùng từ vựng cơ bản ở cận dưới cấp độ, khác nghĩa rõ rệt với ngữ cảnh để người học dễ phân biệt (TUYỆT ĐỐI KHÔNG dùng bẫy đồng nghĩa sát nghĩa hay từ vượt cấp).\n` +
+      `- Gợi ý ('hint'): Bản dịch TIẾNG VIỆT CÓ DẤU ngắn gọn, dễ hiểu.\n`
+    );
+  }
+
+  if (contentTier === 'high') {
+    const highSpotHint =
+      safeLang === 'zh'
+        ? 'ưu tiên đục lỗ lượng từ chuyên biệt, bổ ngữ (kết quả/trạng thái/xu hướng), trợ từ (的/得/地/了/着/过), giới từ (把/被/离/对), liên từ hô ứng hoặc cận nghĩa từ trọng tâm trong câu gốc'
+        : isLowerLevel
+          ? 'ưu tiên đục lỗ giới từ, liên từ, dạng chia thì/động từ, tính từ vs trạng từ hoặc từ khóa trong cụm quen thuộc của câu gốc (vẫn tránh Idioms vượt cấp C1-C2)'
+          : 'ưu tiên đục lỗ giới từ cố định, liên từ học thuật, dạng từ (Word Form), chia thì/khuyết thiếu hoặc từ chốt trong Collocation/Phrasal Verb của câu gốc';
+    const highDistractorHint =
+      safeLang === 'zh'
+        ? '3 đáp án nhiễu phải có độ đánh lừa cao (cận nghĩa từ 近义词, sai trợ từ/lượng từ/giới từ phổ biến của người Việt, hoặc từ cùng cấu tạo/bộ thủ nhưng chắc chắn SAI ngữ cảnh)'
+        : '3 đáp án nhiễu phải có độ đánh lừa cao (cùng họ từ khác dạng Word Form, chia sai thì/giới từ dễ nhầm do dịch word-by-word từ Tiếng Việt, hoặc lookalikes/confusables nhưng chắc chắn SAI ngữ pháp/ngữ cảnh)';
+
+    return (
+      `\n[BẬC ĐỘ SÂU KIẾN THỨC: HIGH (NÂNG CAO / THỬ THÁCH)]:\n` +
+      `- Vị trí đục lỗ: ${highSpotHint}.\n` +
+      `- 3 đáp án nhiễu ('distractors'): ${highDistractorHint}.\n`
+    );
+  }
+
+  return (
+    `\n[BẬC ĐỘ SÂU KIẾN THỨC: MIDDLE (CHUẨN TRỌNG TÂM)]:\n` +
+    `- Vị trí đục lỗ: Chọn điểm ngữ pháp hoặc từ vựng trọng tâm đúng chuẩn cấp độ mục tiêu trong câu gốc.\n` +
+    `- 3 đáp án nhiễu ('distractors'): Cùng từ loại, đúng chuẩn cấp độ, có độ đánh lừa tự nhiên và hợp lý.\n`
+  );
 };
 
 // ============================================================================
@@ -415,13 +474,14 @@ export const aiGetNoise = async (
 };
 
 // ============================================================================
-// 3. ĐỘNG CƠ ĐỤC LỖ TRỰC TUYẾN (CLOZE MASK) + TỰ PHỤC HỒI & GATEKEEPER HẬU KIỂM
+// 3. ĐỘNG CƠ ĐỤC LỖ TRỰC TUYẾN (CLOZE MASK) + PHÂN TẦNG `contentTier` & GATEKEEPER
 // ============================================================================
 
 /**
  * Đục lỗ một từ trọng tâm trong câu và sinh 3 phương án nhiễu cho FillBlank
- * (phân tầng sư phạm theo cấp độ, bảo toàn gợi ý Tiếng Việt dễ hiểu cho Level 1–4)
- * kèm tự chuẩn hóa `[__________]`, `explanation` Tiếng Việt & `_tokenUsage`.
+ * (phân tầng sư phạm theo cấp độ & `card._contentTier` Low/Middle/High, bảo toàn
+ * gợi ý Tiếng Việt dễ hiểu cho Level 1–4 / bậc Low) kèm tự chuẩn hóa `[__________]`,
+ * `explanation` Tiếng Việt & `_tokenUsage`.
  *
  * @param {string} text
  * @param {string} hintFallback
@@ -453,17 +513,28 @@ export const aiMask = async (
   const mappedLevel = normalizeLevelKey(level, safeLang);
   const levelNum = extractMappedLevelNumber(mappedLevel);
   const isLowerLevel = safeLang === 'zh' ? levelNum <= 2 : levelNum <= 4;
+  const contentTier = normalizeContentTier(card?._contentTier ?? card?.contentTier);
   const targetLang = safeLang === 'zh' ? 'Chinese' : 'English';
   const langName = safeLang === 'zh' ? 'Tiếng Trung' : 'Tiếng Anh';
 
+  // Chọn chiến lược đục lỗ đồng bộ theo cấp độ và bậc độ sâu `contentTier`
   const rand = Math.floor(Math.random() * 100);
-  let strategy = 1;
-  if (isLowerLevel) {
-    // Cấp nhỏ (EN Level 1-4 / ZH HSK 1-2): ưu tiên Ngữ pháp trọng tâm & Từ vựng thực tế
+  let strategy = 2;
+  if (contentTier === 'low') {
+    strategy = rand < 45 ? 2 : 3;
+  } else if (contentTier === 'high') {
+    if (isLowerLevel) {
+      strategy = rand < 70 ? 2 : 1;
+    } else {
+      strategy = rand < 45 ? 1 : rand < 85 ? 2 : 3;
+    }
+  } else if (isLowerLevel) {
+    // Bậc Middle cấp nhỏ (EN Level 1-4 / ZH HSK 1-2): ưu tiên Ngữ pháp trọng tâm & Từ vựng thực tế
     strategy = rand < 55 ? 2 : 3;
   } else {
-    if (rand >= 35 && rand < 70) strategy = 2;
-    else if (rand >= 70) strategy = 3;
+    if (rand < 35) strategy = 1;
+    else if (rand < 70) strategy = 2;
+    else strategy = 3;
   }
 
   let microPrompt = '';
@@ -474,7 +545,7 @@ export const aiMask = async (
         microPrompt = '\n[TARGET GRAMMAR]: ' + mp + '\n';
         strategy = 2;
       }
-    } else {
+    } else if (contentTier !== 'low') {
       microPrompt =
         '\n[CHẨN ĐOÁN NGỮ PHÁP]: Ưu tiên đục lỗ vị trí ngữ pháp then chốt (liên từ, giới từ, bổ ngữ) thay vì đục lỗ danh/động từ thông thường.\n';
     }
@@ -486,26 +557,28 @@ export const aiMask = async (
   }". Ngôn ngữ đích: ${langName}.\n\n`;
 
   if (strategy === 1) {
-    prompt += `[CHIẾN LƯỢC 1: COLLOCATIONS]\n`;
-    prompt += `- Chỉ thị: Đục lỗ MỘT TỪ DUY NHẤT cấu thành nên một cụm từ cố định.\n`;
+    prompt += `[CHIẾN LƯỢC 1: COLLOCATIONS & CỤM CỐ ĐỊNH]\n`;
+    prompt += `- Chỉ thị: Đục lỗ MỘT TỪ DUY NHẤT cấu thành nên một cụm từ cố định hoặc giới từ đi kèm quen thuộc.\n`;
     prompt += `- Nhiễu: 3 đáp án nhiễu CÙNG TỪ LOẠI mà học viên dễ nhầm do thói quen dịch word-by-word.\n`;
     prompt += `- Gợi ý (hint): Dịch nghĩa ngắn gọn, tự nhiên bằng Tiếng Việt có dấu.\n`;
   } else if (strategy === 2) {
     prompt += `[CHIẾN LƯỢC 2: GRAMMAR & COHESION]\n`;
-    prompt += `- Chỉ thị: Đục lỗ vị trí ngữ pháp (Giới từ, Mạo từ, Đại từ, Từ nối, Chia thì).\n`;
+    prompt += `- Chỉ thị: Đục lỗ vị trí ngữ pháp (Giới từ, Mạo từ, Đại từ, Từ nối, Chia thì, Bổ ngữ/Lượng từ).\n`;
     prompt += `- Nhiễu: 3 đáp án nhiễu CÙNG TỪ LOẠI và ĐÚNG CẤP ĐỘ nhưng sai logic/cấu trúc.\n`;
     prompt += `- Gợi ý (hint): Bản dịch Tiếng Việt tự nhiên của câu hoặc gợi ý ngắn gọn bằng Tiếng Việt có dấu.\n`;
-  } else if (isLowerLevel) {
+  } else if (isLowerLevel || contentTier === 'low') {
     prompt += `[CHIẾN LƯỢC 3: TỪ VỰNG NGỮ CẢNH CẤP CƠ BẢN]\n`;
     prompt += `- Chỉ thị: Đục lỗ Tính từ, Động từ, hoặc Danh từ quen thuộc trong câu.\n`;
     prompt += `- Nhiễu: 3 từ đơn giản, đúng cấp độ, khác nghĩa rõ ràng với ngữ cảnh.\n`;
-    prompt += `- Gợi ý (hint): Bản dịch TIẾNG VIỆT CÓ DẤU tự nhiên, dễ hiểu của cả câu (KHÔNG viết gợi ý bằng ngoại ngữ gây khó hiểu cho học sinh cấp nhỏ).\n`;
+    prompt += `- Gợi ý (hint): Bản dịch TIẾNG VIỆT CÓ DẤU tự nhiên, dễ hiểu của cả câu (KHÔNG viết gợi ý bằng ngoại ngữ gây khó hiểu).\n`;
   } else {
     prompt += `[CHIẾN LƯỢC 3: PARAPHRASING]\n`;
     prompt += `- Chỉ thị: Đục lỗ Tính từ, Động từ, hoặc Danh từ cốt lõi.\n`;
     prompt += `- Nhiễu: 3 từ hợp lệ ngữ pháp nhưng sai ý nghĩa ngữ cảnh.\n`;
     prompt += `- Gợi ý (hint): Bản dịch Tiếng Việt tự nhiên kèm từ đồng nghĩa (synonym) bằng ${langName} trong ngoặc đơn.\n`;
   }
+
+  prompt += buildClozeTierDirective(contentTier, safeLang, isLowerLevel);
 
   prompt += `\n[QUY TẮC ĐỤC LỖ]:\n`;
   prompt += `- Thay thế từ bị đục bằng CHÍNH XÁC: "[__________]" (10 dấu gạch dưới).\n`;
@@ -620,6 +693,7 @@ export const aiMask = async (
     distractors: validDistractors,
     hint,
     explanation,
+    contentTier,
     _tokenUsage: tokenUsage
   };
 };
