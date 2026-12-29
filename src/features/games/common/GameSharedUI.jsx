@@ -1,20 +1,26 @@
 // ============================================================================
 // FILE: src/features/games/common/GameSharedUI.jsx
 // NGUỒN GỐC: Tầng 5 (Features/Games/Common) — Thư viện UI dùng chung 10 Mini-Games
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 20/12/2026 - 23:23 (GMT+7)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 05:51 (GMT+7)
 // NHIỆM VỤ: Chứa các Sub-components giao diện dùng chung cho 10 Mini-Games:
-//           Nâng cấp Ver 1.2 (Kiến trúc Hiển thị Đa Thiết bị — 6 Lớp Thiết bị):
-//           1. Nâng cấp `DeckCycleBadge` thích ứng 3 bậc độ rộng không rớt dòng:
-//              - Ultra-Compact Phone (< 380px, Sony XA1): `V1 • 0/132` (siêu gọn)
-//              - Modern Phone (380–639px, iPhone 13): `Vòng 1 • 0/132`
-//              - Tablet & Desktop (>= 640px): `Vòng 1 • 0/132 thẻ` + thanh tiến độ
-//           2. Nâng cấp `GameResultFooter` dùng bố cục Flex chống đè nút Kết thúc
-//              trên màn hình 360px và gắn lớp `.game-play-footer` / `.game-play-footer-btn`
-//              từ `src/index.css (Ver 1.1)` để các Mini-Games tự động co giãn theo
-//              chiều cao màn hình (Height-Aware 740px/600px & Landscape <= 500px).
-//           3. Bảo toàn 100% hợp đồng Exports & Props của toàn bộ 9 components
-//              (`Zero Breaking Changes`, `0` lỗi `tsc` & `Knip`).
+//           Nâng cấp Ver 1.3 (Phanh AI Option A & Minh bạch Trạng thái Băng đạn):
+//           1. Nâng cấp `GameResultFooter` chuẩn Phanh AI `Option A`:
+//              - Khi `aiWaitTime > 0`: khóa cứng `disabled`, đổi màu xám mờ rõ rệt
+//                (`bg-gray-200 text-gray-400 border-gray-300 shadow-none`) và hiển
+//                thị trực tiếp nhãn `Chờ AI (Xs)` kèm biểu tượng đồng hồ trên CẢ
+//                nút `Tiếp theo` lẫn nút `Bỏ qua`, đồng thời chặn click 2 lớp.
+//              - Khi `isAiMode && isQueueFetching && aiAmmoCount === 0`: hiển thị
+//                trực quan spinner + trạng thái `Đang tạo đạn AI...` (hỗ trợ tùy
+//                chọn `lockWhenAmmoEmpty` cho các game muốn khóa chờ đúc xong).
+//              - Bổ sung bảng màu tĩnh `FOOTER_NEXT_BTN_THEMES` chống Tailwind JIT purge.
+//           2. Nâng cấp `SourceAndAmmoBadges`:
+//              - Hỗ trợ `isQueueFetching` (hiển thị badge `Đang nạp AI...` khi
+//                `showAmmo && queueLength === 0`) và `rescueSource` (`'deck'` vs
+//                `'fallback_bank'`) phân biệt rõ cứu hộ từ Bộ thẻ hay Kho dự phòng.
+//           3. Bảo toàn 100% Kiến trúc Hiển thị Đa Thiết bị Ver 1.2 (`.game-play-footer`,
+//              `DeckCycleBadge` 3 bậc độ rộng) & trọn bộ 9 components + Exports
+//              (`Zero Breaking Changes`, `0` lỗi `tsc` & `Knip`, `0` Radar).
 // ============================================================================
 
 import React, { useMemo } from 'react';
@@ -99,11 +105,34 @@ const DECK_CYCLE_THEMES = {
   }
 };
 
+// Bảng màu tĩnh cho nút `Tiếp theo` trong GameResultFooter (chống Tailwind JIT purge)
+/** @type {Record<string, string>} */
+const FOOTER_NEXT_BTN_THEMES = {
+  blue: 'bg-blue-600 hover:bg-blue-700',
+  sky: 'bg-sky-600 hover:bg-sky-700',
+  red: 'bg-red-600 hover:bg-red-700',
+  indigo: 'bg-indigo-600 hover:bg-indigo-700',
+  emerald: 'bg-emerald-600 hover:bg-emerald-700',
+  purple: 'bg-purple-600 hover:bg-purple-700',
+  orange: 'bg-orange-600 hover:bg-orange-700',
+  cyan: 'bg-cyan-600 hover:bg-cyan-700',
+  teal: 'bg-teal-600 hover:bg-teal-700',
+  pink: 'bg-pink-600 hover:bg-pink-700',
+  slate: 'bg-slate-600 hover:bg-slate-700'
+};
+
 /**
  * Lấy bảng lớp Tailwind tĩnh cho DeckCycleBadge.
  * @param {string} color
  */
 const getDeckCycleTheme = (color) => DECK_CYCLE_THEMES[color] || DECK_CYCLE_THEMES.blue;
+
+/**
+ * Lấy màu nền tĩnh cho nút Tiếp theo khi không đúng.
+ * @param {string} color
+ */
+const getFooterNextBtnTheme = (color) =>
+  FOOTER_NEXT_BTN_THEMES[color] || FOOTER_NEXT_BTN_THEMES.blue;
 
 // ============================================================================
 // 0. ĐỒNG HỒ THEO DÕI TIẾN ĐỘ VÒNG THẺ (DECK CYCLE BADGE - THÍCH ỨNG 3 ĐỘ RỘNG)
@@ -269,24 +298,42 @@ export const ConfirmExitModal = ({
 // ============================================================================
 export const SourceAndAmmoBadges = ({
   isRescued = false,
+  rescueSource = null,
   isAiGenerated = false,
   showAmmo = false,
   queueLength = 0,
+  isQueueFetching = false,
   ammoLabel = 'Đã nạp',
   aiWaitTime = 0,
   hideOnMobile = false
 }) => {
   const displayClass = hideOnMobile ? 'hidden sm:flex' : 'flex';
+  const safeQueueLen = Math.max(0, Math.floor(Number(queueLength) || 0));
+  const safeAiWait = Math.max(0, Math.ceil(Number(aiWaitTime) || 0));
+  const isDeckRescue = isRescued && rescueSource === 'deck';
 
   return (
     <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap justify-end">
       {isRescued ? (
         <span
-          className={`${displayClass} shrink-0 whitespace-nowrap text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 bg-orange-100 text-orange-700 border border-orange-200 shadow-sm`}
-          title="Sử dụng dữ liệu dự phòng do mất kết nối"
+          className={`${displayClass} shrink-0 whitespace-nowrap text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 shadow-sm ${
+            isDeckRescue
+              ? 'bg-amber-100 text-amber-800 border border-amber-200'
+              : 'bg-orange-100 text-orange-700 border border-orange-200'
+          }`}
+          title={
+            isDeckRescue
+              ? 'Băng đạn AI tạm cạn (0) — dùng tạm Bộ thẻ của bạn'
+              : 'Băng đạn AI tạm cạn (0) — sử dụng Kho dự phòng'
+          }
         >
-          <Icons.AlertCircle size={11} className="text-orange-500 shrink-0" />
-          <span className="hidden sm:inline">Nguồn: </span>Dự phòng
+          {isDeckRescue ? (
+            <Icons.Layers size={11} className="text-amber-600 shrink-0" />
+          ) : (
+            <Icons.AlertCircle size={11} className="text-orange-500 shrink-0" />
+          )}
+          <span className="hidden sm:inline">Nguồn: </span>
+          {isDeckRescue ? 'Bộ thẻ (Tạm)' : 'Kho dự phòng'}
         </span>
       ) : isAiGenerated ? (
         <span
@@ -306,23 +353,33 @@ export const SourceAndAmmoBadges = ({
         </span>
       )}
 
-      {showAmmo && queueLength > 0 && (
+      {showAmmo && safeQueueLen > 0 && (
         <span
           className={`${displayClass} shrink-0 whitespace-nowrap text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 shadow-sm bg-blue-50 text-blue-600 border border-blue-200 tabular-nums`}
-          title={`Đã nạp sẵn ${queueLength} câu`}
+          title={`Đã nạp sẵn ${safeQueueLen} câu`}
         >
           <Icons.Database size={11} className="text-blue-500 shrink-0" />
           <span className="hidden sm:inline">{ammoLabel}: </span>
-          {queueLength}
+          {safeQueueLen}
         </span>
       )}
 
-      {aiWaitTime > 0 && (
+      {showAmmo && safeQueueLen === 0 && isQueueFetching && (
         <span
-          className={`${displayClass} shrink-0 whitespace-nowrap text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 shadow-sm bg-indigo-50 text-indigo-600 border border-indigo-200 animate-pulse tabular-nums`}
-          title="Thời gian chờ an toàn"
+          className={`${displayClass} shrink-0 whitespace-nowrap text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 shadow-sm bg-indigo-50 text-indigo-600 border border-indigo-200`}
+          title="Băng đạn AI đang trống — hệ thống đang tạo câu mới ngầm"
         >
-          <Icons.Clock size={11} className="text-indigo-500 shrink-0" /> {aiWaitTime}s
+          <span className="w-2.5 h-2.5 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin shrink-0" />
+          <span>Đang nạp AI...</span>
+        </span>
+      )}
+
+      {safeAiWait > 0 && (
+        <span
+          className="flex shrink-0 whitespace-nowrap text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 shadow-sm bg-indigo-50 text-indigo-600 border border-indigo-200 animate-pulse tabular-nums"
+          title="Thời gian làm nguội AI an toàn"
+        >
+          <Icons.Clock size={11} className="text-indigo-500 shrink-0" /> {safeAiWait}s
         </span>
       )}
     </div>
@@ -330,13 +387,17 @@ export const SourceAndAmmoBadges = ({
 };
 
 // ============================================================================
-// 3. FOOTER ĐIỀU KHIỂN KẾT QUẢ & CHUYỂN CÂU (GAME RESULT FOOTER - CHUẨN ĐA THIẾT BỊ)
+// 3. FOOTER ĐIỀU KHIỂN KẾT QUẢ & CHUYỂN CÂU (GAME RESULT FOOTER - CHUẨN OPTION A)
 // ============================================================================
 export const GameResultFooter = ({
   isFinishedState = false,
   isCorrect = false,
   isGenerating = false,
   aiWaitTime = 0,
+  isAiMode = false,
+  aiAmmoCount = null,
+  isQueueFetching = false,
+  lockWhenAmmoEmpty = false,
   resultTimer = 0,
   isResultPaused = false,
   onToggleResultPause,
@@ -350,9 +411,33 @@ export const GameResultFooter = ({
   extraResultButtons = null,
   customActionContent = null
 }) => {
+  const safeAiWait = Math.max(0, Math.ceil(Number(aiWaitTime) || 0));
+  const isCoolingDown = safeAiWait > 0;
+  const isAmmoZeroFetching = Boolean(
+    isAiMode &&
+      isQueueFetching &&
+      typeof aiAmmoCount === 'number' &&
+      aiAmmoCount <= 0
+  );
+
+  const isNextDisabled = Boolean(
+    isGenerating || isCoolingDown || (lockWhenAmmoEmpty && isAmmoZeroFetching)
+  );
+  const isSkipDisabled = Boolean(isGenerating || isCoolingDown);
+
   const nextBtnBg = isCorrect
     ? 'bg-green-500 hover:bg-green-600'
-    : `bg-${mainColor}-600 hover:bg-${mainColor}-700`;
+    : getFooterNextBtnTheme(mainColor);
+
+  const handleSafeNext = () => {
+    if (isNextDisabled) return;
+    if (typeof onNext === 'function') onNext();
+  };
+
+  const handleSafeSkip = () => {
+    if (isSkipDisabled) return;
+    if (typeof onSkip === 'function') onSkip();
+  };
 
   return (
     <div className="game-play-footer w-full p-3 sm:p-4 bg-white border-t border-gray-200 shrink-0 flex items-center justify-between gap-2 sm:gap-3 z-40 pb-safe shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)]">
@@ -398,22 +483,43 @@ export const GameResultFooter = ({
             )}
             <button
               type="button"
-              onClick={onNext}
-              disabled={isGenerating || aiWaitTime > 0}
-              className={`game-play-footer-btn flex-[2] py-3 sm:py-3.5 px-3 text-white font-bold text-sm sm:text-base rounded-xl shadow-lg flex justify-center items-center gap-1.5 sm:gap-2 transition-transform ${
-                isGenerating || aiWaitTime > 0
-                  ? 'bg-gray-400 opacity-70 cursor-not-allowed'
-                  : `active:scale-95 ${nextBtnBg}`
+              onClick={handleSafeNext}
+              disabled={isNextDisabled}
+              aria-disabled={isNextDisabled}
+              className={`game-play-footer-btn flex-[2] py-3 sm:py-3.5 px-3 font-bold text-sm sm:text-base rounded-xl flex justify-center items-center gap-1.5 sm:gap-2 transition-all tabular-nums ${
+                isNextDisabled
+                  ? 'bg-gray-200 text-gray-400 border border-gray-300 shadow-none cursor-not-allowed'
+                  : isAmmoZeroFetching
+                    ? 'bg-indigo-100 text-indigo-700 border border-indigo-300 hover:bg-indigo-200 shadow-sm active:scale-95'
+                    : `text-white shadow-lg active:scale-95 ${nextBtnBg}`
               }`}
+              title={
+                isCoolingDown
+                  ? `Đang làm nguội AI (${safeAiWait}s)`
+                  : isAmmoZeroFetching
+                    ? 'Băng đạn AI đang trống — hệ thống đang tạo đạn mới'
+                    : nextLabel
+              }
             >
               {isGenerating ? (
                 <>
-                  <div className="w-4 h-4 sm:w-5 sm:h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>{' '}
-                  Đang tải...
+                  <div className="w-4 h-4 sm:w-5 sm:h-5 border-2 border-gray-400 border-t-transparent rounded-full animate-spin shrink-0" />
+                  <span>Đang tải...</span>
+                </>
+              ) : isCoolingDown ? (
+                <>
+                  <Icons.Clock size={17} className="shrink-0" />
+                  <span>Chờ AI ({safeAiWait}s)</span>
+                </>
+              ) : isAmmoZeroFetching ? (
+                <>
+                  <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin shrink-0" />
+                  <span>Đang tạo đạn AI...</span>
                 </>
               ) : (
                 <>
-                  {nextLabel} <Icons.ChevronRight size={20} className="sm:w-5 sm:h-5" />
+                  <span>{nextLabel}</span>
+                  <Icons.ChevronRight size={20} className="sm:w-5 sm:h-5 shrink-0" />
                 </>
               )}
             </button>
@@ -422,15 +528,29 @@ export const GameResultFooter = ({
           onSkip && (
             <button
               type="button"
-              onClick={onSkip}
-              disabled={aiWaitTime > 0 || isGenerating}
-              className={`game-play-footer-btn w-full py-3 sm:py-3.5 bg-gray-100 text-gray-600 font-bold text-xs sm:text-sm rounded-xl hover:bg-gray-200 transition-all border border-gray-200 flex items-center justify-center gap-2 ${
-                aiWaitTime > 0 || isGenerating
-                  ? 'opacity-50 cursor-not-allowed'
-                  : 'active:scale-95'
+              onClick={handleSafeSkip}
+              disabled={isSkipDisabled}
+              aria-disabled={isSkipDisabled}
+              className={`game-play-footer-btn w-full py-3 sm:py-3.5 font-bold text-xs sm:text-sm rounded-xl border transition-all flex items-center justify-center gap-2 tabular-nums ${
+                isSkipDisabled
+                  ? 'bg-gray-200 text-gray-400 border-gray-300 cursor-not-allowed'
+                  : 'bg-gray-100 text-gray-600 border-gray-200 hover:bg-gray-200 active:scale-95'
               }`}
+              title={
+                isCoolingDown ? `Đang làm nguội AI (${safeAiWait}s)` : skipLabel
+              }
             >
-              {skipLabel} <Icons.SkipForward size={18} className="sm:w-5 sm:h-5" />
+              {isCoolingDown ? (
+                <>
+                  <Icons.Clock size={16} className="shrink-0" />
+                  <span>Chờ AI ({safeAiWait}s)</span>
+                </>
+              ) : (
+                <>
+                  <span>{skipLabel}</span>
+                  <Icons.SkipForward size={18} className="sm:w-5 sm:h-5 shrink-0" />
+                </>
+              )}
             </button>
           )
         )}

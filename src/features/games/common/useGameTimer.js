@@ -1,21 +1,30 @@
 // ============================================================================
-// FILE 49a/109: src/features/games/common/useGameTimer.js
+// FILE: src/features/games/common/useGameTimer.js
 // NGUỒN GỐC: Tầng 5 (Features/Games/Common) — Đợt 4A (Sóng 4 — Đúc Lõi Mini-Games)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 11/12/2026 - 22:55 (GMT+7)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 05:46 (GMT+7)
 // NHIỆM VỤ: Hook quản lý trọn gói 4 hệ thống đồng hồ dùng chung cho 10/10 Mini-Games:
 //           1. Đồng hồ đếm ngược câu hỏi (`timeLeft`, `resetTimeLeft`, giải TDZ qua
 //              `onTimeUpRef` tránh vòng lặp khai báo với `handleAnswer`).
 //           2. Đồng hồ đếm tăng thời gian chơi (`elapsedTime`, tắt mặc định qua
 //              `trackElapsed = false` để QuizGame không re-render thừa mỗi giây;
-//              bật `true` cho 9 Mini-Games Đợt 4C).
+//              bật `true` cho 9 Mini-Games còn lại).
 //           3. Đồng hồ kết quả (`resultTimer`) hỗ trợ cả nhịp décigiây `stepMs: 100`
-//              (chống sai số dấu phẩy động cho QuizGame) lẫn `stepMs: 1000` (9 game
-//              Đợt 4C), có trạng thái Đang đọc (`-1`), tạm dừng `isResultPaused` và
+//              (chống sai số dấu phẩy động cho QuizGame) lẫn `stepMs: 1000`,
+//              có trạng thái Đang đọc (`-1`), tạm dừng `isResultPaused` và
 //              nhường cờ `isResultTickBlockedRef` (khi người chơi bấm loa đáp án).
 //           4. Đồng hồ phanh AI theo thời gian thực wall-clock (`aiCooldownUntilRef`
 //              dùng `Date.now()`, vẫn đếm đúng ngay cả khi Pause) & khóa chống bấm
 //              đúp Offline `300ms` (`isSkipGuardActive`), dọn sạch 100% timer khi unmount.
+//           Nâng cấp Ver 1.1 (Chuẩn hóa Phanh AI Option A & Vá lỗi uiCooldown = 0):
+//           - Vá `startAiWaitCooldown(0)`: khi truyền `<= 0` (hoặc cấu hình
+//             `uiCooldown = 0`), xóa sạch timer về `0` ngay lập tức thay vì bị
+//             `Number(0) || fallbackSec` ép ngược lên `3s/9s`.
+//           - Vá `startResultCountdown`: khi cấu hình `uiCooldown = 0`, tự rơi
+//             mượt về `defaultOfflineTenths` thay vì ép cứng `1s`.
+//           - Gia cố `toggleResultPause`: không kích hoạt `onResumeAtZero()`
+//             xuyên phanh khi đồng hồ wall-clock `aiCooldownUntilRef` vẫn còn.
+//           - Bảo toàn 100% hợp đồng Exports & 25 thuộc tính trả về (0 lỗi tsc/Knip).
 // ============================================================================
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -119,7 +128,7 @@ export const useGameTimer = (options = {}) => {
   );
   const skipGuardMsRef = useRef(toSafeNonNegNumber(skipGuardMs, 300));
   const aiCooldownDefaultSecRef = useRef(
-    Math.max(1, Math.round(toSafeNonNegNumber(aiCooldownDefaultSec, 3)))
+    Math.max(0, Math.round(toSafeNonNegNumber(aiCooldownDefaultSec, 3)))
   );
   const resultTickBlockedRefRef = useRef(isResultTickBlockedRef);
   const mountedRefRef = useRef(mountedRef);
@@ -136,7 +145,7 @@ export const useGameTimer = (options = {}) => {
   postReadTenthsRef.current = Math.max(1, Math.round(toSafeNonNegNumber(postReadTenths, 10)));
   skipGuardMsRef.current = toSafeNonNegNumber(skipGuardMs, 300);
   aiCooldownDefaultSecRef.current = Math.max(
-    1,
+    0,
     Math.round(toSafeNonNegNumber(aiCooldownDefaultSec, 3))
   );
   resultTickBlockedRefRef.current = isResultTickBlockedRef;
@@ -204,17 +213,30 @@ export const useGameTimer = (options = {}) => {
 
   /**
    * Kích hoạt đồng hồ phanh AI theo wall-clock (`Date.now()`) đúng theo cài đặt `fc_ai_config.uiCooldown`.
+   * [Ver 1.1] Nếu truyền tường minh `<= 0` (hoặc cấu hình bằng `0`), xóa sạch timer về `0` thay vì ép ngược lên fallback.
    */
   const startAiWaitCooldown = useCallback(
     /** @param {number} [cooldownSec] */
     (cooldownSec) => {
+      let resolvedSec = aiCooldownDefaultSecRef.current;
+      if (cooldownSec !== undefined && cooldownSec !== null) {
+        const parsed = Number(cooldownSec);
+        if (Number.isFinite(parsed)) {
+          resolvedSec = parsed;
+        }
+      }
+
+      if (!Number.isFinite(resolvedSec) || resolvedSec <= 0) {
+        clearAiWaitTimer();
+        return;
+      }
+
       if (aiWaitTimerRef.current !== null) {
         clearInterval(aiWaitTimerRef.current);
         aiWaitTimerRef.current = null;
       }
 
-      const fallbackSec = aiCooldownDefaultSecRef.current || 3;
-      const safeSec = Math.max(1, Math.ceil(Number(cooldownSec) || fallbackSec));
+      const safeSec = Math.max(1, Math.ceil(resolvedSec));
       aiCooldownUntilRef.current = Date.now() + safeSec * 1000;
       aiWaitTimeRef.current = safeSec;
       if (mountedRefRef.current.current) {
@@ -249,7 +271,7 @@ export const useGameTimer = (options = {}) => {
         }
       }, 100);
     },
-    []
+    [clearAiWaitTimer]
   );
 
   // ==========================================================================
@@ -342,11 +364,11 @@ export const useGameTimer = (options = {}) => {
           initialTenths = postReadTenthsRef.current;
         }
       } else if (isAi) {
-        const aiCooldownSec = Math.max(
-          1,
-          getConfiguredUiCooldown(aiCooldownDefaultSecRef.current || 3)
-        );
-        initialTenths = Math.round(aiCooldownSec * 10);
+        const configuredAiSec = getConfiguredUiCooldown(aiCooldownDefaultSecRef.current);
+        initialTenths =
+          configuredAiSec > 0
+            ? Math.max(1, Math.round(configuredAiSec * 10))
+            : defaultOfflineTenthsRef.current;
       }
 
       resultTimerTenthsRef.current = initialTenths;
@@ -413,7 +435,17 @@ export const useGameTimer = (options = {}) => {
         setIsResultPaused(next);
       }
 
-      if (!next && resultTimerTenthsRef.current === 0 && typeof onResumeAtZero === 'function') {
+      // [Ver 1.1] Chặn vượt phanh AI Option A khi bấm tiếp tục lúc đồng hồ làm nguội vẫn còn
+      const isAiStillCooling =
+        isAiPoweredRef.current &&
+        (aiWaitTimeRef.current > 0 || Date.now() < aiCooldownUntilRef.current);
+
+      if (
+        !next &&
+        resultTimerTenthsRef.current === 0 &&
+        !isAiStillCooling &&
+        typeof onResumeAtZero === 'function'
+      ) {
         onResumeAtZero();
       }
       return next;

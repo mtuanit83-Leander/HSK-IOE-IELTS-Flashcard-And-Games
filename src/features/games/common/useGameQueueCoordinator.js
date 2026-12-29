@@ -1,18 +1,25 @@
 // ============================================================================
-// FILE 49b/109: src/features/games/common/useGameQueueCoordinator.js
+// FILE: src/features/games/common/useGameQueueCoordinator.js
 // NGUỒN GỐC: Tầng 5 (Features/Games/Common) — Đợt 4A (Sóng 4 — Đúc Lõi Mini-Games)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 11/12/2026 - 23:00 (GMT+7)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 05:49 (GMT+7)
 // NHIỆM VỤ: Hook điều phối duy nhất vòng đời `QueueEngine` dùng chung cho 10/10 Mini-Games:
-//           1. Điểm khởi tạo tập trung `mountCoordinator(fetchFn, maxAmmo)` luôn tự hủy
-//              Coordinator cũ trước khi tạo mới (diệt sạch 12 điểm rò rỉ QueueEngine).
+//           1. Điểm khởi tạo tập trung `mountCoordinator(fetchFn, maxAmmo, opts)` luôn tự hủy
+//              Coordinator cũ trước khi tạo mới (diệt sạch rò rỉ QueueEngine).
 //           2. Hỗ trợ song song cả 2 chế độ: `mode: 'single'` (9 game đơn câu / tổ kén)
-//              và `mode: 'batch'` (`MatchGame`).
-//           3. `popAndMaintain()` rút đạn 0ms và nối tự động `.then(syncAmmoCount)` sau
-//              nhánh nạp bù ngầm của `QueueEngine.pop()` để huy hiệu băng đạn luôn chuẩn xác.
+//              và `mode: 'batch'` (`MatchGame`), cùng cờ `strictAiOnly` chặn tuyệt đối đạn
+//              cứu hộ (`_isRescued` / non-AI) lọt vào băng đạn AI tinh khiết.
+//           3. Nâng cấp Ver 1.1 (Xóa gọi đúp maintain, đồng bộ isQueueFetching & popNextValidItem):
+//              - `popAndMaintain()` gọi `coord.pop({ skipMaintain: true })` rồi mới chạy duy nhất
+//                1 nhịp `coord.maintain(...)` khi `autoMaintain === true` (xóa lỗi gọi đúp maintain).
+//              - Bổ sung `popNextValidItem(validateOrTransformFn, opts)` rút tuần tự từng phần tử
+//                còn trong băng cho đến khi tìm thấy viên hợp lệ đầu tiên — chỉ trả `null` khi
+//                băng đạn thực sự về `0`, tránh rơi oan sang kho dự phòng khi vẫn còn đạn AI.
+//              - Xuất trạng thái thời gian thực `isQueueFetching` / `isQueueFetchingRef` &
+//                `syncQueueState()` (kèm nhịp đồng bộ nền chỉ chạy khi Coordinator đang sống,
+//                0 re-render thừa khi giá trị không đổi, tự dọn 100% khi destroy/unmount).
 //           4. `scheduleBoot(initFn, 50)` tích hợp khiên 50ms chống StrictMode ZombieKiller,
-//              tự reset cờ mount khi StrictMode re-mount và dọn sạch 100% khi unmount.
-//           5. Cổng thu hồi đạn thống nhất `drainPendingToDeck` & `getPendingCards`.
+//              bảo toàn 100% hợp đồng Ver 1.0 (0 lỗi tsc/Knip, 0 export default thừa).
 // ============================================================================
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -23,11 +30,53 @@ import {
   mergePendingAmmoToDeck
 } from './gameHelpers.js';
 
+const QUEUE_SYNC_INTERVAL_MS = 400;
+const MAX_POP_SCAN_STEPS = 64;
+
 /**
  * @typedef {Object} UseGameQueueCoordinatorOptions
  * @property {'single' | 'batch'} [mode='single']
+ * @property {boolean} [strictAiOnly]
  * @property {{ current: boolean } | null} [isMountedRef=null]
  */
+
+/**
+ * @typedef {Object} MountCoordinatorOptions
+ * @property {boolean} [strictAiOnly]
+ */
+
+/**
+ * @typedef {Object} PopAndMaintainOptions
+ * @property {number | null} [timeoutMs=22000]
+ * @property {boolean} [isOfflineFastTrack=false]
+ * @property {boolean} [autoMaintain=true]
+ */
+
+/**
+ * Đọc trạng thái `isFetching` an toàn từ Coordinator (tương thích cả QueueEngine Ver 1.0 & 1.1).
+ * @param {any} coord
+ * @returns {boolean}
+ */
+const readCoordinatorFetching = (coord) => {
+  if (!coord || typeof coord !== 'object') return false;
+  if (typeof coord.isQueueFetching === 'function') {
+    return Boolean(coord.isQueueFetching());
+  }
+  return Boolean(coord.isFetching);
+};
+
+/**
+ * Đọc độ dài hiện hành của hàng đợi an toàn.
+ * @param {any} coord
+ * @returns {number}
+ */
+const readCoordinatorLength = (coord) => {
+  if (!coord || typeof coord !== 'object') return 0;
+  if (typeof coord.length === 'function') {
+    return Math.max(0, Number(coord.length()) || 0);
+  }
+  return Array.isArray(coord.queue) ? coord.queue.length : 0;
+};
 
 /**
  * Hook quản lý vòng đời bộ điều phối hàng đợi nạp đạn `QueueEngine`.
@@ -35,44 +84,98 @@ import {
  * @param {UseGameQueueCoordinatorOptions} [options={}]
  */
 export const useGameQueueCoordinator = (options = {}) => {
-  const { mode = 'single', isMountedRef: externalMountedRef = null } = options || {};
+  const {
+    mode = 'single',
+    strictAiOnly: optionStrictAiOnly = undefined,
+    isMountedRef: externalMountedRef = null
+  } = options || {};
 
   // ==========================================================================
   // 1. STATE & REFS ĐỒNG BỘ 0ms (CHUẨN REACT 18 STRICTMODE)
   // ==========================================================================
   const [ammoCount, setAmmoCount] = useState(0);
+  const [isQueueFetching, setIsQueueFetching] = useState(false);
 
   const ammoCountRef = useRef(0);
+  const isQueueFetchingRef = useRef(false);
   const coordinatorRef = useRef(/** @type {any} */ (null));
   const internalMountedRef = useRef(true);
   const bootTimerRef = useRef(/** @type {ReturnType<typeof setTimeout> | null} */ (null));
+  const syncPollerRef = useRef(/** @type {ReturnType<typeof setInterval> | null} */ (null));
   const bootCancelledRef = useRef(false);
+  const mountStrictOverrideRef = useRef(/** @type {boolean | null} */ (null));
 
   const modeRef = useRef(mode === 'batch' ? 'batch' : 'single');
+  const optionStrictAiRef = useRef(Boolean(optionStrictAiOnly));
   const mountedRefRef = useRef(externalMountedRef || internalMountedRef);
 
   modeRef.current = mode === 'batch' ? 'batch' : 'single';
+  optionStrictAiRef.current = Boolean(optionStrictAiOnly);
   mountedRefRef.current = externalMountedRef || internalMountedRef;
 
   // ==========================================================================
-  // 2. ĐỒNG BỘ SỐ ĐẠN & HỦY COORDINATOR AN TOÀN
+  // 2. ĐỒNG BỘ TRẠNG THÁI HÀNG ĐỢI & DỌN DẸP COORDINATOR AN TOÀN
   // ==========================================================================
-  const syncAmmoCount = useCallback(() => {
-    const coord = coordinatorRef.current;
-    const len =
-      coord && typeof coord.length === 'function' ? Math.max(0, Number(coord.length()) || 0) : 0;
-    ammoCountRef.current = len;
-    if (mountedRefRef.current.current) {
-      setAmmoCount(len);
+  const stopSyncPoller = useCallback(() => {
+    if (syncPollerRef.current !== null) {
+      clearInterval(syncPollerRef.current);
+      syncPollerRef.current = null;
     }
-    return len;
   }, []);
+
+  /**
+   * Đồng bộ đồng thời `ammoCount` và `isQueueFetching` (chỉ gọi setState khi đổi giá trị -> 0 re-render thừa).
+   * @returns {{ ammoCount: number, isQueueFetching: boolean }}
+   */
+  const syncQueueState = useCallback(() => {
+    const coord = coordinatorRef.current;
+    const nextLen = readCoordinatorLength(coord);
+    const nextFetching = readCoordinatorFetching(coord);
+
+    const lenChanged = nextLen !== ammoCountRef.current;
+    const fetchingChanged = nextFetching !== isQueueFetchingRef.current;
+
+    ammoCountRef.current = nextLen;
+    isQueueFetchingRef.current = nextFetching;
+
+    if (mountedRefRef.current.current) {
+      if (lenChanged) {
+        setAmmoCount(nextLen);
+      }
+      if (fetchingChanged) {
+        setIsQueueFetching(nextFetching);
+      }
+    }
+
+    return { ammoCount: nextLen, isQueueFetching: nextFetching };
+  }, []);
+
+  /**
+   * Đồng bộ số đạn và trả về độ dài hàng đợi (giữ nguyên hợp đồng Ver 1.0, đồng thời cập nhật `isQueueFetching`).
+   * @returns {number}
+   */
+  const syncAmmoCount = useCallback(() => {
+    return syncQueueState().ammoCount;
+  }, [syncQueueState]);
+
+  const startSyncPoller = useCallback(() => {
+    stopSyncPoller();
+    syncPollerRef.current = setInterval(() => {
+      if (!mountedRefRef.current.current || !coordinatorRef.current) {
+        stopSyncPoller();
+        return;
+      }
+      syncQueueState();
+    }, QUEUE_SYNC_INTERVAL_MS);
+  }, [stopSyncPoller, syncQueueState]);
 
   const destroyCoordinator = useCallback(
     /** @param {{ silent?: boolean }} [opts] */
     ({ silent = false } = {}) => {
+      stopSyncPoller();
       const coord = coordinatorRef.current;
       coordinatorRef.current = null;
+      mountStrictOverrideRef.current = null;
 
       if (coord && typeof coord.destroy === 'function') {
         try {
@@ -82,16 +185,34 @@ export const useGameQueueCoordinator = (options = {}) => {
         }
       }
 
+      const hadAmmo = ammoCountRef.current !== 0;
+      const wasFetching = isQueueFetchingRef.current !== false;
       ammoCountRef.current = 0;
+      isQueueFetchingRef.current = false;
+
       if (!silent && mountedRefRef.current.current) {
-        setAmmoCount(0);
+        if (hadAmmo) setAmmoCount(0);
+        if (wasFetching) setIsQueueFetching(false);
       }
     },
-    []
+    [stopSyncPoller]
   );
 
+  // Đồng bộ động cờ `strictAiOnly` nếu caller truyền trực tiếp qua options của hook
+  useEffect(() => {
+    if (optionStrictAiOnly === undefined) return;
+    const coord = coordinatorRef.current;
+    if (
+      coord &&
+      mountStrictOverrideRef.current === null &&
+      typeof coord.setStrictAiOnly === 'function'
+    ) {
+      coord.setStrictAiOnly(Boolean(optionStrictAiOnly));
+    }
+  }, [optionStrictAiOnly]);
+
   // ==========================================================================
-  // 3. KHỞI TẠO, DUY TRÌ & RÚT ĐẠN TỪ QUEUE ENGINE
+  // 3. KHỞI TẠO, DUY TRÌ & RÚT ĐẠN TỪ QUEUE ENGINE (0 GỌI ĐÚP MAINTAIN)
   // ==========================================================================
 
   /**
@@ -101,9 +222,10 @@ export const useGameQueueCoordinator = (options = {}) => {
     /**
      * @param {(...args: any[]) => Promise<any>} fetchFn
      * @param {number | null} [maxAmmo=null]
+     * @param {MountCoordinatorOptions | null} [mountOptions=null]
      * @returns {any}
      */
-    (fetchFn, maxAmmo = null) => {
+    (fetchFn, maxAmmo = null, mountOptions = null) => {
       destroyCoordinator({ silent: true });
 
       if (typeof fetchFn !== 'function' || !QueueEngine) {
@@ -117,22 +239,48 @@ export const useGameQueueCoordinator = (options = {}) => {
           ? Math.floor(maxAmmo)
           : fallbackAmmo;
 
+      const hasExplicitStrict = Boolean(
+        mountOptions &&
+          typeof mountOptions === 'object' &&
+          mountOptions.strictAiOnly !== undefined
+      );
+      const effectiveStrictAi = hasExplicitStrict
+        ? Boolean(mountOptions?.strictAiOnly)
+        : optionStrictAiRef.current;
+      mountStrictOverrideRef.current = hasExplicitStrict ? effectiveStrictAi : null;
+
+      const queueOpts = { strictAiOnly: effectiveStrictAi };
+
       let coord = null;
       if (isBatch && typeof QueueEngine.createBatchQueueCoordinator === 'function') {
-        coord = QueueEngine.createBatchQueueCoordinator(() => fetchFn(), resolvedMaxAmmo);
+        coord = QueueEngine.createBatchQueueCoordinator(
+          () => fetchFn(),
+          resolvedMaxAmmo,
+          queueOpts
+        );
       } else if (typeof QueueEngine.createQueueCoordinator === 'function') {
-        coord = QueueEngine.createQueueCoordinator(() => fetchFn(), resolvedMaxAmmo);
+        coord = QueueEngine.createQueueCoordinator(
+          () => fetchFn(),
+          resolvedMaxAmmo,
+          queueOpts
+        );
       }
 
       coordinatorRef.current = coord;
-      syncAmmoCount();
+      if (coord) {
+        if (typeof coord.setStrictAiOnly === 'function') {
+          coord.setStrictAiOnly(effectiveStrictAi);
+        }
+        startSyncPoller();
+      }
+      syncQueueState();
       return coord;
     },
-    [destroyCoordinator, syncAmmoCount]
+    [destroyCoordinator, startSyncPoller, syncQueueState]
   );
 
   /**
-   * Kích hoạt hoặc chờ nạp đạn ngầm và luôn đồng bộ lại huy hiệu `ammoCount`.
+   * Kích hoạt hoặc chờ nạp đạn ngầm và luôn đồng bộ lại `ammoCount` + `isQueueFetching`.
    */
   const maintainQueue = useCallback(
     /**
@@ -142,7 +290,7 @@ export const useGameQueueCoordinator = (options = {}) => {
     async ({ isInitial = false, timeoutMs = null, isOfflineFastTrack = false } = {}) => {
       const coord = coordinatorRef.current;
       if (!coord || typeof coord.maintain !== 'function') {
-        return syncAmmoCount();
+        return syncQueueState().ammoCount;
       }
 
       const defaultTimeoutMs = readAiCoreConfig().loadingTime * 1000;
@@ -152,48 +300,148 @@ export const useGameQueueCoordinator = (options = {}) => {
           : defaultTimeoutMs;
 
       try {
-        await coord.maintain(Boolean(isInitial), safeTimeoutMs, Boolean(isOfflineFastTrack));
+        const maintainPromise = coord.maintain(
+          Boolean(isInitial),
+          safeTimeoutMs,
+          Boolean(isOfflineFastTrack)
+        );
+        syncQueueState();
+        await maintainPromise;
       } catch {
         // Không làm gãy luồng gọi nếu Coordinator đã hủy giữa chừng
       }
 
-      return syncAmmoCount();
+      return syncQueueState().ammoCount;
     },
-    [syncAmmoCount]
+    [syncQueueState]
   );
 
   /**
-   * Rút 1 viên đạn 0ms và tự nối `.then(syncAmmoCount)` vào nhịp nạp bù ngầm của QueueEngine.
+   * Kích hoạt đúng 1 nhịp `maintain()` bù đạn sau khi rút và đồng bộ lại UI khi hoàn tất.
+   * @param {any} coord
+   * @param {PopAndMaintainOptions} opts
+   */
+  const triggerSingleMaintain = useCallback(
+    (coord, { timeoutMs = 22000, isOfflineFastTrack = false, autoMaintain = true } = {}) => {
+      if (!autoMaintain || !coord || typeof coord.maintain !== 'function') {
+        syncQueueState();
+        return;
+      }
+
+      const safeTimeoutMs =
+        typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs >= 1000
+          ? timeoutMs
+          : 22000;
+
+      const maintainPromise = Promise.resolve(
+        coord.maintain(false, safeTimeoutMs, Boolean(isOfflineFastTrack))
+      );
+      syncQueueState();
+      maintainPromise
+        .then(() => {
+          syncQueueState();
+        })
+        .catch(() => {
+          syncQueueState();
+        });
+    },
+    [syncQueueState]
+  );
+
+  /**
+   * Rút 1 viên đạn 0ms (dùng `skipMaintain: true` xóa lỗi gọi đúp `maintain()`)
+   * và chỉ chạy 1 nhịp nạp bù ngầm duy nhất khi `autoMaintain === true`.
    */
   const popAndMaintain = useCallback(
     /**
-     * @param {{ timeoutMs?: number | null, isOfflineFastTrack?: boolean, autoMaintain?: boolean }} [opts]
+     * @param {PopAndMaintainOptions} [opts]
      * @returns {any}
      */
     ({ timeoutMs = 22000, isOfflineFastTrack = false, autoMaintain = true } = {}) => {
       const coord = coordinatorRef.current;
       if (!coord || typeof coord.pop !== 'function') {
+        syncQueueState();
         return null;
       }
 
-      const item = coord.pop();
-      syncAmmoCount();
-
-      if (autoMaintain && typeof coord.maintain === 'function') {
-        const safeTimeoutMs =
-          typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs >= 1000
-            ? timeoutMs
-            : 22000;
-        Promise.resolve(coord.maintain(false, safeTimeoutMs, Boolean(isOfflineFastTrack)))
-          .then(() => {
-            syncAmmoCount();
-          })
-          .catch(() => {});
-      }
+      const item = coord.pop({ skipMaintain: true });
+      triggerSingleMaintain(coord, {
+        timeoutMs,
+        isOfflineFastTrack,
+        autoMaintain
+      });
 
       return item ?? null;
     },
-    [syncAmmoCount]
+    [syncQueueState, triggerSingleMaintain]
+  );
+
+  /**
+   * Rút tuần tự các phần tử đang có trong băng đạn cho đến khi gặp viên hợp lệ đầu tiên
+   * (bảo đảm luật chỉ kích hoạt kho dự phòng khi băng đạn AI thực sự bằng 0).
+   * `validateOrTransformFn` hỗ trợ cả:
+   * - Hàm chuẩn hóa trả về object hợp lệ hoặc `null`/`undefined` để bỏ qua viên hỏng.
+   * - Hàm kiểm định boolean trả về `true` (giữ nguyên viên gốc) hoặc `false` (bỏ qua).
+   */
+  const popNextValidItem = useCallback(
+    /**
+     * @param {((rawItem: any) => any) | null} [validateOrTransformFn=null]
+     * @param {PopAndMaintainOptions} [opts]
+     * @returns {any}
+     */
+    (
+      validateOrTransformFn = null,
+      { timeoutMs = 22000, isOfflineFastTrack = false, autoMaintain = true } = {}
+    ) => {
+      const coord = coordinatorRef.current;
+      if (!coord || typeof coord.pop !== 'function') {
+        syncQueueState();
+        return null;
+      }
+
+      /** @type {any} */
+      let validResult = null;
+      let steps = 0;
+
+      while (readCoordinatorLength(coord) > 0 && steps < MAX_POP_SCAN_STEPS) {
+        steps += 1;
+        const rawItem = coord.pop({ skipMaintain: true });
+        if (rawItem === undefined || rawItem === null) {
+          break;
+        }
+
+        if (typeof validateOrTransformFn !== 'function') {
+          validResult = rawItem;
+          break;
+        }
+
+        /** @type {any} */
+        let outcome = null;
+        try {
+          outcome = validateOrTransformFn(rawItem);
+        } catch {
+          outcome = null;
+        }
+
+        if (outcome === true) {
+          validResult = rawItem;
+          break;
+        }
+        if (outcome !== false && outcome !== null && outcome !== undefined) {
+          validResult = outcome;
+          break;
+        }
+      }
+
+      triggerSingleMaintain(coord, {
+        timeoutMs,
+        isOfflineFastTrack,
+        autoMaintain
+      });
+
+      return validResult;
+    },
+    [syncQueueState, triggerSingleMaintain]
   );
 
   // ==========================================================================
@@ -289,10 +537,14 @@ export const useGameQueueCoordinator = (options = {}) => {
     coordinatorRef,
     ammoCount,
     ammoCountRef,
+    isQueueFetching,
+    isQueueFetchingRef,
     syncAmmoCount,
+    syncQueueState,
     mountCoordinator,
     maintainQueue,
     popAndMaintain,
+    popNextValidItem,
     destroyCoordinator,
     drainPendingToDeck,
     getPendingCards,

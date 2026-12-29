@@ -1,10 +1,10 @@
 // ============================================================================
 // FILE: src/engines/gameOfflineEngine.js
 // NGUỒN GỐC: Tầng 4 (Engines) — Vỏ Facade Mỏng (Giải phẫu từ Ver 1.2 · 1.957d)
-// PHIÊN BẢN: Ver 2.0
-// NGÀY GIỜ NÂNG CẤP: 19/12/2026 - 06:36 (GMT+7)
-// NHIỆM VỤ: Vỏ Facade mỏng (~125 dòng, rút gọn -93.6% từ 1.957 dòng) lắp ráp
-//           trọn vẹn 6 mô-đun con sạch Cycle-free DAG trong `src/engines/offline/`:
+// PHIÊN BẢN: Ver 2.1
+// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 06:18 (GMT+7)
+// NHIỆM VỤ: Vỏ Facade mỏng (~165 dòng) lắp ráp trọn vẹn 6 mô-đun con sạch
+//           Cycle-free DAG trong `src/engines/offline/`:
 //           - `offlineTextUtils.js` (Lớp 1: Regex, NFC, Array Armor, POS)
 //           - `vocabMeaningParser.js` (Lớp 2: SSoT `splitVocabMeanings` 7 ca biên)
 //           - `offlineMasterPool.js` (Lớp 3: RAM Mirror 0ms Pure Read-Only,
@@ -12,7 +12,16 @@
 //           - `offlineDistortionEngine.js` (Lớp 4: Grammar Router & Distortion)
 //           - `offlineOptionsEngine.js` (Lớp 4: Options `Deck-First` + Chốt 2.1)
 //           - `offlineWordGamesEngine.js` (Lớp 5: Scramble Noise, Cloze, OddOneOut)
-//           Bảo toàn 100% 9 exports gốc (`Zero Breaking Changes`, `0` Knip, `0` tsc).
+//           Nâng cấp Ver 2.1 (Đồng bộ 1:1 4/4 chữ ký chuyển tiếp sang GameAiEngine):
+//           - Bổ sung tham số tùy chọn `card = null` cho `ClozeEngine.ai_mask`
+//             (7 tham số — diệt TS2554 tại `fillBlankTaskFactory.js`),
+//             `DistortionEngine.ai_distort` (7 tham số) và
+//             `ScrambleNoiseEngine.ai_getNoise` (8 tham số).
+//           - Bổ sung tham số tùy chọn `hardMode = false` cho
+//             `OptionsEngine.ai_generateOptions` (9 tham số — vá lỗi rơi cờ
+//             `hardMode` ở nhánh Legacy 2-Shot).
+//           - Bảo toàn 100% 9 exports gốc (`Zero Breaking Changes`, `0` Knip,
+//             `0` tsc, `0/0/0/0` Radar).
 // ============================================================================
 
 import { GameAiEngine } from './gameAiEngine.js';
@@ -87,11 +96,12 @@ export const GameAlgoEngine = {
      * @param {any} lang
      * @param {any} type
      * @param {any} apiKey
-     * @param {any} level
-     * @param {any} topic
+     * @param {any} [level='']
+     * @param {any} [topic='']
+     * @param {any} [card=null]
      */
-    ai_distort: (term, lang, type, apiKey, level, topic) =>
-      GameAiEngine.ai_distort(term, lang, type, apiKey, level, topic)
+    ai_distort: (term, lang, type, apiKey, level = '', topic = '', card = null) =>
+      GameAiEngine.ai_distort(term, lang, type, apiKey, level, topic, card)
   },
 
   OptionsEngine: {
@@ -130,13 +140,34 @@ export const GameAlgoEngine = {
      * @param {any} lang
      * @param {any} type
      * @param {any} apiKey
-     * @param {any} count
-     * @param {any} level
-     * @param {any} topic
-     * @param {any} isReverse
+     * @param {any} [count=3]
+     * @param {any} [level='']
+     * @param {any} [topic='']
+     * @param {any} [isReverse=false]
+     * @param {any} [hardMode=false]
      */
-    ai_generateOptions: (card, lang, type, apiKey, count, level, topic, isReverse) =>
-      GameAiEngine.ai_generateOptions(card, lang, type, apiKey, count, level, topic, isReverse)
+    ai_generateOptions: (
+      card,
+      lang,
+      type,
+      apiKey,
+      count = 3,
+      level = '',
+      topic = '',
+      isReverse = false,
+      hardMode = false
+    ) =>
+      GameAiEngine.ai_generateOptions(
+        card,
+        lang,
+        type,
+        apiKey,
+        count,
+        level,
+        topic,
+        Boolean(isReverse),
+        Boolean(hardMode)
+      )
   },
 
   ScrambleNoiseEngine: {
@@ -146,12 +177,22 @@ export const GameAlgoEngine = {
      * @param {any} lang
      * @param {any} type
      * @param {any} apiKey
-     * @param {any} count
-     * @param {any} level
-     * @param {any} topic
+     * @param {any} [count=2]
+     * @param {any} [level='']
+     * @param {any} [topic='']
+     * @param {any} [card=null]
      */
-    ai_getNoise: (term, lang, type, apiKey, count, level, topic) =>
-      GameAiEngine.ai_getNoise(term, lang, type, apiKey, count, level, topic)
+    ai_getNoise: (
+      term,
+      lang,
+      type,
+      apiKey,
+      count = 2,
+      level = '',
+      topic = '',
+      card = null
+    ) =>
+      GameAiEngine.ai_getNoise(term, lang, type, apiKey, count, level, topic, card)
   },
 
   ClozeEngine: {
@@ -161,11 +202,12 @@ export const GameAlgoEngine = {
      * @param {any} def
      * @param {any} lang
      * @param {any} apiKey
-     * @param {any} level
-     * @param {any} topic
+     * @param {any} [level='']
+     * @param {any} [topic='']
+     * @param {any} [card=null]
      */
-    ai_mask: (term, def, lang, apiKey, level, topic) =>
-      GameAiEngine.ai_mask(term, def, lang, apiKey, level, topic)
+    ai_mask: (term, def, lang, apiKey, level = '', topic = '', card = null) =>
+      GameAiEngine.ai_mask(term, def, lang, apiKey, level, topic, card)
   },
 
   OddOneOutEngine: {

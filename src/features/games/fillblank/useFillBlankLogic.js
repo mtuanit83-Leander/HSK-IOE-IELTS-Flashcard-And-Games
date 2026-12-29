@@ -1,28 +1,24 @@
 // ============================================================================
-// FILE 60c/144: src/features/games/fillblank/useFillBlankLogic.js
-// NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Đợt 4C-2 (Sóng 4 — Sub-Hook)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 13/12/2026 - 18:10 (GMT+7)
+// FILE: src/features/games/fillblank/useFillBlankLogic.js
+// NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Giai đoạn 4 (Lượt 4.2)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 06:20 (GMT+7)
 // NHIỆM VỤ: Sub-Hook điều khiển toàn bộ vòng đời trò chơi Điền Từ (Fill in the
-//           Blank — 1/1 named export, 0 export default thừa, sạch Knip/tsc/Radar):
-//           1. Lắp ráp trọn vẹn Bộ 3 Hook Lõi Sóng 4A:
-//              - `useGameQueueCoordinator` (`mode: 'single'`, 1 điểm mount duy
-//                nhất, diệt 3 điểm gọi trùng `QueueEngine`, boot 50ms StrictMode).
-//              - `useGameTimer` (`stepMs: 1000`, `trackElapsed: true`, vá lỗi
-//                `timeLeft = 0` khi Resume, tắt phanh AI 0s khi Offline).
-//              - `useMiniGameSession` (`gameType: 'fillblank'`, `beforeunload`,
-//                `persistNow()` 0ms khi chốt câu, `harvestSafe` 2 tham số).
-//           2. Vá Phát hiện #9: Dùng `buildFillBlankRetryPayload` gắn khóa
-//              `term` top-level thống nhất cho cả 3 cổng (sai/skip/timeout,
-//              thoát ngang Back và `beforeunload`).
-//           3. Vá Phát hiện #14: Đếm trung thực `aiAmmoCount` từ các câu
-//              `item.isAiGenerated === true` trong hàng đợi (không báo láo đạn AI
-//              khi chạy Offline), bảo toàn Hell Mode (`<= 15s`, `x3` điểm, `-15đ`)
-//              và lưu kèm `config` trong snapshot Resume.
-//           4. Áp dụng Checklist `checkJs`: Gắn tường minh `@type {() => FillBlankCheckStatus}`
-//              cho `checkStatus`, chấm điểm Pinyin 1-1 qua `evaluateFillBlankAnswer`,
-//              giữ đúng 3 lượt thử + `'idle' | 'wrong_retry' | 'correct' | 'wrong'`,
-//              khiên `SyntheticEvent`, diệt Ghost Resume 0/0, trả đủ 25/25 thuộc tính.
+//           Blank — 1/1 named export, 0 export default thừa, < 650 dòng đóng
+//           dứt điểm Nợ #16, sạch Knip/tsc/Radar):
+//           Nâng cấp Ver 1.1 (Phanh AI Option A + Băng đạn AI Tinh khiết):
+//           1. Băng đạn AI 100% Tinh khiết (`strictAiOnly: sourceMode === 'ai_pure'`):
+//              - Dùng `popNextValidItem()` rút sạch tuần tự các viên hợp lệ còn
+//                trong băng; CHỈ kích hoạt `getJitFallbackFillQuestion` (Cứu hộ
+//                2 Tầng Không Lặp) khi băng đạn thực sự bằng `0` sau `maintainQueue`.
+//           2. Khóa cứng Phanh AI `Option A` (theo wall-clock `aiCooldownUntilRef`):
+//              - Chặn cứng trong `nextRound()`, `handleSkip()` và `toggleResultPause()`
+//                khi vẫn còn thời gian làm nguội AI (`aiCooldownUntilRef > Date.now()`).
+//           3. Cách ly tuyệt đối đạn cứu hộ (`_isRescued`) khỏi `globalRetryBag`
+//              trên mọi cổng (sai/skip/timeout, Back, `beforeunload`, `unmount_exit`).
+//           4. Xuất thêm `isQueueFetching` cho UI báo trạng thái `Đang tạo đạn AI...`
+//              khi `ammo === 0`, bỏ bộ đếm polling 500ms thừa (dùng đồng bộ từ
+//              `useGameQueueCoordinator Ver 1.1`) và bảo toàn đủ 25 thuộc tính gốc.
 // ============================================================================
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -63,8 +59,8 @@ import {
  */
 
 /**
- * Sub-Hook quản lý toàn bộ state, hàng đợi AI, chấm điểm EN/ZH + Pinyin 1-1,
- * chế độ Địa ngục (Hell Mode), đồng hồ và tự lưu cho trò chơi Điền Từ.
+ * Sub-Hook quản lý toàn bộ state, hàng đợi AI tinh khiết, phanh làm nguội Option A,
+ * chấm điểm EN/ZH + Pinyin 1-1, chế độ Địa ngục (Hell Mode) và tự lưu cho Điền Từ.
  *
  * @param {Array<Record<string, any>>} [cards=[]]
  * @param {Record<string, any>} [config={}]
@@ -79,15 +75,13 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   /** @type {'en' | 'zh'} */
   const safeLang = toSafeLang(cfg.safeLang || cfg.lang);
   const savedState =
-    cfg.savedState && typeof cfg.savedState === 'object'
-      ? cfg.savedState
-      : null;
+    cfg.savedState && typeof cfg.savedState === 'object' ? cfg.savedState : null;
   const savedFillBlank =
     savedState?.fillBlankState && typeof savedState.fillBlankState === 'object'
       ? savedState.fillBlankState
       : null;
 
-  // Chuẩn hóa cấu hình bảo toàn Hell Mode (`<= 15s`, `x3` điểm) & Array Armor
+  // Hợp nhất cấu hình ưu tiên `savedState.config` bảo toàn Hell Mode & Array Armor
   const resolved = resolveFillBlankConfig({
     savedState,
     config: cfg,
@@ -98,29 +92,14 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     safeLang
   });
 
-  const {
-    sourceMode,
-    dataMode,
-    difficulty,
-    isHellMode,
-    aiChallenge,
-    effectiveAiMode,
-    timerMode,
-    timeLimit,
-    effectiveTimeLimit,
-    safeLevelString,
-    canonicalHarvestLevel
-  } = resolved;
-
+  const { sourceMode, effectiveAiMode, timerMode, effectiveTimeLimit } = resolved;
   const isPaused = Boolean(cfg.isPaused);
   const globalRetryBag = cfg.globalRetryBag || null;
 
-  // Kiểm tra phiên lưu có câu hỏi đang làm dở hợp lệ để khôi phục ngay hay không
+  // Kiểm tra phiên lưu có câu hỏi đang làm dở hợp lệ để khôi phục ngay
   const initialRestoredQuestion = (() => {
     if (!savedFillBlank) return null;
-    const savedStatus = sanitizeFillBlankStatusForSave(
-      savedFillBlank.checkStatus
-    );
+    const savedStatus = sanitizeFillBlankStatusForSave(savedFillBlank.checkStatus);
     const savedNeedsNext = Boolean(
       savedFillBlank._needsNextOnResume ||
         savedStatus === 'correct' ||
@@ -134,11 +113,10 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       safeLang
     );
   })();
-
   const hasRestorableActiveQuestion = Boolean(initialRestoredQuestion);
 
   // ==========================================================================
-  // 1. STATE CHÍNH & REFS ĐỒNG BỘ 0ms (CHUẨN CHECKLIST CHECKJS)
+  // 1. STATE CHÍNH & REFS ĐỒNG BỘ 0ms
   // ==========================================================================
   const [currentQuestion, setCurrentQuestion] = useState(
     /** @type {() => FillBlankQuestion | null} */ (() => initialRestoredQuestion)
@@ -171,12 +149,9 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   const [wrongCount, setWrongCount] = useState(() =>
     savedFillBlank ? Number(savedFillBlank.wrongCount) || 0 : 0
   );
-  const [isGenerating, setIsGenerating] = useState(
-    () => !hasRestorableActiveQuestion
-  );
+  const [isGenerating, setIsGenerating] = useState(() => !hasRestorableActiveQuestion);
   const [aiAmmoCount, setAiAmmoCount] = useState(0);
 
-  // Refs đồng bộ cấu hình, callbacks, thẻ bài & hàng đợi (0ms sync)
   /** @type {import('react').MutableRefObject<Record<string, any>>} */
   const configRef = useRef({});
   /** @type {import('react').MutableRefObject<Record<string, any>>} */
@@ -197,7 +172,6 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   const retryResetTimerRef = useRef(
     /** @type {ReturnType<typeof setTimeout> | null} */ (null)
   );
-
   /** @type {import('react').MutableRefObject<Record<string, any>>} */
   const latestStateRef = useRef({});
 
@@ -216,17 +190,11 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   isGeneratingRef.current = isGenerating;
   isPausedRef.current = isPaused;
 
-  // Refs truy cập chéo (0 TDZ, chữ ký tường minh sạch tsc)
   /** @type {import('react').MutableRefObject<(opts?: Record<string, any>) => Record<string, any> | null>} */
   const buildSnapshotRef = useRef(() => null);
   /** @type {import('react').MutableRefObject<() => Promise<FillBlankQuestion>>} */
   const fetchTaskRef = useRef(async () =>
-    buildOfflineFillQuestion(
-      null,
-      configRef.current,
-      true,
-      enrichedCardsRef.current
-    )
+    buildOfflineFillQuestion(null, configRef.current, true, enrichedCardsRef.current)
   );
   /** @type {import('react').MutableRefObject<() => void>} */
   const nextRoundRef = useRef(() => {});
@@ -238,15 +206,31 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     })
   );
 
+  // Chốt chặn tuyệt đối không đẩy thẻ cứu hộ (`_isRescued`) vào `globalRetryBag` ở mọi cổng
+  const safeAddToRetryBag = useCallback(
+    /** @param {string} gameType @param {any} payload */
+    (gameType, payload) => {
+      if (!payload || payload._isRescued || payload.origin?._isRescued) return;
+      const addFn = callbacksRef.current?.addToRetryBag;
+      if (typeof addFn !== 'function') return;
+      try {
+        addFn(gameType, payload);
+      } catch (err) {
+        console.warn('[useFillBlankLogic] addToRetryBag warning:', err);
+      }
+    },
+    []
+  );
+
   // ==========================================================================
-  // 2. LẮP RÁP BỘ 3 HOOK LÕI SÓNG 4A
+  // 2. LẮP RÁP BỘ 3 HOOK LÕI (STRICT AI QUEUE + PHANH OPTION A + ANTI-CHEAT)
   // ==========================================================================
   const session = useMiniGameSession({
     gameType: 'fillblank',
     configRef,
     onAutoSave: cbs.onAutoSave,
     onLogWrong: cbs.onLogWrong,
-    addToRetryBag: cbs.addToRetryBag,
+    addToRetryBag: safeAddToRetryBag,
     removeFromRetryBag: cbs.removeFromRetryBag,
     onSaveToHarvest: cbs.onSaveToHarvest,
     autoSaveIntervalMs: 5000,
@@ -254,29 +238,21 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     enableBeforeUnload: true,
     historyRef: historyQueueRef,
     isQuestionExposed: () =>
-      Boolean(
-        !isGeneratingRef.current && latestStateRef.current?.currentQuestion
-      ),
+      Boolean(!isGeneratingRef.current && latestStateRef.current?.currentQuestion),
     isAnswered: () => {
       const st = latestStateRef.current?.checkStatus;
       return st === 'correct' || st === 'wrong';
     },
     canPeriodicAutoSave: () =>
-      Boolean(
-        !isGeneratingRef.current && latestStateRef.current?.currentQuestion
-      ),
+      Boolean(!isGeneratingRef.current && latestStateRef.current?.currentQuestion),
     getExitPenaltyContext: () => {
       const curQ = latestStateRef.current?.currentQuestion;
       if (!curQ) return null;
-      // Vá Phát hiện #9: luôn gắn khóa `term` top-level cho RetryBag ở cả Back & beforeunload
       const retryPayload = buildFillBlankRetryPayload(curQ) || curQ;
       return {
         currentCard: curQ,
         rawQuestionData: retryPayload,
-        extraTags: [
-          configRef.current.safeLevelString,
-          configRef.current.sourceMode
-        ],
+        extraTags: [configRef.current.safeLevelString, configRef.current.sourceMode],
         skippedTerm: String(curQ.origin?.term || curQ.targetWord || '')
       };
     },
@@ -302,29 +278,25 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
 
   const queue = useGameQueueCoordinator({
     mode: 'single',
+    strictAiOnly: sourceMode === 'ai_pure',
     isMountedRef
   });
 
   const {
     coordinatorRef,
     ammoCount,
+    isQueueFetching,
     mountCoordinator,
     maintainQueue,
-    popAndMaintain,
+    popNextValidItem,
     destroyCoordinator,
     scheduleBoot
   } = queue;
 
   const hasActiveApiKeyNow = Boolean(resolveActiveApiKey(cfg.apiKey));
-
-  // Vá lỗi Resume timeLeft = 0 gây kích nổ hết giờ tức thì
   const initialTimeLeftValue = (() => {
     const savedTl = Number(savedFillBlank?.timeLeft);
-    if (
-      hasRestorableActiveQuestion &&
-      Number.isFinite(savedTl) &&
-      savedTl > 0
-    ) {
+    if (hasRestorableActiveQuestion && Number.isFinite(savedTl) && savedTl > 0) {
       return Math.min(savedTl, effectiveTimeLimit);
     }
     return effectiveTimeLimit;
@@ -363,12 +335,12 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     toggleResultPause: rawToggleResultPause,
     aiWaitTime,
     aiWaitTimeRef,
+    aiCooldownUntilRef,
     startAiWaitCooldown,
     clearAiWaitTimer,
     cleanupTimers
   } = timer;
 
-  // Đồng bộ ảnh chụp state mới nhất 0ms trong thân render
   latestStateRef.current = {
     currentQuestion,
     inputBuffer,
@@ -385,8 +357,19 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     aiWaitTime: aiWaitTimeRef.current
   };
 
+  /**
+   * Kiểm tra phanh làm nguội AI `Option A` chính xác theo wall-clock (ms).
+   * @returns {boolean}
+   */
+  const isAiCooldownLocked = useCallback(() => {
+    return (
+      aiCooldownUntilRef.current > Date.now() ||
+      (aiCooldownUntilRef.current === 0 && Number(aiWaitTimeRef.current) > 0)
+    );
+  }, [aiCooldownUntilRef, aiWaitTimeRef]);
+
   // ==========================================================================
-  // 3. ĐẾM TRUNG THỰC `aiAmmoCount` (VÁ PHÁT HIỆN #14 — CHỈ ĐẾM ĐẠN AI THẬT)
+  // 3. ĐẾM TRUNG THỰC `aiAmmoCount` & TIỆN ÍCH CƠ BẢN
   // ==========================================================================
   const syncHonestAiAmmoCount = useCallback(() => {
     if (!isMountedRef.current) return;
@@ -394,7 +377,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     if (coord && typeof coord.getPendingItems === 'function') {
       const pending = coord.getPendingItems();
       const honestAiCount = Array.isArray(pending)
-        ? pending.filter((item) => Boolean(item && item.isAiGenerated)).length
+        ? pending.filter((item) => Boolean(item && item.isAiGenerated && !item._isRescued)).length
         : 0;
       setAiAmmoCount(honestAiCount);
     } else {
@@ -404,18 +387,8 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
 
   useEffect(() => {
     syncHonestAiAmmoCount();
-  }, [ammoCount, syncHonestAiAmmoCount]);
+  }, [ammoCount, isQueueFetching, syncHonestAiAmmoCount]);
 
-  useEffect(() => {
-    const scanner = setInterval(() => {
-      syncHonestAiAmmoCount();
-    }, 500);
-    return () => clearInterval(scanner);
-  }, [syncHonestAiAmmoCount]);
-
-  // ==========================================================================
-  // 4. TIỆN ÍCH TOAST, DỌN TIMER, TÚI NHÁP, SỔ LỖI SAI & SNAPSHOT RESUME
-  // ==========================================================================
   const clearRetryResetTimer = useCallback(() => {
     if (retryResetTimerRef.current !== null) {
       clearTimeout(retryResetTimerRef.current);
@@ -424,10 +397,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   }, []);
 
   const safeShowToast = useCallback(
-    /**
-     * @param {any} msg
-     * @param {string} [type='success']
-     */
+    /** @param {any} msg @param {string} [type='success'] */
     (msg, type = 'success') => {
       const text =
         typeof msg === 'string'
@@ -442,10 +412,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
         cbShowToast(text, type);
         return;
       }
-      if (
-        typeof window !== 'undefined' &&
-        typeof window.globalShowToast === 'function'
-      ) {
+      if (typeof window !== 'undefined' && typeof window.globalShowToast === 'function') {
         window.globalShowToast(text, type);
       }
     },
@@ -455,17 +422,13 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   const localPushToRetryBag = useCallback(
     /** @param {FillBlankQuestion | Record<string, any> | null} questionData */
     (questionData) => {
-      const addFn = callbacksRef.current?.addToRetryBag;
-      if (typeof addFn !== 'function' || !questionData) return;
-      const payload = buildFillBlankRetryPayload(questionData);
-      if (!payload) return;
-      try {
-        addFn('fillblank', payload);
-      } catch (err) {
-        console.warn('[useFillBlankLogic] addToRetryBag warning:', err);
+      if (!questionData || questionData._isRescued || questionData.origin?._isRescued) {
+        return;
       }
+      const payload = buildFillBlankRetryPayload(questionData);
+      if (payload) safeAddToRetryBag('fillblank', payload);
     },
-    []
+    [safeAddToRetryBag]
   );
 
   const localRemoveFromRetryBag = useCallback(
@@ -503,11 +466,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     []
   );
 
-  /**
-   * Tạo context khớp 1:1 với `FillBlankTaskFactoryContext`.
-   *
-   * @returns {FillBlankTaskFactoryContext}
-   */
+  /** @returns {FillBlankTaskFactoryContext} */
   const createFactoryContext = useCallback(
     () => ({
       configRef,
@@ -522,17 +481,36 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     [harvestSafe, safeShowToast]
   );
 
+  /**
+   * Bộ kiểm định rút đạn cho `popNextValidItem`: bảo đảm băng đạn `ai_pure` chỉ nhả
+   * câu AI sạch 100%, bỏ qua phần tử lỗi/cứu hộ nếu có.
+   * @param {any} rawItem
+   * @returns {FillBlankQuestion | null}
+   */
+  const validatePoppedQuestion = useCallback((rawItem) => {
+    const curCfg = configRef.current;
+    const normalized = normalizeFillBlankQuestion(
+      rawItem,
+      rawItem?.origin || null,
+      curCfg.safeLang
+    );
+    if (!normalized) return null;
+    if (
+      curCfg.sourceMode === 'ai_pure' &&
+      (normalized._isRescued || normalized.isAiGenerated === false)
+    ) {
+      return null;
+    }
+    return normalized;
+  }, []);
+
   const buildSessionSnapshot = useCallback(
-    /**
-     * @param {Record<string, any>} [opts={}]
-     * @returns {Record<string, any> | null}
-     */
+    /** @param {Record<string, any>} [opts={}] @returns {Record<string, any> | null} */
     (opts = {}) => {
       const cur = latestStateRef.current || {};
       const curQ = cur.currentQuestion || null;
       const sanitizedStatus = sanitizeFillBlankStatusForSave(cur.checkStatus);
-      const isSettled =
-        sanitizedStatus === 'correct' || sanitizedStatus === 'wrong';
+      const isSettled = sanitizedStatus === 'correct' || sanitizedStatus === 'wrong';
       const needsNext = Boolean(
         opts?.penalizedOnExit ||
           opts?._needsNextOnResume ||
@@ -541,7 +519,6 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
           !curQ
       );
 
-      // Chống Ghost Resume 0/0 khi thoát lúc chưa lộ câu & chưa có tiến độ
       const totalProgress =
         (Number(cur.correctCount) || 0) +
         (Number(cur.wrongCount) || 0) +
@@ -560,7 +537,10 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
         modeNow === 'ai_pure'
           ? []
           : sanitizeFillBlankDeck(
-              [...pendingBaseCards, ...(Array.isArray(deckRef.current) ? deckRef.current : [])],
+              [
+                ...pendingBaseCards,
+                ...(Array.isArray(deckRef.current) ? deckRef.current : [])
+              ],
               enrichedCardsRef.current
             );
 
@@ -583,7 +563,6 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
           aiWaitTime: needsNext ? 0 : Number(aiWaitTimeRef.current) || 0,
           _needsNextOnResume: needsNext
         },
-        // Bảo toàn cấu hình (bao gồm Hell Mode & Array Armor) khi Resume (Phát hiện #14)
         config: {
           level: curCfg.level,
           topic: curCfg.topic,
@@ -606,13 +585,10 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   fetchTaskRef.current = () => fetchFillBlankTask(createFactoryContext());
 
   // ==========================================================================
-  // 5. HIỂN THỊ CÂU HỎI MỚI & CHUYỂN VÒNG
+  // 4. HIỂN THỊ CÂU HỎI & CHUYỂN VÒNG (PHANH OPTION A + CỨU HỘ CHỈ KHI AMMO=0)
   // ==========================================================================
   const presentQuestion = useCallback(
-    /**
-     * @param {any} rawQuestion
-     * @param {{ showStartToast?: boolean }} [opts={}]
-     */
+    /** @param {any} rawQuestion @param {{ showStartToast?: boolean }} [opts={}] */
     (rawQuestion, { showStartToast = false } = {}) => {
       if (!isMountedRef.current || hasExitedRef.current) return;
 
@@ -644,7 +620,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
 
       resetTimeLeft(Number(curCfg.effectiveTimeLimit) || 30);
 
-      // Tắt phanh AI về 0s khi chạy Offline không có API Key
+      // Bật phanh AI wall-clock đúng cấu hình `uiCooldown` (tắt sạch về 0s khi Offline / uiCooldown=0)
       const hasKey = Boolean(resolveActiveApiKey(curCfg.apiKey));
       const cooldownSec =
         hasKey && (curCfg.sourceMode === 'ai_pure' || curCfg.effectiveAiMode)
@@ -656,7 +632,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
         clearAiWaitTimer();
       }
 
-      if (showStartToast) {
+      if (showStartToast && !prepared._isRescued) {
         safeShowToast('Hoàn tất! Bắt đầu trò chơi.', 'success');
       }
 
@@ -683,8 +659,11 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     (defaultDelaySec) => {
       if (!isMountedRef.current || hasExitedRef.current) return;
       const minDelay = Math.max(1, Number(defaultDelaySec) || 5);
-      const waitFloor = Number(aiWaitTimeRef.current) || 0;
-      const delaySec = Math.max(minDelay, waitFloor);
+      const wallWaitSec =
+        aiCooldownUntilRef.current > Date.now()
+          ? Math.ceil((aiCooldownUntilRef.current - Date.now()) / 1000)
+          : Number(aiWaitTimeRef.current) || 0;
+      const delaySec = Math.max(minDelay, wallWaitSec);
 
       startResultCountdown(
         () => {
@@ -693,11 +672,13 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
         { durationSec: delaySec }
       );
     },
-    [aiWaitTimeRef, hasExitedRef, isMountedRef, startResultCountdown]
+    [aiCooldownUntilRef, aiWaitTimeRef, hasExitedRef, isMountedRef, startResultCountdown]
   );
 
   const nextRound = useCallback(async () => {
+    // Khóa cứng Phanh AI Option A + chặn re-entrancy
     if (
+      isAiCooldownLocked() ||
       isGeneratingRef.current ||
       isTransitioningRef.current ||
       !isMountedRef.current ||
@@ -722,7 +703,8 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       const { loadingTime } = readAiCoreConfig({ defaultLoadingTime: 22 });
       const timeoutMs = loadingTime * 1000;
 
-      const readyItem = popAndMaintain({
+      // 1. Rút tuần tự viên đạn hợp lệ còn trong băng (0% chạm Fallback khi ammo > 0)
+      const readyItem = popNextValidItem(validatePoppedQuestion, {
         timeoutMs,
         isOfflineFastTrack,
         autoMaintain: true
@@ -732,6 +714,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
         return;
       }
 
+      // 2. Băng đạn thực sự về 0 -> chờ nạp ngầm 1 nhịp trước khi kích hoạt Cứu hộ 2 Tầng
       isGeneratingRef.current = true;
       setIsGenerating(true);
 
@@ -742,13 +725,13 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       });
       if (!isMountedRef.current || hasExitedRef.current) return;
 
-      const popped = popAndMaintain({
+      const poppedAfterWait = popNextValidItem(validatePoppedQuestion, {
         timeoutMs,
         isOfflineFastTrack,
         autoMaintain: true
       });
       if (isMountedRef.current && !hasExitedRef.current) {
-        presentQuestion(popped);
+        presentQuestion(poppedAfterWait);
       }
     } finally {
       isTransitioningRef.current = false;
@@ -756,11 +739,13 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   }, [
     clearRetryResetTimer,
     hasExitedRef,
+    isAiCooldownLocked,
     isMountedRef,
     maintainQueue,
-    popAndMaintain,
+    popNextValidItem,
     presentQuestion,
-    stopResultCountdown
+    stopResultCountdown,
+    validatePoppedQuestion
   ]);
 
   nextRoundRef.current = () => {
@@ -768,7 +753,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   };
 
   // ==========================================================================
-  // 6. VÒNG ĐỜI KHỞI ĐỘNG / KHÔI PHỤC (CHUẨN REACT 18 STRICTMODE 50ms)
+  // 5. VÒNG ĐỜI KHỞI ĐỘNG / KHÔI PHỤC (CHUẨN REACT 18 STRICTMODE 50ms)
   // ==========================================================================
   useEffect(() => {
     const cancelBoot = scheduleBoot(async (isCancelled) => {
@@ -776,6 +761,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
 
       const curCfg = configRef.current;
       const hasKey = Boolean(resolveActiveApiKey(curCfg.apiKey));
+      const isPureAi = curCfg.sourceMode === 'ai_pure';
       const isOfflineFastTrack =
         curCfg.sourceMode === 'card' && (!curCfg.effectiveAiMode || !hasKey);
       const { maxAmmo, loadingTime } = readAiCoreConfig({
@@ -786,7 +772,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
 
       // Trường hợp 1: Resume phiên chơi đã lưu
       if (savedFillBlank) {
-        if (curCfg.sourceMode === 'card') {
+        if (!isPureAi) {
           const cleanRestored = sanitizeFillBlankDeck(
             savedFillBlank.deck,
             enrichedCardsRef.current
@@ -799,8 +785,9 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
           deckRef.current = [];
         }
 
-        // 1 điểm mount duy nhất (diệt 3 điểm gọi trùng QueueEngine)
-        mountCoordinator(() => fetchTaskRef.current(), maxAmmo);
+        mountCoordinator(() => fetchTaskRef.current(), maxAmmo, {
+          strictAiOnly: isPureAi
+        });
 
         if (hasRestorableActiveQuestion && initialRestoredQuestion) {
           isInitializingRef.current = false;
@@ -810,35 +797,26 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
           const savedWait = Number(savedFillBlank.aiWaitTime);
           if (
             hasKey &&
-            (curCfg.sourceMode === 'ai_pure' || curCfg.effectiveAiMode) &&
+            (isPureAi || curCfg.effectiveAiMode) &&
             Number.isFinite(savedWait) &&
             savedWait > 0
           ) {
             startAiWaitCooldown(savedWait);
           }
 
-          maintainQueue({
-            isInitial: false,
-            timeoutMs,
-            isOfflineFastTrack
-          })
+          maintainQueue({ isInitial: false, timeoutMs, isOfflineFastTrack })
             .then(() => syncHonestAiAmmoCount())
             .catch(() => {});
           return;
         }
 
-        // Resume sau khi câu trước đã chốt hoặc thoát ngang -> tải câu mới ngay
         isGeneratingRef.current = true;
         setIsGenerating(true);
 
-        await maintainQueue({
-          isInitial: false,
-          timeoutMs,
-          isOfflineFastTrack
-        });
+        await maintainQueue({ isInitial: false, timeoutMs, isOfflineFastTrack });
         if (isCancelled() || hasExitedRef.current) return;
 
-        const popped = popAndMaintain({
+        const popped = popNextValidItem(validatePoppedQuestion, {
           timeoutMs,
           isOfflineFastTrack,
           autoMaintain: true
@@ -860,7 +838,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       setWrongCount(0);
       isInitializingRef.current = true;
 
-      if (curCfg.sourceMode === 'card') {
+      if (!isPureAi) {
         const rawValidCount = (enrichedCardsRef.current || []).filter(
           (c) => c && typeof c.term === 'string' && c.term.trim() !== ''
         ).length;
@@ -870,24 +848,19 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
             'warning'
           );
         }
-        deckRef.current = buildFillBlankCardDeck(
-          enrichedCardsRef.current,
-          curCfg
-        );
+        deckRef.current = buildFillBlankCardDeck(enrichedCardsRef.current, curCfg);
       } else {
         deckRef.current = [];
       }
 
-      mountCoordinator(() => fetchTaskRef.current(), maxAmmo);
-
-      await maintainQueue({
-        isInitial: true,
-        timeoutMs,
-        isOfflineFastTrack
+      mountCoordinator(() => fetchTaskRef.current(), maxAmmo, {
+        strictAiOnly: isPureAi
       });
+
+      await maintainQueue({ isInitial: true, timeoutMs, isOfflineFastTrack });
       if (isCancelled() || hasExitedRef.current) return;
 
-      const firstData = popAndMaintain({
+      const firstData = popNextValidItem(validatePoppedQuestion, {
         timeoutMs,
         isOfflineFastTrack,
         autoMaintain: true
@@ -908,8 +881,44 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   }, []);
 
   // ==========================================================================
-  // 7. TƯƠNG TÁC NGƯỜI DÙNG (CHẤM ĐIỂM, BỎ QUA, HẾT GIỜ, THOÁT, KẾT THÚC)
+  // 6. TƯƠNG TÁC NGƯỜI DÙNG (CHẤM ĐIỂM, BỎ QUA, HẾT GIỜ, THOÁT, KẾT THÚC)
   // ==========================================================================
+  const settleQuestionAsWrong = useCallback(
+    /** @param {string} toastMsg */
+    (toastMsg) => {
+      const cur = latestStateRef.current;
+      const curQ = cur?.currentQuestion;
+      if (!curQ) return;
+
+      clearRetryResetTimer();
+      localPushToRetryBag(curQ);
+      const nextWrong = (Number(cur.wrongCount) || 0) + 1;
+
+      cur.combo = 1;
+      cur.attempts = 3;
+      cur.checkStatus = 'wrong';
+      cur.wrongCount = nextWrong;
+
+      setCombo(1);
+      setAttempts(3);
+      setCheckStatus('wrong');
+      setWrongCount(nextWrong);
+
+      safeShowToast(toastMsg, 'error');
+      logMistake(curQ);
+      persistNow();
+      scheduleNextCountdown(5);
+    },
+    [
+      clearRetryResetTimer,
+      localPushToRetryBag,
+      logMistake,
+      persistNow,
+      safeShowToast,
+      scheduleNextCountdown
+    ]
+  );
+
   const checkAnswer = useCallback(() => {
     const cur = latestStateRef.current;
     const curQ = cur?.currentQuestion;
@@ -927,12 +936,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     if (!trimmedInput) return;
 
     const curCfg = configRef.current;
-    const evaluation = evaluateFillBlankAnswer(
-      trimmedInput,
-      curQ,
-      curCfg.safeLang
-    );
-
+    const evaluation = evaluateFillBlankAnswer(trimmedInput, curQ, curCfg.safeLang);
     const curAttempts = Number(cur.attempts) || 0;
     const curCombo = Math.max(1, Number(cur.combo) || 1);
     const curScore = Number(cur.score) || 0;
@@ -966,7 +970,6 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
         curCfg.isHellMode ? 'Xuất sắc! (Địa ngục x3)' : 'Chính xác!',
         'success'
       );
-      // Lưu tức thời 0ms ngay khi chốt câu (chống cày điểm khi F5/Resume)
       persistNow();
       scheduleNextCountdown(5);
       return;
@@ -985,58 +988,45 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     setScore(nextScore);
 
     if (newAttempts >= 3) {
-      clearRetryResetTimer();
-      localPushToRetryBag(curQ);
-      const nextWrong = (Number(cur.wrongCount) || 0) + 1;
-
-      cur.checkStatus = 'wrong';
-      cur.wrongCount = nextWrong;
-
-      setCheckStatus('wrong');
-      setWrongCount(nextWrong);
-      safeShowToast('Đã hết lượt! Xem đáp án nhé.', 'error');
-      logMistake(curQ);
-      persistNow();
-      scheduleNextCountdown(5);
-    } else {
-      clearRetryResetTimer();
-      cur.checkStatus = 'wrong_retry';
-      setCheckStatus('wrong_retry');
-      safeShowToast(
-        curCfg.isHellMode
-          ? 'Sai rồi! Trừ 15 điểm!'
-          : 'Chưa đúng, hãy thử lại!',
-        'warning'
-      );
-      scheduleAutoSave({}, 150);
-
-      retryResetTimerRef.current = setTimeout(() => {
-        retryResetTimerRef.current = null;
-        if (!isMountedRef.current || hasExitedRef.current) return;
-        if (latestStateRef.current.checkStatus === 'wrong_retry') {
-          latestStateRef.current.checkStatus = 'idle';
-        }
-        setCheckStatus((p) => (p === 'wrong_retry' ? 'idle' : p));
-      }, 1000);
+      settleQuestionAsWrong('Đã hết lượt! Xem đáp án nhé.');
+      return;
     }
+
+    clearRetryResetTimer();
+    cur.checkStatus = 'wrong_retry';
+    setCheckStatus('wrong_retry');
+    safeShowToast(
+      curCfg.isHellMode ? 'Sai rồi! Trừ 15 điểm!' : 'Chưa đúng, hãy thử lại!',
+      'warning'
+    );
+    scheduleAutoSave({}, 150);
+
+    retryResetTimerRef.current = setTimeout(() => {
+      retryResetTimerRef.current = null;
+      if (!isMountedRef.current || hasExitedRef.current) return;
+      if (latestStateRef.current.checkStatus === 'wrong_retry') {
+        latestStateRef.current.checkStatus = 'idle';
+      }
+      setCheckStatus((p) => (p === 'wrong_retry' ? 'idle' : p));
+    }, 1000);
   }, [
     clearRetryResetTimer,
     hasExitedRef,
     isMountedRef,
-    localPushToRetryBag,
     localRemoveFromRetryBag,
-    logMistake,
     persistNow,
     safeShowToast,
     scheduleAutoSave,
-    scheduleNextCountdown
+    scheduleNextCountdown,
+    settleQuestionAsWrong
   ]);
 
   const handleSkip = useCallback(() => {
     const cur = latestStateRef.current;
-    const curQ = cur?.currentQuestion;
+    // Khóa cứng Phanh AI Option A chống bấm Bỏ qua rút cạn băng đạn
     if (
-      !curQ ||
+      isAiCooldownLocked() ||
+      !cur?.currentQuestion ||
       isGeneratingRef.current ||
       isPausedRef.current ||
       hasExitedRef.current ||
@@ -1044,40 +1034,13 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     ) {
       return;
     }
-
-    clearRetryResetTimer();
-    localPushToRetryBag(curQ);
-    const nextWrong = (Number(cur.wrongCount) || 0) + 1;
-
-    cur.combo = 1;
-    cur.attempts = 3;
-    cur.checkStatus = 'wrong';
-    cur.wrongCount = nextWrong;
-
-    setCombo(1);
-    setAttempts(3);
-    setCheckStatus('wrong');
-    setWrongCount(nextWrong);
-
-    safeShowToast('Đã bỏ qua!', 'error');
-    logMistake(curQ);
-    persistNow();
-    scheduleNextCountdown(5);
-  }, [
-    clearRetryResetTimer,
-    hasExitedRef,
-    localPushToRetryBag,
-    logMistake,
-    persistNow,
-    safeShowToast,
-    scheduleNextCountdown
-  ]);
+    settleQuestionAsWrong('Đã bỏ qua!');
+  }, [hasExitedRef, isAiCooldownLocked, settleQuestionAsWrong]);
 
   const handleTimeout = useCallback(() => {
     const cur = latestStateRef.current;
-    const curQ = cur?.currentQuestion;
     if (
-      !curQ ||
+      !cur?.currentQuestion ||
       isGeneratingRef.current ||
       isPausedRef.current ||
       hasExitedRef.current ||
@@ -1086,48 +1049,20 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     ) {
       return;
     }
-
-    clearRetryResetTimer();
-    localPushToRetryBag(curQ);
-    const nextWrong = (Number(cur.wrongCount) || 0) + 1;
-
-    cur.combo = 1;
-    cur.attempts = 3;
-    cur.checkStatus = 'wrong';
-    cur.wrongCount = nextWrong;
-
-    setCombo(1);
-    setAttempts(3);
-    setCheckStatus('wrong');
-    setWrongCount(nextWrong);
-
-    safeShowToast('Hết giờ! Xem đáp án nhé.', 'error');
-    logMistake(curQ);
-    persistNow();
-    scheduleNextCountdown(5);
-  }, [
-    clearRetryResetTimer,
-    hasExitedRef,
-    isMountedRef,
-    localPushToRetryBag,
-    logMistake,
-    persistNow,
-    safeShowToast,
-    scheduleNextCountdown
-  ]);
+    settleQuestionAsWrong('Hết giờ! Xem đáp án nhé.');
+  }, [hasExitedRef, isMountedRef, settleQuestionAsWrong]);
 
   handleTimeoutRef.current = handleTimeout;
 
   const toggleResultPause = useCallback(() => {
     rawToggleResultPause(() => {
       const st = latestStateRef.current?.checkStatus;
-      if (st === 'correct' || st === 'wrong') {
+      if (!isAiCooldownLocked() && (st === 'correct' || st === 'wrong')) {
         nextRoundRef.current();
       }
     });
-  }, [rawToggleResultPause]);
+  }, [isAiCooldownLocked, rawToggleResultPause]);
 
-  // Thoát về Menu kèm Kỷ luật thoát ngang chuẩn & diệt Ghost Resume 0/0
   const handleSaveAndBack = useCallback(() => {
     if (hasExitedRef.current) return;
     markExited();
@@ -1159,7 +1094,6 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     safeShowToast
   ]);
 
-  // Kết thúc ván chơi: chặn bẫy SyntheticEvent & dọn sạch toàn bộ tài nguyên
   const handleEndGameInternal = useCallback(
     /** @param {any} [overrideStats] */
     (overrideStats = undefined) => {
@@ -1195,7 +1129,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     ]
   );
 
-  // Bảo toàn đủ 25/25 thuộc tính trả về khớp 100% FillBlankGame & FillBlankPlayScreen
+  // Bảo toàn đủ 25/25 thuộc tính gốc + bổ sung `isQueueFetching` cho UI Phanh Option A
   return {
     currentQuestion,
     inputBuffer,
@@ -1217,6 +1151,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     timeLeft,
     aiAmmoCount,
     aiWaitTime,
+    isQueueFetching,
     checkAnswer,
     handleNext: nextRound,
     handleSkip,
