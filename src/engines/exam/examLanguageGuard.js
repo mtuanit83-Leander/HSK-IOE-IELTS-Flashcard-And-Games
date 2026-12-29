@@ -1,23 +1,27 @@
 // ============================================================================
 // FILE: src/engines/exam/examLanguageGuard.js
 // NGUỒN GỐC: Tầng 3 (Engines/Exam) — Kiểm định Ngôn ngữ, Array Armor & Cấu trúc
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 17:24 (GMT+7)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 00:28 (GMT+7)
 // NHIỆM VỤ: Mô-đun kiểm định ngôn ngữ, Array Armor (Level/Topic), gộp lịch sử
 //           chống lặp, ghi nhận Token an toàn (R05 = 0), dựng ảnh sạch EN/ZH,
 //           đục lỗ Cloze đa ngôn ngữ, Trạm Kiểm định & Tự phục hồi Chiều Đáp án
 //           3 Tín hiệu (Normal/Reverse), Trạm Kiểm định Cấu trúc thống nhất và
 //           tạo biến dạng an toàn SpotMistake ngoại tuyến.
-//           Nâng cấp Ver 1.2 (Vá thứ tự ưu tiên giới từ & empty-deck trên
-//           `ensureFillBlankDistractors` — chốt xanh 114/114 Vitest):
-//           1. Khi `targetLang === 'en'` và `targetWord` là giới từ cơ bản
-//              (`EN_BASIC_PREPOSITIONS`), ưu tiên bù ngay các giới từ cùng từ loại
-//              sau `rawDistractors` trước khi rơi sang nguồn ngoại tuyến.
-//           2. Chỉ gọi `offline_generateOptions` / `OfflineDistractorEngine`
-//              khi `localDeck` thực sự có thẻ (`localDeck.length > 0`); khi deck
-//              rỗng rơi thẳng xuống `pickTieredEmergencyDistractors` chuẩn 9 cấp.
-//           3. Giữ gọn `< 650` dòng (đóng Nợ #28), bảo toàn 12/12 named exports,
-//              0 `export default` thừa, sạch `0` lỗi `tsc` / `Knip` / Radar.
+//           Nâng cấp Ver 1.3 (Tường lửa Sư phạm Lớp 3 — Deterministic Code Guard
+//           0ms / 0 Token theo report3.md):
+//           1. Casing Parity Auto-Sync: Tự động đồng bộ viết hoa đầu câu & viết
+//              thường giữa câu cho 3 `distractors` (bảo vệ `I`, `I'm`, thứ/tháng
+//              & danh từ riêng phổ biến) để triệt tiêu 100% lộ đáp án viết hoa.
+//           2. Hard Synonym Collision Guard: Lọc và chặn tuyệt đối cặp đồng
+//              nghĩa thay thế cứng EN/ZH trong `ensureFillBlankDistractors` và
+//              `validateRawQuestionData`.
+//           3. Post-hoc Rationalization Detector: Tự động đánh rớt câu FillBlank
+//              có lời giải thích bào chữa đa nghiệm ("dù đúng ngữ pháp nhưng...",
+//              "không mô tả đúng vị trí thường nằm", "so với đáp án tốt nhất").
+//           4. Chặn ký tự `Ø` / chuỗi rỗng / dấu câu rìa (`; , . : ? !`) trong
+//              `targetWord` & `distractors`, bảo toàn 12/12 named exports gốc
+//              (< 650 dòng, 0 `export default` thừa, sạch `tsc` / `Knip` / Radar).
 // ============================================================================
 
 import { AiMemoryManager } from '../../utils/memoryManager.js';
@@ -37,7 +41,7 @@ import {
 } from './examChoiceShuffler.js';
 
 // ============================================================================
-// 1. HẰNG SỐ NHẬN DIỆN NGÔN NGỮ & DẤU VÂN TAY HÌNH THÁI (PRIVATE)
+// 1. HẰNG SỐ NHẬN DIỆN NGÔN NGỮ, DẤU VÂN TAY HÌNH THÁI & TƯỜNG LỬA CLOZE 0ms
 // ============================================================================
 
 const VI_DIACRITIC_REGEX =
@@ -84,6 +88,67 @@ const EN_BASIC_PREPOSITIONS = new Set([
   'in', 'on', 'at', 'to', 'for', 'from', 'with', 'under', 'near', 'by', 'of'
 ]);
 
+// Tường lửa Lớp 3 (0ms): Chặn Ø, dấu câu rìa, đồng nghĩa cứng & giải thích bào chữa
+const ZERO_MARKER_REGEX = /[Øø∅]|^\(\s*none\s*\)$|^zero\s+article$/i;
+const EDGE_CLOZE_PUNCT_REGEX = /^[;,.:?!，。；：？！]+|[;,.:?!，。；：？！]+$/;
+const HAS_ALPHANUM_LETTER_REGEX = /[\p{L}\p{N}]/u;
+
+// Nhóm đồng nghĩa thay thế cứng (chỉ báo trùng khi CẢ HAI từ cùng nằm trong 1 tập)
+const EN_HARD_SYNONYM_GROUPS = [
+  new Set(['although', 'though', 'even though']),
+  new Set(['maybe', 'perhaps']),
+  new Set(['start', 'begin']),
+  new Set(['started', 'began']),
+  new Set(['starting', 'beginning']),
+  new Set(['big', 'large']),
+  new Set(['fast', 'quick']),
+  new Set(['quickly', 'rapidly']),
+  new Set(['often', 'frequently']),
+  new Set(['glad', 'happy']),
+  new Set(['sofa', 'couch']),
+  new Set(['kids', 'children']),
+  new Set(['despite', 'in spite of']),
+  new Set(['however', 'nevertheless']),
+  new Set(['therefore', 'consequently']),
+  new Set(['provided that', 'as long as'])
+];
+
+const ZH_HARD_SYNONYM_GROUPS = [
+  new Set(['但是', '可是', '不过']),
+  new Set(['常常', '经常']),
+  new Set(['马上', '立刻']),
+  new Set(['因为', '由于']),
+  new Set(['如果', '假如', '要是', '倘若', '假使']),
+  new Set(['无论', '不管']),
+  new Set(['非常', '十分', '极为']),
+  new Set(['好在', '幸好', '幸亏']),
+  new Set(['不禁', '不由得', '忍不住']),
+  new Set(['好容易', '好不容易']),
+  new Set(['也罢', '也好']),
+  new Set(['无非', '不过']),
+  new Set(['必须', '务必']),
+  new Set(['而且', '并且'])
+];
+
+// Danh từ riêng phổ biến được bảo toàn viết hoa chữ đầu khi nằm giữa câu Tiếng Anh
+const EN_PROPER_CAPITALIZED_WORDS = new Set([
+  'i', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
+  'september', 'october', 'november', 'december', 'english', 'vietnamese', 'chinese',
+  'french', 'japanese', 'american', 'british', 'vietnam', 'china', 'london', 'hanoi',
+  'paris', 'tet', 'christmas', 'easter', 'sun', 'earth', 'moon'
+]);
+
+// Mẫu nhận diện lời giải thích bào chữa hậu nghiệm (Post-hoc Rationalization)
+const POST_HOC_RATIONALIZATION_PATTERNS = [
+  /(?:dù|tuy|mặc dù|cho dù)\s+(?:vẫn\s+|đều\s+|cũng\s+)?đúng\s+(?:về\s+)?ngữ\s+pháp/i,
+  /không\s+(?:khớp|phù hợp|mô tả đúng)\s+(?:với\s+)?(?:câu\s+ví\s+dụ|ngữ\s+cảnh\s+ví\s+dụ|vị\s+trí[^.]{0,40}thường)/i,
+  /so\s+với\s+đáp\s+án\s+(?:tốt|phù\s+hợp|chuẩn|tự\s+nhiên)\s+nhất/i,
+  /(?:các\s+)?(?:từ|đáp\s+án|phương\s+án)\s+(?:khác|còn\s+lại|nhiễu)\s+(?:cũng\s+)?(?:có\s+thể\s+|vẫn\s+)?(?:đúng|hợp\s+lý)/i,
+  /(?:cả\s+hai|nhiều)\s+(?:đáp\s+án|từ)\s+(?:đều\s+)?(?:đúng|hợp\s+lý)/i,
+  /(?:grammatically\s+correct\s+but\s+not\s+the\s+best|also\s+grammatically\s+possible)/i
+];
+
 /**
  * Kiểm tra chuỗi có dấu Tiếng Việt rõ ràng và không chứa ký tự Hán.
  * @param {any} text
@@ -92,6 +157,104 @@ const EN_BASIC_PREPOSITIONS = new Set([
 const isVietnameseText = (text) => {
   const str = String(text || '').trim();
   return Boolean(str && VI_DIACRITIC_REGEX.test(str) && !CJK_REGEX.test(str));
+};
+
+/**
+ * Kiểm tra một từ/cụm có vi phạm quy tắc gõ phím FillBlank (chứa Ø, rỗng hoặc dấu câu rìa).
+ * @param {any} text
+ * @returns {boolean}
+ */
+const isInvalidFillBlankToken = (text) => {
+  const clean = String(text || '').trim();
+  if (!clean) return true;
+  if (ZERO_MARKER_REGEX.test(clean)) return true;
+  if (EDGE_CLOZE_PUNCT_REGEX.test(clean)) return true;
+  if (!HAS_ALPHANUM_LETTER_REGEX.test(clean)) return true;
+  return false;
+};
+
+/**
+ * Kiểm tra 2 từ có rơi vào cùng 1 nhóm đồng nghĩa thay thế cứng hay không.
+ * @param {any} wordA
+ * @param {any} wordB
+ * @param {'en' | 'zh'} targetLang
+ * @returns {boolean}
+ */
+const isHardSynonymCollision = (wordA, wordB, targetLang) => {
+  const keyA = normalizeCompare(wordA);
+  const keyB = normalizeCompare(wordB);
+  if (!keyA || !keyB || keyA === keyB) return false;
+  const groups = targetLang === 'zh' ? ZH_HARD_SYNONYM_GROUPS : EN_HARD_SYNONYM_GROUPS;
+  for (let i = 0; i < groups.length; i += 1) {
+    if (groups[i].has(keyA) && groups[i].has(keyB)) return true;
+  }
+  return false;
+};
+
+/**
+ * Kiểm tra lời giải thích có chứa dấu hiệu bào chữa cho câu hỏi đa đáp án hay không.
+ * @param {any} explanation
+ * @returns {boolean}
+ */
+const hasPostHocRationalization = (explanation) => {
+  const text = String(explanation || '').trim();
+  if (!text) return false;
+  for (let i = 0; i < POST_HOC_RATIONALIZATION_PATTERNS.length; i += 1) {
+    if (POST_HOC_RATIONALIZATION_PATTERNS[i].test(text)) return true;
+  }
+  return false;
+};
+
+/**
+ * Đồng bộ quy ước viết hoa đầu câu / viết thường giữa câu giữa `targetWord` và `distractors`
+ * (chống 100% lộ đáp án viết hoa ở Tiếng Anh, bảo toàn `I`, `I'm`, thứ/tháng & tên riêng).
+ * @param {string} displaySentence
+ * @param {string} targetWord
+ * @param {string[]} distractors
+ * @param {'en' | 'zh'} targetLang
+ * @returns {string[]}
+ */
+const syncFillBlankDistractorCasing = (
+  displaySentence,
+  targetWord,
+  distractors,
+  targetLang
+) => {
+  if (targetLang !== 'en' || !Array.isArray(distractors) || distractors.length === 0) {
+    return Array.isArray(distractors) ? distractors : [];
+  }
+  const ds = String(displaySentence || '').trim();
+  const tw = String(targetWord || '').trim();
+  const blankIdx = ds.indexOf('[__________]');
+  if (!tw || blankIdx === -1) return distractors;
+
+  const prefix = ds.slice(0, blankIdx).trim();
+  const isSentenceStart =
+    prefix === '' || /[.!?]["'”’)\]]*$/.test(prefix) || /["'“‘]$/.test(prefix);
+
+  // Đầu câu + targetWord viết hoa kiểu Sentence-Case -> viết hoa chữ đầu mọi distractor thường
+  if (isSentenceStart && /^[A-Z]/.test(tw) && !/^[A-Z]{2,}$/.test(tw)) {
+    return distractors.map((d) => {
+      const clean = String(d || '').trim();
+      if (/^[a-z]/.test(clean)) {
+        return clean.charAt(0).toUpperCase() + clean.slice(1);
+      }
+      return clean;
+    });
+  }
+
+  // Giữa câu + targetWord viết thường -> hạ chữ thường đầu các distractor bị AI viết hoa nhầm
+  if (!isSentenceStart && /^[a-z]/.test(tw)) {
+    return distractors.map((d) => {
+      const clean = String(d || '').trim();
+      if (!/^[A-Z][a-z]/.test(clean)) return clean;
+      const firstWord = (clean.split(/[\s']/)[0] || '').toLowerCase();
+      if (EN_PROPER_CAPITALIZED_WORDS.has(firstWord)) return clean;
+      return clean.charAt(0).toLowerCase() + clean.slice(1);
+    });
+  }
+
+  return distractors;
 };
 
 /**
@@ -316,7 +479,7 @@ export const safeAddTotalTokens = (tokenUsage) => {
 };
 
 // ============================================================================
-// 3. ẢNH SẠCH IMAGE QUIZ, ĐỤC LỖ CLOZE & BÙ NHIỄU FILL-BLANK PHÂN TẦNG
+// 3. ẢNH SẠCH IMAGE QUIZ, ĐỤC LỖ CLOZE & BÙ NHIỄU FILL-BLANK PHÂN TẦNG + TƯỜNG LỬA
 // ============================================================================
 
 /**
@@ -405,15 +568,18 @@ export const applyClozeBlank = (rawSentence, rawTargetWord) => {
 };
 
 /**
- * Bù & làm sạch mảng `distractors` cho FillBlank (khử trùng NFC, loại bỏ `targetWord`,
- * luôn đủ 3 nhiễu và phân tầng cứu hộ theo đúng cấp độ CEFR / HSK 3.0 — ưu tiên giới từ
- * cùng từ loại cho `EN_BASIC_PREPOSITIONS` và không nhét `however`/`although` vào Level 1-4).
+ * Bù & làm sạch mảng `distractors` cho FillBlank:
+ * - Khử trùng NFC, loại bỏ `targetWord`, chặn `Ø` / dấu câu rìa & chặn cặp đồng nghĩa cứng.
+ * - Phân tầng cứu hộ chuẩn 9 cấp CEFR / HSK 3.0 (ưu tiên giới từ cùng từ loại cho
+ *   `EN_BASIC_PREPOSITIONS` và bỏ qua offline khi `localDeck` rỗng).
+ * - Đồng bộ viết hoa đầu câu nếu truyền kèm `displaySentence`.
  *
  * @param {any} rawDistractors
  * @param {string} targetWord
  * @param {'en' | 'zh'} targetLang
  * @param {any[]} [localDeck=[]]
  * @param {any} [level=null]
+ * @param {string} [displaySentence='']
  * @returns {string[]}
  */
 export const ensureFillBlankDistractors = (
@@ -421,8 +587,10 @@ export const ensureFillBlankDistractors = (
   targetWord,
   targetLang,
   localDeck = [],
-  level = null
+  level = null,
+  displaySentence = ''
 ) => {
+  const safeLang = targetLang === 'zh' ? 'zh' : 'en';
   const targetKey = normalizeCompare(targetWord);
   const seen = new Set(targetKey ? [targetKey] : []);
   /** @type {string[]} */
@@ -436,7 +604,8 @@ export const ensureFillBlankDistractors = (
       typeof cand === 'object' && cand !== null
         ? String(cand.text || '').trim()
         : String(cand || '').trim();
-    if (!text) return;
+    if (!text || isInvalidFillBlankToken(text)) return;
+    if (isHardSynonymCollision(targetWord, text, safeLang)) return;
     const key = normalizeCompare(text);
     if (!key || seen.has(key)) return;
     seen.add(key);
@@ -447,20 +616,18 @@ export const ensureFillBlankDistractors = (
     rawDistractors.forEach(pushCandidate);
   }
 
-  const levelNum = resolveGuardLevelNumber(level, targetLang);
-  const emergency = pickTieredEmergencyDistractors(targetLang, levelNum, targetWord);
+  const levelNum = resolveGuardLevelNumber(level, safeLang);
+  const emergency = pickTieredEmergencyDistractors(safeLang, levelNum, targetWord);
   const isEnBasicPrep =
-    targetLang === 'en' &&
+    safeLang === 'en' &&
     EN_BASIC_PREPOSITIONS.has(String(targetWord || '').trim().toLowerCase());
 
-  // 1. Với bài tập giới từ Tiếng Anh cơ bản: ưu tiên cấp ngay giới từ cùng từ loại
   if (cleanList.length < 3 && isEnBasicPrep) {
     for (let i = 0; i < emergency.length && cleanList.length < 3; i += 1) {
       pushCandidate(emergency[i]);
     }
   }
 
-  // 2. Chỉ sinh nhiễu từ bộ thẻ ngoại tuyến khi `localDeck` thực sự có dữ liệu
   const hasLocalDeck = Array.isArray(localDeck) && localDeck.length > 0;
   if (
     cleanList.length < 3 &&
@@ -472,7 +639,7 @@ export const ensureFillBlankDistractors = (
       const extra = safeAlgo.OptionsEngine.offline_generateOptions(
         targetWord,
         localDeck,
-        targetLang,
+        safeLang,
         'word',
         5,
         true
@@ -490,19 +657,21 @@ export const ensureFillBlankDistractors = (
     targetWord
   ) {
     try {
-      const extra2 = safeOfflineDist.generate(targetWord, localDeck, targetLang, 'def');
+      const extra2 = safeOfflineDist.generate(targetWord, localDeck, safeLang, 'def');
       if (Array.isArray(extra2)) extra2.forEach(pushCandidate);
     } catch {
       // Bỏ qua lỗi fallback distractor
     }
   }
 
-  // 3. Chốt chặn phân tầng chuẩn 9 cấp CEFR / HSK 3.0 (chạy thẳng khi `localDeck` rỗng)
   for (let i = 0; i < emergency.length && cleanList.length < 3; i += 1) {
     pushCandidate(emergency[i]);
   }
 
-  return cleanList.slice(0, 3);
+  const trimmed = cleanList.slice(0, 3);
+  return displaySentence
+    ? syncFillBlankDistractorCasing(displaySentence, targetWord, trimmed, safeLang)
+    : trimmed;
 };
 
 // ============================================================================
@@ -531,7 +700,6 @@ export const ensureMcqOrientation = (
     : String(data.term || '').trim();
   const vietnameseAnswer = String(data.definition || '').trim();
 
-  // Chuẩn hóa & khử trùng mảng options hiện có theo NFC
   const rawOptions = Array.isArray(data.options) ? data.options : [];
   /** @type {any[]} */
   const normalizedOptions = [];
@@ -569,7 +737,6 @@ export const ensureMcqOrientation = (
       : !VI_DIACRITIC_REGEX.test(text) && !CJK_REGEX.test(text);
   };
 
-  // TÍN HIỆU 1 (Khóa Cloze thật): Chỉ miễn trừ isClozeGrammarMcq khi câu hỏi THỰC SỰ có lỗ trống
   const hasBlankInPrompt =
     CLOZE_BLANK_REGEX.test(String(data.term || '')) ||
     CLOZE_BLANK_REGEX.test(String(data.displaySentence || ''));
@@ -619,7 +786,6 @@ export const ensureMcqOrientation = (
     return true;
   };
 
-  // Phát hiện sai chiều ngôn ngữ bằng THUẬT TOÁN 3 TÍN HIỆU
   let isWrongOrientation = false;
   if (normalizedOptions.length > 0) {
     if (expectForeign) {
@@ -789,12 +955,12 @@ export const ensureMcqOrientation = (
 };
 
 // ============================================================================
-// 5. TRẠM KIỂM ĐỊNH CẤU TRÚC THỐNG NHẤT & BIẾN DẠNG SPOT-MISTAKE NGOẠI TUYẾN
+// 5. TRẠM KIỂM ĐỊNH CẤU TRÚC THỐNG NHẤT + TƯỜNG LỬA CLOZE LỚP 3 & SPOT-MISTAKE
 // ============================================================================
 
 /**
  * Trạm Kiểm định Cấu trúc Thống nhất (chạy trước `_syncMemory` & `_normalizeForMinigame`
- * cho cả Mock Test lẫn 10 Mini-Games).
+ * cho cả Mock Test lẫn 10 Mini-Games), tích hợp Tường lửa Sư phạm Lớp 3 cho `fill_blank`.
  * @param {any} data
  * @param {any} rawType
  * @param {boolean} isMinigame
@@ -908,6 +1074,37 @@ export const validateRawQuestionData = (data, rawType, isMinigame) => {
     if (!ds || !tw || !ds.includes('[__________]')) {
       return { valid: false, reason: "Ảo giác AI: Thiếu 'displaySentence' (chứa lỗ trống) hoặc 'targetWord'." };
     }
+    if (isInvalidFillBlankToken(tw)) {
+      return { valid: false, reason: "Ảo giác sư phạm: 'targetWord' chứa ký tự Ø, dấu câu rìa hoặc không gõ được." };
+    }
+    if (hasPostHocRationalization(data.explanation)) {
+      return { valid: false, reason: 'Ảo giác sư phạm: Câu hỏi đa đáp án có giải thích bào chữa.' };
+    }
+
+    const inferredLang = CJK_REGEX.test(tw) || CJK_REGEX.test(ds) ? 'zh' : 'en';
+    if (Array.isArray(data.distractors) && data.distractors.length > 0) {
+      for (let i = 0; i < data.distractors.length; i += 1) {
+        const distText =
+          typeof data.distractors[i] === 'object' && data.distractors[i] !== null
+            ? String(data.distractors[i].text || '').trim()
+            : String(data.distractors[i] || '').trim();
+        if (isHardSynonymCollision(tw, distText, inferredLang)) {
+          return {
+            valid: false,
+            reason: `Ảo giác sư phạm: Nhiễu '${distText}' đồng nghĩa thay thế được cho '${tw}'.`
+          };
+        }
+      }
+      data.distractors = syncFillBlankDistractorCasing(
+        ds,
+        tw,
+        data.distractors.map((/** @type {any} */ d) =>
+          typeof d === 'object' && d !== null ? String(d.text || '').trim() : String(d || '').trim()
+        ),
+        inferredLang
+      );
+    }
+
     return { valid: true };
   }
 

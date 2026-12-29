@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/fillBlankTaskFactory.js
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Nhà máy Đúc Đạn Điền Từ
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 18:35 (GMT+7)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 06:19 (GMT+7)
 // NHIỆM VỤ: Nhà máy nạp đạn bất đồng bộ cho trò chơi Điền Từ (Fill in the Blank
 //           — 0 React Hook, 0 DOM, 4/4 named exports, 0 export default thừa):
 //           1. Băng đạn AI 100% Tinh khiết (`sourceMode === 'ai_pure'`):
@@ -23,15 +23,16 @@
 //              - Ưu tiên 2 (`tier: 'rescue'`): Kho cứu hộ (`BUILTIN_FILLBLANK_RESCUE_BANK`
 //                + `FallbackDataEngine`) + `pickNonRepeatingFallbackItems`
 //                (`_rescueSource: 'fallback_bank'`).
-//           3. Nâng cấp Ver 1.2 (Đường ống `contentTier` & `grammarFocusId`):
-//              - Truyền chuẩn hóa `contentTier` (`'low' | 'middle' | 'high'`) và
-//                `grammarFocusId` (`'auto'` hoặc ID chuyên đề cố định) vào `meta`
-//                của `ExamEngine.hydrateQuestion` ở nhánh `ai_pure`.
-//              - Truyền bất biến `_contentTier` qua bản sao nông `cardForAiMask`
-//                cho tham số thứ 7 của `GameAlgoEngine.ClozeEngine.ai_mask` ở
-//                nhánh Card Mode + AI Đục lỗ (không đột biến `baseCard` gốc).
-//              - Bảo toàn `contentTier` trên câu hỏi chuẩn hóa và giữ nguyên
-//                100% 4/4 named exports sạch `tsc` / `Knip` / Radar.
+//           3. Nâng cấp Ver 1.3 (Chế độ Địa Ngục 1 lượt Open-Cloze theo report3.md):
+//              - Chuẩn hóa `difficulty` (`'easy' | 'hard' | 'hell'`) từ `configRef`
+//                và truyền thẳng vào `meta` của `ExamEngine.hydrateQuestion` ở nhánh
+//                `ai_pure` để kích hoạt chuẩn Open-Cloze Unique (hư từ đóng hoặc gợi
+//                ý từ gốc `(visit)`) khi chơi Địa Ngục.
+//              - Truyền bất biến `_difficulty` cùng `_contentTier` qua bản sao nông
+//                `cardForAiMask` sang tham số thứ 7 của `GameAlgoEngine.ClozeEngine.ai_mask`
+//                ở nhánh Card Mode + AI Đục lỗ (không đột biến `baseCard` gốc).
+//              - Bảo toàn 100% đường ống `contentTier`/`grammarFocusId` và 4/4 named
+//                exports sạch `tsc` / `Knip` / Radar (< 650 dòng).
 // ============================================================================
 
 import { Utils } from '../../../utils/helpers.js';
@@ -222,6 +223,20 @@ const normalizeTaskGrammarFocusId = (rawFocusId) => {
     return 'auto';
   }
   return clean;
+};
+
+/**
+ * Chuẩn hóa độ khó chơi (`'easy' | 'hard' | 'hell'`, mặc định `'easy'`).
+ *
+ * @param {any} rawDifficulty
+ * @returns {'easy' | 'hard' | 'hell'}
+ */
+const normalizeTaskDifficulty = (rawDifficulty) => {
+  const clean = String(rawDifficulty || '')
+    .trim()
+    .toLowerCase();
+  if (clean === 'hard' || clean === 'hell') return clean;
+  return 'easy';
 };
 
 /**
@@ -716,10 +731,11 @@ export const getJitFallbackFillQuestion = (ctx) => {
 
 /**
  * Tải & chế biến 1 câu hỏi Điền Từ hoàn chỉnh cho `QueueEngine`:
- * - Ở chế độ `ai_pure`: BẮT BUỘC trả câu AI sạch 100% (kèm `contentTier` &
- *   `grammarFocusId` gửi sang `ExamEngine.hydrateQuestion`) hoặc `throw err`.
+ * - Ở chế độ `ai_pure`: BẮT BUỘC trả câu AI sạch 100% (kèm `difficulty`,
+ *   `contentTier` & `grammarFocusId` gửi sang `ExamEngine.hydrateQuestion`)
+ *   hoặc `throw err`.
  * - Ở chế độ `card`: rút từ `deckRef` và dùng `ai_mask` (truyền bất biến
- *   `_contentTier` qua bản sao thẻ khi bật AI) hoặc `offline_mask`.
+ *   `_contentTier` & `_difficulty` qua bản sao thẻ khi bật AI) hoặc `offline_mask`.
  *
  * @param {FillBlankTaskFactoryContext} ctx
  * @returns {Promise<FillBlankQuestion>}
@@ -729,6 +745,7 @@ export const fetchFillBlankTask = async (ctx) => {
   /** @type {'en' | 'zh'} */
   const activeLang = toSafeLang(curCfg.safeLang || curCfg.lang);
   const isPureMode = curCfg.sourceMode === 'ai_pure';
+  const difficulty = normalizeTaskDifficulty(curCfg.difficulty);
   const contentTier = normalizeTaskContentTier(curCfg.contentTier);
   const grammarFocusId = normalizeTaskGrammarFocusId(curCfg.grammarFocusId);
   const allCards = Array.isArray(ctx?.enrichedCardsRef?.current)
@@ -814,6 +831,7 @@ export const fetchFillBlankTask = async (ctx) => {
         dataMode: 'sentence',
         lang: activeLang,
         mode: 'minigame',
+        difficulty,
         contentTier,
         grammarFocusId
       };
@@ -921,7 +939,7 @@ export const fetchFillBlankTask = async (ctx) => {
     isSentenceLikeTerm(baseCard.term, activeLang);
   const maskType = isSentenceCard ? 'sentence' : 'word';
 
-  // 5. Động cơ đục lỗ AI cho Card Mode (`ai_mask` — truyền bất biến `_contentTier` qua bản sao thẻ)
+  // 5. Động cơ đục lỗ AI cho Card Mode (`ai_mask` — truyền bất biến `_contentTier` & `_difficulty`)
   if (
     curCfg.effectiveAiMode &&
     currentApiKey &&
@@ -931,7 +949,8 @@ export const fetchFillBlankTask = async (ctx) => {
     try {
       const cardForAiMask = {
         ...baseCard,
-        _contentTier: contentTier
+        _contentTier: contentTier,
+        _difficulty: difficulty
       };
 
       /** @type {Record<string, any> | null} */

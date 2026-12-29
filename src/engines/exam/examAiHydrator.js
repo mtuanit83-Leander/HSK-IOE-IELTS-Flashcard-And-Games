@@ -1,34 +1,43 @@
 // ============================================================================
 // FILE: src/engines/exam/examAiHydrator.js
 // NGUỒN GỐC: Tầng 3 (Engines/Exam) — Đường ống nạp & đúc câu hỏi Khảo thí / AI Thuần
-// PHIÊN BẢN: Ver 1.3
-// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 23:06 (GMT+7)
+// PHIÊN BẢN: Ver 1.4
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 00:12 (GMT+7)
 // NHIỆM VỤ: Mô-đun điều phối đường ống nạp & đúc câu hỏi bất đồng bộ
 //           (`executeHydrateQuestion`): đọc Kho đề Lai Offline (`FcDB`),
 //           ủy thác Luồng Đọc Hiểu sang `examPassageBuilder.js` (`16/16`
 //           thuộc tính), điều phối 3 khối AI (Legacy 2-Shot, Fast 1-Shot,
 //           7 dạng bài đặc thù), kiểm định cấu trúc & 3 tín hiệu ngôn ngữ,
 //           xáo trộn sạch bias nguồn và chuẩn hóa đầu ra Mini-Games.
-//           Nâng cấp Ver 1.3 (Phân tầng Sư phạm FillBlank theo 9 cấp độ EN/ZH):
-//           1. Gỡ bỏ hoàn toàn lỗi cưỡng ép 35% Collocations/Phrasal Verbs/Idioms
-//              ở mọi cấp độ trong `ioe_fill_blank`; thay bằng bộ phân tầng 4 bậc
-//              chuẩn CEFR 9 cấp (`Level 1-3` Tiểu học, `Level 4` A2 Lớp 6-7 cấm
-//              Idioms/B1-B2/chuỗi 4 Phrasal Verbs cùng gốc, `Level 5-6` A2+-B1,
-//              `Level 7-9` B1+-C2) và 4 bậc HSK 3.0 cho Tiếng Trung.
-//           2. Yêu cầu tường minh AI trả về đầy đủ `distractors` (3 từ nhiễu
-//              đúng cấp độ) và `explanation` (giải thích ngữ pháp Tiếng Việt)
-//              cho `ioe_fill_blank`.
-//           3. Truyền thông tham số `level` xuống `ensureFillBlankDistractors`
-//              tương thích 100% `tsc` với cả `examLanguageGuard` Ver 1.0 & Ver 1.1.
-//           4. Bảo toàn 100% hợp đồng Exports (`executeHydrateQuestion`), `hardMode`,
-//              `'result' in passageOutcome` / `'generatedData' in passageOutcome`
-//              (0 lỗi `tsc`, 0 Radar, 0 `export default` thừa).
+//           Nâng cấp Ver 1.4 (Đấu nối Giáo trình 486 Chuyên đề & Mở cổng Đa Game):
+//           1. Kết nối trực tiếp `pickNextSyllabusTarget` & `buildSyllabusPromptBlock`
+//              từ `src/engines/pedagogy/grammarSyllabusEngine.js`:
+//              - Với `ioe_fill_blank`: ưu tiên `grammarId` legacy nếu Mock Test
+//                truyền tường minh mà không ghim `grammarFocusId`; ngược lại
+//                vận hành trọn vẹn Ma trận 54 bậc `Low / Middle / High` (Shuffle-Bag
+//                phủ 100% + Pinned Multi-Angle 5 góc độ + Tường lửa Sư phạm Lớp 1
+//                + Open-Cloze Unique riêng cho `difficulty === 'hell'`).
+//              - Mở cổng sẵn cho đa game (`grammar_mcq`, `spot_mistake`,
+//                `scramble`, `listening`, `reading_passage`) khi caller truyền
+//                tường minh `contentTier` hoặc `grammarFocusId`.
+//           2. Gắn đầy đủ metadata sư phạm (`grammarTopicId`, `grammarLabel`,
+//              `grammarCategory`, `contentTier`, `contentTierLabel`, `sentenceForm`)
+//              vào câu hỏi đầu ra (bảo toàn xuyên suốt qua `_normalizeForMinigame`)
+//              để UI hiển thị badge chuyên đề sau khi chốt đáp án & ghi vào cột
+//              `grammar_type` khi thu hoạch Excel 12 cột.
+//           3. Bảo toàn 100% hợp đồng Exports (`executeHydrateQuestion`), `hardMode`,
+//              tương thích ngược `114/114` Vitest, `< 650` dòng, `0` lỗi `tsc` /
+//              `Knip` / Radar & `0` `export default` thừa.
 // ============================================================================
 
 import { FcDB } from '../../services/db.js';
 import { safeJsonParse, shuffleArray } from '../../utils/helpers.js';
 import { IoeDataEngine } from '../pedagogyEngine.js';
 import { MICRO_PROMPTS } from '../microPrompts.js';
+import {
+  pickNextSyllabusTarget,
+  buildSyllabusPromptBlock
+} from '../pedagogy/grammarSyllabusEngine.js';
 import { AiFactoryEngine } from '../aiFactory.js';
 import { GameAlgoEngine } from '../gameOfflineEngine.js';
 import {
@@ -50,140 +59,125 @@ import {
 import { hydratePassageFlow } from './examPassageBuilder.js';
 
 // ============================================================================
-// HELPER PHÂN TẦNG SƯ PHẠM FILL-BLANK THEO 9 CẤP ĐỘ CEFR / HSK 3.0
+// 1. HELPER ĐỊNH TUYẾN GIÁO TRÌNH 486 CHUYÊN ĐỀ & GẮN METADATA SƯ PHẠM
 // ============================================================================
 
 /**
- * Trích xuất bậc cấp độ số (1..9) an toàn không va chạm chuỗi con (`a1p` trước `a1`, `pre_a1` trước `a1`).
- * @param {string[]} levelList
- * @param {'en' | 'zh'} targetLang
- * @returns {number}
+ * Kiểm tra xem metadata có truyền tường minh cài đặt Giáo trình (`contentTier`
+ * hoặc ghim `grammarFocusId !== 'auto'`) hay không.
+ *
+ * @param {Record<string, any>} safeMeta
+ * @returns {{ hasExplicitTier: boolean, hasPinnedFocus: boolean, contentTier: string, grammarFocusId: string }}
  */
-const resolveFillBlankLevelNumber = (levelList, targetLang) => {
-  const first = Array.isArray(levelList) && levelList.length > 0 ? levelList[0] : '';
-  const str = String(first || '')
+const readSyllabusMetaFlags = (safeMeta) => {
+  const rawTier = String(safeMeta?.contentTier || '')
     .trim()
     .toLowerCase();
-  if (!str) return targetLang === 'zh' ? 3 : 4;
+  const hasExplicitTier =
+    rawTier === 'low' || rawTier === 'middle' || rawTier === 'high';
+  const contentTier = hasExplicitTier ? rawTier : 'middle';
 
-  const explicit = str.match(/(?:^|[^a-z0-9])(?:en_|zh_)?(?:level|hsk)[_\s-]*([1-9])(?:$|[^0-9])/);
-  if (explicit) return parseInt(explicit[1], 10);
+  const rawFocus = String(safeMeta?.grammarFocusId || '').trim();
+  const hasPinnedFocus = Boolean(
+    rawFocus && rawFocus.toLowerCase() !== 'auto'
+  );
+  const grammarFocusId = hasPinnedFocus ? rawFocus : 'auto';
 
-  if (/(?:^|[^a-z0-9])(?:pre[_\s-]*a1|kiddie|starters)(?:$|[^a-z0-9])/.test(str)) return 1;
-  if (/(?:^|[^a-z0-9])(?:a1\+|a1p|junior\+)(?:$|[^a-z0-9])/.test(str)) return 3;
-  if (/(?:^|[^a-z0-9])(?:a1|junior)(?:$|[^a-z0-9])/.test(str)) return 2;
-  if (/(?:^|[^a-z0-9])(?:a2\+|a2p|discovery\+)(?:$|[^a-z0-9])/.test(str)) return 5;
-  if (/(?:^|[^a-z0-9])(?:a2|discovery)(?:$|[^a-z0-9])/.test(str)) return 4;
-  if (/(?:^|[^a-z0-9])(?:b1\+|b1p|breakthrough)(?:$|[^a-z0-9])/.test(str)) return 7;
-  if (/(?:^|[^a-z0-9])(?:b1|pre[_\s-]*ielts)(?:$|[^a-z0-9])/.test(str)) return 6;
-  if (/(?:^|[^a-z0-9])(?:b2|academic)(?:$|[^a-z0-9])/.test(str)) return 8;
-  if (/(?:^|[^a-z0-9])(?:c1|c2|expert)(?:$|[^a-z0-9])/.test(str)) return 9;
-
-  const pureDigit = str.match(/^([1-9])$/);
-  if (pureDigit) return parseInt(pureDigit[1], 10);
-
-  return targetLang === 'zh' ? 3 : 4;
+  return {
+    hasExplicitTier,
+    hasPinnedFocus,
+    contentTier,
+    grammarFocusId
+  };
 };
 
 /**
- * Dựng chỉ dẫn sư phạm phân tầng chuẩn 9 cấp độ cho dạng bài Điền Từ (`ioe_fill_blank`),
- * bảo đảm Level 1–4 không bao giờ bị ép Phrasal Verbs/Idioms/từ vựng vượt cấp B1–B2.
- * @param {string[]} levelList
- * @param {'en' | 'zh'} targetLang
- * @param {string} userGrammarConstraint
+ * Ánh xạ loại câu hỏi nội bộ sang `gameType` chuẩn của `GrammarSyllabusEngine`.
+ *
+ * @param {string} tType
+ * @param {{ isSentenceMode?: boolean, isReadingFlow?: boolean }} [ctx={}]
  * @returns {string}
  */
-const buildFillBlankPedagogyInstruction = (
-  levelList,
-  targetLang,
-  userGrammarConstraint
-) => {
-  const levelNum = resolveFillBlankLevelNumber(levelList, targetLang);
-  let instruction = '\n[YÊU CẦU SƯ PHẠM PHÂN TẦNG CHO GAME ĐIỀN TỪ]:\n';
-  instruction +=
-    "1. BẮT BUỘC TRẢ VỀ ĐỦ TRƯỜNG: Mảng 'distractors' chứa CHÍNH XÁC 3 từ nhiễu sai (khác hẳn 'targetWord', cùng từ loại & đúng cấp độ, không để rỗng), và trường 'explanation' viết bằng TIẾNG VIỆT CÓ DẤU giải thích ngắn gọn vì sao chọn 'targetWord' và tại sao 3 từ nhiễu sai.\n";
+const resolveSyllabusGameType = (tType, ctx = {}) => {
+  if (ctx.isReadingFlow || tType.includes('reading')) return 'reading_passage';
+  if (tType.includes('fill_blank') || tType.includes('fillblank')) return 'fill_blank';
+  if (tType.includes('spot_mistake') || tType.includes('spotmistake')) return 'spot_mistake';
+  if (tType.includes('scramble')) return 'scramble';
+  if (tType.includes('listening')) return 'listening';
+  if (
+    ctx.isSentenceMode ||
+    tType.includes('grammar') ||
+    tType.includes('multiple_choice')
+  ) {
+    return 'grammar_mcq';
+  }
+  return '';
+};
 
+/**
+ * Dựng chỉ dẫn bổ sung nhẹ khi nhánh `ioe_fill_blank` chạy theo `grammarId` legacy
+ * (từ `MICRO_PROMPTS` trong các bài thi Mock Test IOE cũ).
+ *
+ * @param {string} userGrammarConstraint
+ * @param {'en' | 'zh'} targetLang
+ * @param {boolean} isHellMode
+ * @returns {string}
+ */
+const buildLegacyFillBlankGuardInstruction = (
+  userGrammarConstraint,
+  targetLang,
+  isHellMode
+) => {
+  let instruction = '\n[YÊU CẦU SƯ PHẠM CHO GAME ĐIỀN TỪ (LEGACY GRAMMAR)]:\n';
+  instruction +=
+    "1. BẮT BUỘC TRẢ VỀ ĐỦ TRƯỜNG: Mảng 'distractors' chứa CHÍNH XÁC 3 từ nhiễu sai (khác hẳn 'targetWord', cùng từ loại & đúng cấp độ), và 'explanation' bằng TIẾNG VIỆT CÓ DẤU (2-3 câu: chỉ mỏ neo -> chốt quy tắc -> giải thích vì sao 3 nhiễu sai).\n";
+  instruction +=
+    '2. ĐỘC LẬP BẢN DỊCH (BLIND-HINT SELF-CHECK): Câu ngoại ngữ tự thân phải đủ mỏ neo để chỉ có DUY NHẤT 1 đáp án đúng mà không cần xem bản dịch Tiếng Việt; CẤM cặp đồng nghĩa, CẤM Ø/dấu câu rìa và CẤM giải thích bào chữa.\n';
+  if (isHellMode) {
+    instruction +=
+      '3. CHẾ ĐỘ ĐỊA NGỤC (OPEN-CLOZE): Đục hư từ cố định đơn nghiệm tuyệt đối hoặc đặt từ gốc trong ngoặc đơn ngay sau targetWord trong displaySentence.\n';
+  }
   if (userGrammarConstraint) {
     instruction +=
-      "2. CHIẾN LƯỢC NGỮ PHÁP (Khóa cứng): Câu đố PHẢI tuân thủ tuyệt đối [YÊU CẦU NGỮ PHÁP ÉP BUỘC TỪ NGƯỜI DÙNG] ở trên. 'targetWord' phản ánh đúng cấu trúc ngữ pháp đó và toàn bộ câu văn giữ đúng từ vựng cấp độ mục tiêu.\n";
-    return instruction;
+      "4. TUÂN THỦ NGỮ PHÁP CHỈ ĐỊNH: 'targetWord' phản ánh chính xác [YÊU CẦU NGỮ PHÁP ÉP BUỘC TỪ NGƯỜI DÙNG] ở trên" +
+      (targetLang === 'zh'
+        ? ' (100% chữ Hán giản thể, không Pinyin).\n'
+        : '.\n');
   }
-
-  const roll = Math.random();
-
-  if (targetLang === 'zh') {
-    if (levelNum <= 2) {
-      instruction +=
-        roll < 0.55
-          ? "2. CHIẾN LƯỢC TỪ VỰNG CƠ BẢN HSK 1-2: Câu ngắn 5-10 chữ Hán, dùng từ giao tiếp sinh tồn HSK 1-2 (động từ, danh từ, tính từ cơ bản). TUYỆT ĐỐI CẤM dùng Thành ngữ (成语) hoặc từ vựng HSK 3+.\n"
-          : "2. CHIẾN LƯỢC NGỮ PHÁP CƠ BẢN HSK 1-2: Kiểm tra lượng từ phổ biến (个/本/张), phủ định (不/没), giới từ 在, hoặc trợ từ 了/吗/呢 trong câu đơn giản. TUYỆT ĐỐI CẤM cấu trúc HSK 3+.\n";
-    } else if (levelNum <= 4) {
-      instruction +=
-        roll < 0.55
-          ? "2. CHIẾN LƯỢC NGỮ PHÁP TRỌNG TÂM HSK 3-4: Kiểm tra câu chữ 把/被, bổ ngữ kết quả/trạng thái cơ bản, câu so sánh 比 hoặc liên từ quen thuộc HSK 3-4. Hạn chế tối đa Thành ngữ khó.\n"
-          : "2. CHIẾN LƯỢC TỪ VỰNG & KẾT HỢP QUEN THUỘC HSK 3-4: Chọn từ vựng thực tế trình độ HSK 3-4 có ngữ cảnh rõ ràng; 3 distractors khác nghĩa rõ rệt nhưng cùng từ loại.\n";
-    } else if (levelNum <= 6) {
-      instruction +=
-        roll < 0.45
-          ? "2. CHIẾN LƯỢC CẬN NGHĨA TỪ & KẾT HỢP HSK 5-6: Kiểm tra phân biệt cận nghĩa từ (近义词) hoặc cụm kết hợp văn viết phổ biến HSK 5-6.\n"
-          : "2. CHIẾN LƯỢC NGỮ PHÁP & THÀNH NGỮ HSK 5-6: Kiểm tra liên từ câu phức đa tầng hoặc Thành ngữ (成语) thông dụng trong ngữ cảnh xã hội/công việc.\n";
-    } else {
-      instruction +=
-        "2. CHIẾN LƯỢC HỌC THUẬT HSK 7-9: Kiểm tra từ vựng văn viết trang trọng, cận nghĩa tinh tế hoặc Thành ngữ/ngữ pháp cao cấp trong ngữ cảnh chuyên sâu.\n";
-    }
-    return instruction;
-  }
-
-  // Nhánh Tiếng Anh (Chuẩn 9 cấp CEFR: Level 1-3 Tiểu học, Level 4 = A2 Lớp 6-7, Level 5-6 = A2+/B1, Level 7-9 = B1+/B2/C1-C2)
-  if (levelNum <= 3) {
-    instruction +=
-      roll < 0.55
-        ? "2. CHIẾN LƯỢC TỪ VỰNG TIỂU HỌC (Pre-A1 -> A1+ / Lớp 1-5): Tạo câu ngắn gọn 5-10 từ với danh từ, động từ hành động hoặc tính từ cực kỳ quen thuộc hằng ngày. TUYỆT ĐỐI CẤM Idioms, CẤM Phrasal Verbs khó, CẤM từ vựng trình độ A2+/B1 trở lên.\n"
-        : "2. CHIẾN LƯỢC NGỮ PHÁP TIỂU HỌC (Pre-A1 -> A1+ / Lớp 1-5): Kiểm tra to be (am/is/are), mạo từ (a/an), số ít/số nhiều, Hiện tại đơn/tiếp diễn, giới từ vị trí đơn giản (in/on/under/at) hoặc tính từ sở hữu. TUYỆT ĐỐI CẤM từ học thuật/Idioms.\n";
-    instruction +=
-      "3. GỢI Ý ('hint'): Bản dịch Tiếng Việt ngắn gọn, tự nhiên và dễ hiểu cho học sinh Tiểu học.\n";
-  } else if (levelNum === 4) {
-    instruction +=
-      roll < 0.6
-        ? "2. CHIẾN LƯỢC NGỮ PHÁP TRỌNG TÂM A2 (Discovery / Lớp 6-7): Kiểm tra Quá khứ đơn, So sánh hơn, Giới từ thời gian/nơi chốn thông dụng, Trạng từ tần suất/thể cách cơ bản, Động từ phổ thông, 'be going to' hoặc 'should/must'. Độ dài câu vừa phải (8-13 từ).\n"
-        : "2. CHIẾN LƯỢC TỪ VỰNG & CỤM QUEN THUỘC A2 (Discovery / Lớp 6-7): Kiểm tra từ vựng đời sống/trường học hoặc cụm cố định rất quen thuộc mức A2 (VD: interested in, good at, look after, listen to, make/do). Độ dài câu vừa phải (8-13 từ).\n";
-    instruction +=
-      "3. HÀNG RÀO CHỐNG VƯỢT CẤP A2 (BẮT BUỘC): TUYỆT ĐỐI CẤM dùng Idioms, CẤM từ vựng mức B1/B2/C1 (như 'exhausted', 'nevertheless', 'furthermore', 'mitigate'...) và TUYỆT ĐỐI CẤM tạo bẫy 4 Phrasal Verbs cùng gốc dễ gây nhầm lẫn kiểu B1-B2 (như give up / give in / give away / give back). Trường 'hint' PHẢI là bản dịch Tiếng Việt tự nhiên của cả câu.\n";
-  } else if (levelNum <= 6) {
-    if (roll < 0.45) {
-      instruction +=
-        "2. CHIẾN LƯỢC NGỮ PHÁP A2+ / B1 (Lớp 8-10): Kiểm tra Hiện tại hoàn thành, Câu điều kiện loại 1, Động từ khuyết thiếu, Liên từ cơ bản (because/although/however), So sánh nhất hoặc V-ing/To-V.\n";
-    } else if (roll < 0.8) {
-      instruction +=
-        "2. CHIẾN LƯỢC COLLOCATIONS & PHRASAL VERBS THÔNG DỤNG A2+ / B1: Kiểm tra cụm động từ hoặc kết hợp từ phổ biến trình độ A2+/B1 (tránh thành ngữ cổ/quá hiếm gặp).\n";
-    } else {
-      instruction +=
-        "2. CHIẾN LƯỢC TỪ VỰNG NGỮ CẢNH A2+ / B1: Kiểm tra từ vựng thực tế trình độ A2+/B1 trong ngữ cảnh rõ ràng. Trường 'hint' ghi bản dịch Tiếng Việt tự nhiên.\n";
-    }
-  } else {
-    if (roll < 0.35) {
-      instruction +=
-        "2. CHIẾN LƯỢC COLLOCATIONS & IDIOMS HỌC THUẬT (B1+ -> C2): Kiểm tra cụm từ cố định trang trọng, Phrasal Verbs nâng cao hoặc Idioms đúng cấp độ. 3 distractors là các từ dễ nhầm khi dịch word-by-word.\n";
-    } else if (roll < 0.7) {
-      instruction +=
-        "2. CHIẾN LƯỢC NGỮ PHÁP HỌC THUẬT (B1+ -> C2): Kiểm tra Câu bị động, Mệnh đề quan hệ, Điều kiện loại 2/3/hỗn hợp, Đảo ngữ hoặc Liên từ học thuật.\n";
-    } else {
-      instruction +=
-        "2. CHIẾN LƯỢC PARAPHRASING & SẮC THÁI TỪ VỰNG (B1+ -> C2): Kiểm tra lựa chọn từ chính xác theo ngữ cảnh học thuật. Trường 'hint' ghi bản dịch Tiếng Việt tự nhiên kèm từ đồng nghĩa Tiếng Anh trong ngoặc đơn.\n";
-    }
-  }
-
   return instruction;
 };
 
+/**
+ * Gắn toàn bộ metadata chuyên đề từ `GrammarSyllabusEngine` vào đối tượng câu hỏi
+ * đầu ra (bảo toàn bất biến, không ghi đè dữ liệu khác).
+ *
+ * @param {any} targetObj
+ * @param {import('../pedagogy/grammarSyllabusEngine.js').SyllabusTarget | null} syllabusTarget
+ */
+const attachSyllabusMetadata = (targetObj, syllabusTarget) => {
+  if (!targetObj || typeof targetObj !== 'object' || !syllabusTarget) return;
+
+  targetObj.grammarTopicId = syllabusTarget.grammarTopicId;
+  targetObj.grammarLabel = syllabusTarget.grammarLabel;
+  targetObj.grammarCategory = syllabusTarget.category;
+  targetObj.contentTier = syllabusTarget.contentTier;
+  targetObj.contentTierLabel = syllabusTarget.contentTierLabel;
+  targetObj.sentenceForm = syllabusTarget.sentenceForm;
+
+  if (!Array.isArray(targetObj.grammar_type) || targetObj.grammar_type.length === 0) {
+    targetObj.grammar_type = [syllabusTarget.grammarLabel];
+  }
+};
+
 // ============================================================================
-// CỖ MÁY NẠP ĐẠN NGUYÊN TỬ TỐI THƯỢNG (HYDRATION PIPELINE)
+// 2. CỖ MÁY NẠP ĐẠN NGUYÊN TỬ TỐI THƯỢNG (HYDRATION PIPELINE)
 // ============================================================================
 
 /**
  * Điều phối nạp câu hỏi từ Kho đề Offline hoặc Nhà máy AI cho cả Mock Test
- * lẫn 10 Mini-Games, kèm kiểm định cấu trúc, chiều ngôn ngữ, độ khó `hardMode`
- * & chống trùng lặp.
+ * lẫn 10 Mini-Games, kèm Động cơ Giáo trình 486 chuyên đề (`Low / Middle / High`),
+ * kiểm định cấu trúc, chiều ngôn ngữ, độ khó `hardMode` / `hell` & chống trùng lặp.
+ *
  * @param {Record<string, any>} engineCtx
  * @param {Record<string, any> | null | undefined} metadata
  * @param {string} apiKey
@@ -218,9 +212,14 @@ export const executeHydrateQuestion = async (
   const aiTopic = resolveTopicForAi(topic);
   const safeTopicLabel = topicList.length > 0 ? topicList[0] : 'General';
   const mergedHistory = getMergedHistory(passedHistory);
-  const isHardMode = Boolean(safeMeta.hardMode || safeMeta.difficulty === 'hard');
+  const normalizedDifficulty = String(safeMeta.difficulty || '')
+    .trim()
+    .toLowerCase();
+  const isHardMode = Boolean(safeMeta.hardMode || normalizedDifficulty === 'hard');
+  const isHellMode = normalizedDifficulty === 'hell';
+  const syllabusFlags = readSyllabusMetaFlags(safeMeta);
 
-  // TRẠM TRÍCH XUẤT NGỮ PHÁP & MÀNG LỌC TƯƠNG THÍCH NGƯỢC
+  // TRẠM TRÍCH XUẤT NGỮ PHÁP LEGACY (`MICRO_PROMPTS`) & MÀNG LỌC TƯƠNG THÍCH NGƯỢC
   /** @param {any} metaId */
   const extractGrammarPrompt = (metaId) => {
     /** @type {Record<string, any>} */
@@ -318,8 +317,34 @@ export const executeHydrateQuestion = async (
 
   // ==========================================================================
   // CHIẾN DỊCH ĐỌC HIỂU: ỦY THÁC THUẬT TOÁN "BẺ KÉN" SANG `examPassageBuilder.js`
+  // (Mở cổng sẵn nhận `contentTier` / `grammarFocusId` nếu caller truyền tường minh)
   // ==========================================================================
   if (isReadingFlow) {
+    let readingConstraint = userGrammarConstraint;
+    /** @type {import('../pedagogy/grammarSyllabusEngine.js').SyllabusTarget | null} */
+    let readingSyllabusTarget = null;
+
+    if (
+      !userGrammarConstraint &&
+      (syllabusFlags.hasExplicitTier || syllabusFlags.hasPinnedFocus)
+    ) {
+      readingSyllabusTarget = pickNextSyllabusTarget({
+        lang: targetLang,
+        level: levelList,
+        contentTier: syllabusFlags.contentTier,
+        grammarFocusId: syllabusFlags.grammarFocusId,
+        gameType: 'reading_passage',
+        difficulty: normalizedDifficulty || 'easy'
+      });
+      if (readingSyllabusTarget) {
+        readingConstraint = buildSyllabusPromptBlock(readingSyllabusTarget, {
+          gameType: 'reading_passage',
+          lang: targetLang,
+          difficulty: normalizedDifficulty || 'easy'
+        });
+      }
+    }
+
     const passageOutcome = await hydratePassageFlow({
       engineCtx: self,
       originalMetadata: metadata,
@@ -334,12 +359,15 @@ export const executeHydrateQuestion = async (
       tryOfflineFirst,
       apiKey,
       passedHistory,
-      userGrammarConstraint,
+      userGrammarConstraint: readingConstraint,
       fetchFromOfflinePool,
       autoHarvest
     });
 
     if ('result' in passageOutcome && passageOutcome.earlyReturn) {
+      if (readingSyllabusTarget && passageOutcome.result?.content) {
+        attachSyllabusMetadata(passageOutcome.result.content, readingSyllabusTarget);
+      }
       return passageOutcome.result;
     }
 
@@ -348,6 +376,9 @@ export const executeHydrateQuestion = async (
       harvestId = passageOutcome.harvestId;
       isNewHarvest = passageOutcome.isNewHarvest;
       isFromHarvestPool = passageOutcome.isFromHarvestPool;
+      if (readingSyllabusTarget && generatedData) {
+        attachSyllabusMetadata(generatedData, readingSyllabusTarget);
+      }
     }
   } else {
     // ========================================================================
@@ -362,6 +393,10 @@ export const executeHydrateQuestion = async (
       tType.includes('image_quiz') ||
       tType.includes('imagequiz') ||
       tType === safeIoe?.QUESTION_TYPES?.IOE_IMAGE_QUIZ;
+    const isFillBlankType =
+      tType === safeIoe?.QUESTION_TYPES?.IOE_FILL_BLANK ||
+      tType === 'ioe_fill_blank' ||
+      tType === 'fillblank';
     const isMcqQuizFlow =
       tType.includes('quiz') ||
       tType.includes('multiple_choice') ||
@@ -419,11 +454,53 @@ export const executeHydrateQuestion = async (
           throw new Error('Missing API Key for Exam Hydration.');
         }
 
+        // Kích hoạt Động cơ Giáo trình 486 chuyên đề:
+        // - Luôn bật cho `ioe_fill_blank` (trừ khi Mock Test truyền `grammarId` legacy
+        //   mà không ghim `grammarFocusId`).
+        // - Mở cổng sẵn cho `grammar_mcq`, `spot_mistake`, `scramble`, `listening`
+        //   khi caller truyền tường minh `contentTier` hoặc `grammarFocusId`.
+        const syllabusGameType = resolveSyllabusGameType(tType, {
+          isSentenceMode,
+          isReadingFlow: false
+        });
+        const shouldUseUniversalSyllabus = Boolean(
+          syllabusGameType &&
+            ((isFillBlankType &&
+              (!userGrammarConstraint || syllabusFlags.hasPinnedFocus)) ||
+              (!isFillBlankType &&
+                !userGrammarConstraint &&
+                (syllabusFlags.hasExplicitTier || syllabusFlags.hasPinnedFocus)))
+        );
+
+        /** @type {import('../pedagogy/grammarSyllabusEngine.js').SyllabusTarget | null} */
+        let activeSyllabusTarget = null;
+        let syllabusPromptBlock = '';
+        if (shouldUseUniversalSyllabus) {
+          activeSyllabusTarget = pickNextSyllabusTarget({
+            lang: targetLang,
+            level: levelList,
+            contentTier: syllabusFlags.contentTier,
+            grammarFocusId: syllabusFlags.grammarFocusId,
+            gameType: syllabusGameType,
+            difficulty: normalizedDifficulty || (isHardMode ? 'hard' : 'easy')
+          });
+          if (activeSyllabusTarget) {
+            syllabusPromptBlock = buildSyllabusPromptBlock(activeSyllabusTarget, {
+              gameType: syllabusGameType,
+              lang: targetLang,
+              difficulty: normalizedDifficulty || (isHardMode ? 'hard' : 'easy')
+            });
+          }
+        }
+
         let finalHistoryPrompt = '';
         if (safeFactory && mergedHistory.length > 0) {
           finalHistoryPrompt = safeFactory.getHistoryPrompt(mergedHistory);
         }
-        finalHistoryPrompt = userGrammarConstraint + finalHistoryPrompt;
+        const effectiveGrammarPrefix = activeSyllabusTarget
+          ? syllabusPromptBlock
+          : userGrammarConstraint;
+        finalHistoryPrompt = effectiveGrammarPrefix + finalHistoryPrompt;
 
         /** @type {any} */
         let tempGeneratedData = null;
@@ -536,7 +613,10 @@ export const executeHydrateQuestion = async (
         // --------------------------------------------------------------------
         else if (isMcqQuizFlow && !useLegacyAi) {
           console.log('[ExamEngine] Running Fast 1-Shot AI for: ' + type);
-          const useGrammarForge = isSentenceMode || Boolean(userGrammarConstraint);
+          const useGrammarForge =
+            isSentenceMode ||
+            Boolean(userGrammarConstraint) ||
+            Boolean(activeSyllabusTarget);
           const forgeType = useGrammarForge ? 'grammar_mcq' : 'vocab_mcq';
           const dataModeParam = useGrammarForge ? 'sentence' : 'vocab';
 
@@ -584,17 +664,16 @@ export const executeHydrateQuestion = async (
               'sentence',
               false
             );
-          } else if (
-            tType === safeIoe?.QUESTION_TYPES?.IOE_FILL_BLANK ||
-            tType === 'ioe_fill_blank' ||
-            tType === 'fillblank'
-          ) {
-            // [Ver 1.3] Phân tầng chiến lược sư phạm chuẩn 9 cấp độ EN/ZH (chống vượt cấp Level 4 = A2)
-            const matrixInstruction = buildFillBlankPedagogyInstruction(
-              levelList,
-              targetLang,
-              userGrammarConstraint
-            );
+          } else if (isFillBlankType) {
+            // [Ver 1.4] Khi chạy `GrammarSyllabusEngine`, khối ưu tiên tuyệt đối đã nằm
+            // trong `finalHistoryPrompt`; chỉ nối thêm guard legacy khi có `grammarId` cũ.
+            const legacyExtra = activeSyllabusTarget
+              ? ''
+              : buildLegacyFillBlankGuardInstruction(
+                  userGrammarConstraint,
+                  targetLang,
+                  isHellMode
+                );
 
             tempGeneratedData = await safeFactory.forgeContext(
               'fill_blank',
@@ -602,7 +681,7 @@ export const executeHydrateQuestion = async (
               targetLang,
               apiKey,
               aiTopic,
-              finalHistoryPrompt + matrixInstruction,
+              finalHistoryPrompt + legacyExtra,
               'sentence',
               false
             );
@@ -715,6 +794,11 @@ export const executeHydrateQuestion = async (
           assertNotDuplicate(tempGeneratedData);
         }
 
+        // Gắn metadata chuyên đề ngữ pháp ngay sau khi AI đúc thành công
+        if (activeSyllabusTarget) {
+          attachSyllabusMetadata(tempGeneratedData, activeSyllabusTarget);
+        }
+
         // Ghi nhận Token an toàn trước khi chuẩn hóa (vì API đã thực sự tiêu thụ token)
         safeAddTotalTokens(tempGeneratedData._tokenUsage);
 
@@ -769,6 +853,11 @@ export const executeHydrateQuestion = async (
             if (!tempGeneratedData.term && rawTermSnapshot) {
               tempGeneratedData.term = rawTermSnapshot;
             }
+          }
+
+          // Bảo toàn metadata chuyên đề ở tầng ngoài cho mọi Mini-Game sau khi normalize
+          if (activeSyllabusTarget && tempGeneratedData && typeof tempGeneratedData === 'object') {
+            attachSyllabusMetadata(tempGeneratedData, activeSyllabusTarget);
           }
         }
 

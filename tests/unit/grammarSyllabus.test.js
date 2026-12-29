@@ -1,0 +1,625 @@
+// ============================================================================
+// FILE: tests/unit/grammarSyllabus.test.js
+// NGUỒN GỐC: Bộ Kiểm thử Tự động Vitest (Giai đoạn C — Lượt C.4, 0 Token thật)
+// PHIÊN BẢN: Ver 1.0
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 06:30 (GMT+7)
+// NHIỆM VỤ: Kiểm định toàn diện Hệ thống Giáo trình Ngữ pháp Phổ quát 54 bậc /
+//           486 chuyên đề (EN + ZH), Động cơ xoay vòng Shuffle-Bag & Pinned
+//           Multi-Angle, Tường lửa Sư phạm 4 Lớp (Prompt + Syllabus + Code Guard
+//           0ms + Card Mode aiMask) và Luật Số lượt thử maxAttempts (2 / 2 / 1):
+//           1. Toàn vẹn 4 kho giáo trình: 27 bậc EN (270 chuyên đề) + 27 bậc ZH
+//              (216 chuyên đề) = 54 bậc / 486 chuyên đề, 0 trùng ID, 0 trường rỗng.
+//           2. Động cơ `grammarSyllabusEngine`: `getContentTierOptions` (đơn cấp &
+//              Multi-select), Auto Shuffle-Bag phủ 100% + Boundary Anti-Repeat +
+//              4 dạng câu, Pinned Multi-Angle 5 góc độ x 8 bối cảnh, và chuyển dịch
+//              Prompt đa game (kèm Open-Cloze Unique cho chế độ Địa Ngục).
+//           3. Tường lửa Sư phạm Lớp 1 (`aiFactoryPrompts.js Ver 1.2`) & Lớp 3
+//              (`examLanguageGuard.js Ver 1.3`): Casing Parity Auto-Sync đầu/giữa
+//              câu, Hard Synonym Collision Guard EN/ZH, Post-hoc Rationalization
+//              Detector & chặn ký tự `Ø` / dấu câu rìa.
+//           4. Tường lửa Sư phạm Lớp 4 (`aiWordGamesEngine.js Ver 1.3 — aiMask`,
+//              mock `callGeminiApi` 0 Token): kiểm chứng Prompt 3 bậc ưu tiên +
+//              Hell Mode & Gatekeeper hậu kiểm 0ms.
+//           5. Luật Số lượt thử `maxAttempts` (`easy=2`, `hard=2`, `hell=1`) &
+//              đường ống `contentTier` / `grammarFocusId` / Harvest Excel 12 cột
+//              trong `fillBlankUtils.js (Ver 1.2)`.
+// ============================================================================
+
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+const { callGeminiApiMock } = vi.hoisted(() => ({
+  callGeminiApiMock: vi.fn()
+}));
+
+vi.mock('../../src/services/geminiApi.js', () => ({
+  callGeminiApi: callGeminiApiMock
+}));
+
+import { EN_SYLLABUS_BASIC } from '../../src/engines/pedagogy/enSyllabusBasic.js';
+import { EN_SYLLABUS_ACADEMIC } from '../../src/engines/pedagogy/enSyllabusAcademic.js';
+import { ZH_SYLLABUS_BASIC } from '../../src/engines/pedagogy/zhSyllabusBasic.js';
+import { ZH_SYLLABUS_ADVANCED } from '../../src/engines/pedagogy/zhSyllabusAdvanced.js';
+import {
+  getContentTierOptions,
+  getSyllabusTopics,
+  pickNextSyllabusTarget,
+  buildSyllabusPromptBlock,
+  resetSyllabusRotation
+} from '../../src/engines/pedagogy/grammarSyllabusEngine.js';
+import {
+  ensureFillBlankDistractors,
+  validateRawQuestionData
+} from '../../src/engines/exam/examLanguageGuard.js';
+import { buildForgeSystemPrompt } from '../../src/engines/factory/aiFactoryPrompts.js';
+import { aiMask } from '../../src/engines/ai/aiWordGamesEngine.js';
+import {
+  resolveFillBlankConfig,
+  normalizeFillBlankQuestion,
+  buildFillBlankHarvestPayload,
+  buildFillBlankMistakeCard
+} from '../../src/features/games/fillblank/fillBlankUtils.js';
+
+const TIER_KEYS = ['low', 'middle', 'high'];
+
+describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp & Luật 2/2/1', () => {
+  beforeEach(() => {
+    resetSyllabusRotation(null);
+    callGeminiApiMock.mockReset();
+  });
+
+  // ==========================================================================
+  // NHÓM 1: TOÀN VẸN 54 BẬC / 486 CHUYÊN ĐỀ (EN 270 + ZH 216)
+  // ==========================================================================
+  describe('1. Toàn vẹn 4 kho giáo trình (54 bậc / 486 chuyên đề)', () => {
+    it('1.1. Phủ đủ 9 cấp EN x 3 bậc = 27 bậc / 270 chuyên đề & 9 cấp ZH x 3 bậc = 27 bậc / 216 chuyên đề, 0 trùng ID', () => {
+      const enCatalog = { ...EN_SYLLABUS_BASIC, ...EN_SYLLABUS_ACADEMIC };
+      const zhCatalog = { ...ZH_SYLLABUS_BASIC, ...ZH_SYLLABUS_ADVANCED };
+
+      /** @type {Set<string>} */
+      const allTopicIds = new Set();
+      let enTierCount = 0;
+      let enTopicCount = 0;
+      let zhTierCount = 0;
+      let zhTopicCount = 0;
+
+      for (let lvl = 1; lvl <= 9; lvl += 1) {
+        const enKey = `en_level_${lvl}`;
+        expect(enCatalog[enKey]).toBeDefined();
+
+        for (const tier of TIER_KEYS) {
+          const cfg = enCatalog[enKey][tier];
+          expect(cfg).toBeDefined();
+          expect(String(cfg.subtitle || '').trim().length).toBeGreaterThan(0);
+          expect(String(cfg.unitRange || '').trim().length).toBeGreaterThan(0);
+          expect(String(cfg.forbidden || '').trim().length).toBeGreaterThan(0);
+          expect(Array.isArray(cfg.topics)).toBe(true);
+          expect(cfg.topics.length).toBe(10);
+
+          enTierCount += 1;
+          for (const topic of cfg.topics) {
+            expect(String(topic.id || '').trim().length).toBeGreaterThan(0);
+            expect(String(topic.category || '').trim().length).toBeGreaterThan(0);
+            expect(String(topic.label || '').trim().length).toBeGreaterThan(0);
+            expect(String(topic.structure || '').trim().length).toBeGreaterThan(0);
+            expect(String(topic.distractorRule || '').trim().length).toBeGreaterThan(0);
+            expect(allTopicIds.has(topic.id)).toBe(false);
+            allTopicIds.add(topic.id);
+            enTopicCount += 1;
+          }
+        }
+      }
+
+      for (let lvl = 1; lvl <= 9; lvl += 1) {
+        const zhKey = `zh_level_${lvl}`;
+        expect(zhCatalog[zhKey]).toBeDefined();
+
+        for (const tier of TIER_KEYS) {
+          const cfg = zhCatalog[zhKey][tier];
+          expect(cfg).toBeDefined();
+          expect(String(cfg.subtitle || '').trim().length).toBeGreaterThan(0);
+          expect(String(cfg.unitRange || '').trim().length).toBeGreaterThan(0);
+          expect(String(cfg.idiomBudget || '').trim().length).toBeGreaterThan(0);
+          expect(String(cfg.forbidden || '').trim().length).toBeGreaterThan(0);
+          expect(Array.isArray(cfg.topics)).toBe(true);
+          expect(cfg.topics.length).toBe(8);
+
+          zhTierCount += 1;
+          for (const topic of cfg.topics) {
+            expect(String(topic.id || '').trim().length).toBeGreaterThan(0);
+            expect(String(topic.category || '').trim().length).toBeGreaterThan(0);
+            expect(String(topic.label || '').trim().length).toBeGreaterThan(0);
+            expect(String(topic.structure || '').trim().length).toBeGreaterThan(0);
+            expect(String(topic.distractorRule || '').trim().length).toBeGreaterThan(0);
+            expect(allTopicIds.has(topic.id)).toBe(false);
+            allTopicIds.add(topic.id);
+            zhTopicCount += 1;
+          }
+        }
+      }
+
+      expect(enTierCount).toBe(27);
+      expect(zhTierCount).toBe(27);
+      expect(enTierCount + zhTierCount).toBe(54);
+      expect(enTopicCount).toBe(270);
+      expect(zhTopicCount).toBe(216);
+      expect(allTopicIds.size).toBe(486);
+    });
+
+    it('1.2. getContentTierOptions hỗ trợ cả đơn cấp lẫn Multi-select nhiều cấp độ', () => {
+      const singleEn = getContentTierOptions('en_level_4', 'en');
+      expect(singleEn).toHaveLength(3);
+      expect(singleEn.map((o) => o.id)).toEqual(['low', 'middle', 'high']);
+      expect(singleEn[0].topicCount).toBe(10);
+      expect(singleEn[1].unitRange.length).toBeGreaterThan(0);
+
+      const multiEn = getContentTierOptions(['en_level_4', 'en_level_5'], 'en');
+      expect(multiEn).toHaveLength(3);
+      expect(multiEn[1].topicCount).toBe(20);
+      expect(multiEn[1].subtitle).toContain('2 cấp');
+
+      const singleZh = getContentTierOptions('zh_level_2', 'zh');
+      expect(singleZh).toHaveLength(3);
+      expect(singleZh[2].topicCount).toBe(8);
+      expect(singleZh[2].idiomBudget.length).toBeGreaterThan(0);
+    });
+  });
+
+  // ==========================================================================
+  // NHÓM 2: ĐỘNG CƠ XOAY VÒNG SHUFFLE-BAG, PINNED MULTI-ANGLE & ĐA GAME
+  // ==========================================================================
+  describe('2. Động cơ grammarSyllabusEngine (Shuffle-Bag, Pinned Multi-Angle & Đa game)', () => {
+    it('2.1. Chế độ Auto đi trọn 100% chuyên đề không lặp, kích hoạt Boundary Anti-Repeat và xoay đủ 4 dạng câu', () => {
+      const topics = getSyllabusTopics({
+        lang: 'en',
+        level: 'en_level_4',
+        contentTier: 'middle',
+        gameType: 'fill_blank'
+      });
+      expect(topics).toHaveLength(10);
+
+      /** @type {Array<NonNullable<ReturnType<typeof pickNextSyllabusTarget>>>} */
+      const picks = [];
+      for (let i = 0; i < 30; i += 1) {
+        const picked = pickNextSyllabusTarget({
+          lang: 'en',
+          level: 'en_level_4',
+          contentTier: 'middle',
+          grammarFocusId: 'auto',
+          gameType: 'fill_blank',
+          difficulty: 'easy'
+        });
+        expect(picked).not.toBeNull();
+        if (picked) picks.push(picked);
+      }
+
+      // Mỗi vòng 10 câu phải phủ đủ 10/10 chuyên đề duy nhất
+      for (let roundIdx = 0; roundIdx < 3; roundIdx += 1) {
+        const slice = picks.slice(roundIdx * 10, (roundIdx + 1) * 10);
+        const uniqueIds = new Set(slice.map((p) => p.grammarTopicId));
+        expect(uniqueIds.size).toBe(10);
+        expect(slice[0].rotationRound).toBe(roundIdx + 1);
+      }
+
+      // Boundary Anti-Repeat tại ranh giới chuyển vòng (9->10 và 19->20)
+      expect(picks[10].grammarTopicId).not.toBe(picks[9].grammarTopicId);
+      expect(picks[20].grammarTopicId).not.toBe(picks[19].grammarTopicId);
+
+      // Xoay đủ 4 dạng câu liên tiếp trong 4 câu đầu
+      const firstFourForms = picks.slice(0, 4).map((p) => p.sentenceForm);
+      expect(new Set(firstFourForms).size).toBe(4);
+    });
+
+    it('2.2. Chế độ Pinned Multi-Angle giữ cố định 1 chuyên đề & xoay đủ 5 góc độ x 8 bối cảnh đời sống', () => {
+      const zhTopics = getSyllabusTopics({
+        lang: 'zh',
+        level: 'zh_level_3',
+        contentTier: 'middle',
+        gameType: 'fill_blank'
+      });
+      const pinnedId = zhTopics[0].id;
+
+      /** @type {Set<string>} */
+      const angles = new Set();
+      /** @type {Set<string>} */
+      const scenarios = new Set();
+
+      for (let i = 0; i < 5; i += 1) {
+        const target = pickNextSyllabusTarget({
+          lang: 'zh',
+          level: 'zh_level_3',
+          contentTier: 'middle',
+          grammarFocusId: pinnedId,
+          gameType: 'fill_blank',
+          difficulty: 'hard'
+        });
+        expect(target).not.toBeNull();
+        expect(target?.mode).toBe('pinned');
+        expect(target?.grammarTopicId).toBe(pinnedId);
+        if (target) {
+          angles.add(target.sentenceForm);
+          scenarios.add(target.scenarioHint);
+        }
+      }
+
+      expect(angles.size).toBe(5);
+      expect(scenarios.size).toBe(5);
+    });
+
+    it('2.3. buildSyllabusPromptBlock nhúng đủ Tường lửa Lớp 1, Open-Cloze Địa Ngục và hỗ trợ đa game', () => {
+      const targetEasy = pickNextSyllabusTarget({
+        lang: 'en',
+        level: 'en_level_2',
+        contentTier: 'middle',
+        gameType: 'fill_blank',
+        difficulty: 'easy'
+      });
+      const promptEasy = buildSyllabusPromptBlock(targetEasy, {
+        gameType: 'fill_blank',
+        lang: 'en',
+        difficulty: 'easy'
+      });
+      expect(promptEasy).toContain('BLIND-HINT SELF-CHECK');
+      expect(promptEasy).toContain('CẤM ĐỒNG NGHĨA');
+      expect(promptEasy).toContain('KHUÔN MẪU GIẢI THÍCH 3 BƯỚC');
+      expect(promptEasy).not.toContain('OPEN-CLOZE UNIQUE');
+
+      const promptHell = buildSyllabusPromptBlock(targetEasy, {
+        gameType: 'fill_blank',
+        lang: 'en',
+        difficulty: 'hell'
+      });
+      expect(promptHell).toContain('CHẾ ĐỘ ĐỊA NGỤC');
+      expect(promptHell).toContain('OPEN-CLOZE UNIQUE');
+
+      const promptSpot = buildSyllabusPromptBlock(targetEasy, {
+        gameType: 'spot_mistake',
+        lang: 'en'
+      });
+      expect(promptSpot).toContain('CHỈ THỊ TÌM LỖI SAI');
+
+      const promptMcq = buildSyllabusPromptBlock(targetEasy, {
+        gameType: 'grammar_mcq',
+        lang: 'en'
+      });
+      expect(promptMcq).toContain('CHỈ THỊ TRẮC NGHIỆM NGỮ PHÁP');
+    });
+  });
+
+  // ==========================================================================
+  // NHÓM 3: TƯỜNG LỬA SƯ PHẠM LỚP 1 & LỚP 3 (0ms · 0 TOKEN)
+  // ==========================================================================
+  describe('3. Tường lửa Sư phạm Lớp 1 (aiFactoryPrompts) & Lớp 3 (examLanguageGuard 0ms)', () => {
+    it('3.1. aiFactoryPrompts (Ver 1.2) nhúng đầy đủ Blind-Hint Self-Check, Casing Parity & Giải thích 3 bước cho EN/ZH', () => {
+      const enSys = buildForgeSystemPrompt(
+        'context',
+        'fill_blank',
+        'en_level_2',
+        'en',
+        '',
+        'sentence',
+        false,
+        false
+      );
+      expect(enSys).toContain('TƯỜNG LỬA SƯ PHẠM LỚP 1');
+      expect(enSys).toContain('BLIND-HINT SELF-CHECK');
+      expect(enSys).toContain('CASING PARITY');
+      expect(enSys).toContain('KHUÔN MẪU GIẢI THÍCH 3 BƯỚC');
+
+      const zhSys = buildForgeSystemPrompt(
+        'context',
+        'fill_blank',
+        'zh_level_2',
+        'zh',
+        '',
+        'sentence',
+        false,
+        false
+      );
+      expect(zhSys).toContain('BLIND-HINT SELF-CHECK');
+      expect(zhSys).toContain('100% chữ Hán giản thể');
+      expect(zhSys).toContain('但是/可是/不过');
+    });
+
+    it('3.2. Casing Parity Auto-Sync đồng bộ viết hoa đầu câu & hạ thường giữa câu (bảo vệ danh từ riêng)', () => {
+      const startDists = ensureFillBlankDistractors(
+        ['because', 'despite', 'unless'],
+        'Although',
+        'en',
+        [],
+        'en_level_4',
+        '[__________] the film was long, we enjoyed every minute.'
+      );
+      expect(startDists).toEqual(['Because', 'Despite', 'Unless']);
+
+      const midDists = ensureFillBlankDistractors(
+        ['In', 'On', 'Monday'],
+        'at',
+        'en',
+        [],
+        'en_level_4',
+        'We arrived [__________] the station before noon.'
+      );
+      expect(midDists).toEqual(['in', 'on', 'Monday']);
+    });
+
+    it('3.3. Hard Synonym Collision Guard lọc và chặn tuyệt đối cặp đồng nghĩa EN/ZH', () => {
+      const cleanEn = ensureFillBlankDistractors(
+        ['though', 'because', 'despite'],
+        'although',
+        'en',
+        [],
+        'en_level_4'
+      );
+      expect(cleanEn).toHaveLength(3);
+      expect(cleanEn.map((w) => w.toLowerCase())).not.toContain('though');
+
+      const cleanZh = ensureFillBlankDistractors(
+        ['可是', '虽然', '因为'],
+        '但是',
+        'zh',
+        [],
+        'zh_level_2'
+      );
+      expect(cleanZh).toHaveLength(3);
+      expect(cleanZh).not.toContain('可是');
+
+      const rejectEn = validateRawQuestionData(
+        {
+          displaySentence: '[__________] it rained, they still played football.',
+          targetWord: 'Although',
+          distractors: ['Though', 'Because', 'Unless'],
+          explanation: 'Câu có 2 vế tương phản nên dùng Although.'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(rejectEn.valid).toBe(false);
+
+      const rejectZh = validateRawQuestionData(
+        {
+          displaySentence: '虽然下雨了，[__________]我们还是去了公园。',
+          targetWord: '但是',
+          distractors: ['可是', '因为', '所以'],
+          explanation: 'Câu có cặp nhượng bộ 虽然...但是...'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(rejectZh.valid).toBe(false);
+    });
+
+    it('3.4. Post-hoc Rationalization Detector & Typing Guard chặn giải thích bào chữa, Ø và dấu câu rìa', () => {
+      // Câu mẫu lỗi thực tế từ ảnh kiểm thử Level 2 -> phải bị đánh rớt ngay 0ms
+      const badLevel2 = validateRawQuestionData(
+        {
+          displaySentence: 'The cat is [__________] the table.',
+          targetWord: 'under',
+          distractors: ['on', 'in', 'at'],
+          explanation:
+            "Các từ 'on' (trên), 'in' (trong), 'at' (tại) dù đúng ngữ pháp nhưng không mô tả đúng vị trí con mèo thường nằm trong câu ví dụ này so với đáp án tốt nhất."
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(badLevel2.valid).toBe(false);
+
+      // Chặn ký tự Ø và dấu câu rìa
+      const zeroCheck = validateRawQuestionData(
+        {
+          displaySentence: 'Families eat [__________] sticky rice during festivals.',
+          targetWord: 'Ø',
+          distractors: ['a', 'an', 'the'],
+          explanation: 'Danh từ không đếm được nói chung không dùng mạo từ.'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(zeroCheck.valid).toBe(false);
+
+      const punctCheck = validateRawQuestionData(
+        {
+          displaySentence: 'Traffic grew[__________] the city expanded the metro.',
+          targetWord: '; consequently,',
+          distractors: ['however', 'therefore', 'although'],
+          explanation: 'Cần trạng từ liên kết chỉ kết quả.'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(punctCheck.valid).toBe(false);
+
+      // Câu chuẩn sư phạm 3 bước -> PASS và tự đồng bộ viết hoa đầu câu
+      const validQuestion = {
+        displaySentence: '[__________] the film was long, we enjoyed every minute.',
+        targetWord: 'Although',
+        distractors: ['because', 'despite', 'unless'],
+        explanation:
+          "Hai vế câu đối lập giữa 'very long' và 'enjoyed every minute' nên dùng liên từ 'Although'. 'Because' và 'Unless' sai logic, còn 'Despite' chỉ đi với cụm danh từ."
+      };
+      const passCheck = validateRawQuestionData(validQuestion, 'ioe_fill_blank', true);
+      expect(passCheck.valid).toBe(true);
+      expect(validQuestion.distractors).toEqual(['Because', 'Despite', 'Unless']);
+    });
+  });
+
+  // ==========================================================================
+  // NHÓM 4: TƯỜNG LỬA LỚP 4 CHO CARD MODE + AI ĐỤC LỖ (aiMask — MOCK 0 TOKEN)
+  // ==========================================================================
+  describe('4. Tường lửa Sư phạm Lớp 4 trên aiMask (Mock 0 Token)', () => {
+    it('4.1. aiMask gửi đủ Tường lửa Lớp 4 + Hell Mode, lọc đồng nghĩa & đồng bộ Casing Parity ở Gatekeeper 0ms', async () => {
+      callGeminiApiMock.mockResolvedValueOnce({
+        text: JSON.stringify({
+          displaySentence: '[__________] it was cold, he went jogging.',
+          targetWord: 'Although',
+          distractors: ['though', 'because', 'despite', 'unless'],
+          hint: 'Mặc dù trời lạnh, anh ấy vẫn đi chạy bộ.',
+          explanation:
+            "Hai vế tương phản giữa 'cold' và 'went jogging' nên dùng 'Although'. Các từ còn lại sai quan hệ logic hoặc cấu trúc mệnh đề."
+        }),
+        _tokenUsage: { totalTokenCount: 168 }
+      });
+
+      const result = await aiMask(
+        'Although it was cold, he went jogging.',
+        'Mặc dù trời lạnh, anh ấy vẫn đi chạy bộ.',
+        'en',
+        'AIzaSyMockTestKeyForUnitTesting0000000',
+        'en_level_4',
+        'Daily Life',
+        { _contentTier: 'high', _difficulty: 'hell' }
+      );
+
+      expect(callGeminiApiMock).toHaveBeenCalledTimes(1);
+      const sentPrompt = String(callGeminiApiMock.mock.calls[0][0] || '');
+      expect(sentPrompt).toContain('TƯỜNG LỬA SƯ PHẠM LỚP 4');
+      expect(sentPrompt).toContain('THỨ TỰ ƯU TIÊN 3 BẬC');
+      expect(sentPrompt).toContain('BẬC ĐỘ SÂU KIẾN THỨC: HIGH');
+      expect(sentPrompt).toContain('CHẾ ĐỘ ĐỊA NGỤC (1 LƯỢT DUY NHẤT)');
+
+      expect(result).not.toBeNull();
+      expect(result?.distractors).toEqual(['Because', 'Despite', 'Unless']);
+      expect(result?.contentTier).toBe('high');
+      expect(result?._tokenUsage?.totalTokenCount).toBe(168);
+    });
+
+    it('4.2. aiMask Gatekeeper đánh rớt ngay (trả null) câu có giải thích bào chữa hoặc targetWord chứa Ø', async () => {
+      callGeminiApiMock.mockResolvedValueOnce({
+        text: JSON.stringify({
+          displaySentence: 'The cat is [__________] the table.',
+          targetWord: 'under',
+          distractors: ['on', 'in', 'at'],
+          hint: 'Con mèo đang ở dưới cái bàn.',
+          explanation:
+            "Các từ 'on', 'in', 'at' tuy đúng ngữ pháp nhưng không khớp với câu ví dụ này so với đáp án tốt nhất."
+        })
+      });
+
+      const rejectedPostHoc = await aiMask(
+        'The cat is under the table.',
+        'Con mèo đang ở dưới cái bàn.',
+        'en',
+        'AIzaSyMockTestKeyForUnitTesting0000000',
+        'en_level_2'
+      );
+      expect(rejectedPostHoc).toBeNull();
+
+      callGeminiApiMock.mockResolvedValueOnce({
+        text: JSON.stringify({
+          displaySentence: 'We must discuss [__________] the issue.',
+          targetWord: 'Ø',
+          distractors: ['about', 'on', 'with'],
+          hint: 'Chúng ta cần thảo luận vấn đề này.',
+          explanation: 'Ngoại động từ discuss không cần giới từ.'
+        })
+      });
+
+      const rejectedZero = await aiMask(
+        'We must discuss the issue.',
+        'Chúng ta cần thảo luận vấn đề này.',
+        'en',
+        'AIzaSyMockTestKeyForUnitTesting0000000',
+        'en_level_8'
+      );
+      expect(rejectedZero).toBeNull();
+    });
+  });
+
+  // ==========================================================================
+  // NHÓM 5: LUẬT SỐ LƯỢT THỬ 2 / 2 / 1 & ĐƯỜNG ỐNG FILLBLANK UTILS
+  // ==========================================================================
+  describe('5. Luật Số lượt thử maxAttempts (2 / 2 / 1) & Metadata Giáo trình (fillBlankUtils)', () => {
+    it('5.1. resolveFillBlankConfig trả đúng maxAttempts (easy=2, hard=2, hell=1) & bảo toàn cấu hình khi Resume', () => {
+      const easyCfg = resolveFillBlankConfig({
+        config: { difficulty: 'easy', timeLimit: 45, contentTier: 'low' },
+        safeLang: 'en'
+      });
+      expect(easyCfg.maxAttempts).toBe(2);
+      expect(easyCfg.isHellMode).toBe(false);
+      expect(easyCfg.effectiveTimeLimit).toBe(45);
+      expect(easyCfg.contentTier).toBe('low');
+
+      const hardCfg = resolveFillBlankConfig({
+        config: { difficulty: 'hard', timeLimit: 30, contentTier: 'middle' },
+        safeLang: 'en'
+      });
+      expect(hardCfg.maxAttempts).toBe(2);
+      expect(hardCfg.isHellMode).toBe(false);
+
+      const hellCfg = resolveFillBlankConfig({
+        config: { difficulty: 'hell', timeLimit: 45, contentTier: 'high' },
+        safeLang: 'en'
+      });
+      expect(hellCfg.maxAttempts).toBe(1);
+      expect(hellCfg.isHellMode).toBe(true);
+      expect(hellCfg.effectiveTimeLimit).toBe(15);
+
+      // Resume luôn ưu tiên savedState.config
+      const resumedCfg = resolveFillBlankConfig({
+        savedState: {
+          config: {
+            difficulty: 'hell',
+            sourceMode: 'ai_pure',
+            contentTier: 'high',
+            grammarFocusId: 'en4_h_present_perfect',
+            timeLimit: 30
+          }
+        },
+        config: {
+          difficulty: 'easy',
+          contentTier: 'low',
+          grammarFocusId: 'auto'
+        },
+        safeLang: 'en'
+      });
+      expect(resumedCfg.maxAttempts).toBe(1);
+      expect(resumedCfg.isHellMode).toBe(true);
+      expect(resumedCfg.contentTier).toBe('high');
+      expect(resumedCfg.grammarFocusId).toBe('en4_h_present_perfect');
+    });
+
+    it('5.2. Bảo toàn metadata chuyên đề & ghi grammarLabel + Tier vào cột grammar_type Excel và thẻ lỗi sai', () => {
+      const normalized = normalizeFillBlankQuestion(
+        {
+          displaySentence: 'My family [__________] in this town since 2018.',
+          targetWord: 'has lived',
+          distractors: ['lives', 'lived', 'is living'],
+          hint: 'Gia đình tôi đã sống ở thị trấn này từ năm 2018.',
+          explanation: "Có 'since 2018' nên dùng Hiện tại hoàn thành 'has lived'.",
+          grammarTopicId: 'en4_h_present_perfect',
+          grammarLabel: 'Hiện tại hoàn thành (for/since)',
+          contentTier: 'high',
+          isAiGenerated: true,
+          _isRescued: false
+        },
+        null,
+        'en'
+      );
+
+      expect(normalized).not.toBeNull();
+      expect(normalized?.grammarLabel).toBe('Hiện tại hoàn thành (for/since)');
+      expect(normalized?.contentTier).toBe('high');
+
+      const harvest = buildFillBlankHarvestPayload(normalized, {
+        safeLang: 'en',
+        level: 'en_level_4',
+        topic: 'Daily Life'
+      });
+      expect(harvest).not.toBeNull();
+      expect(harvest?.grammar_type).toContain('Hiện tại hoàn thành (for/since)');
+      expect(harvest?.grammar_type).toContain('Tier: HIGH');
+
+      const mistake = buildFillBlankMistakeCard(normalized, {
+        safeLevelString: 'en_level_4',
+        sourceMode: 'ai_pure'
+      });
+      expect(mistake?.tags).toContain('Hiện tại hoàn thành (for/since)');
+
+      // Chặn thu hoạch câu cứu hộ
+      const rescuedHarvest = buildFillBlankHarvestPayload(
+        { ...normalized, _isRescued: true },
+        { safeLang: 'en', level: 'en_level_4' }
+      );
+      expect(rescuedHarvest).toBeNull();
+    });
+  });
+});

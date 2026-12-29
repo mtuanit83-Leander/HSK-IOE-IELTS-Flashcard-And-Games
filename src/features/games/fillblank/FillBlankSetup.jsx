@@ -1,29 +1,44 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/FillBlankSetup.jsx
-// NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Giải phẫu FillBlankUI.jsx (GĐ 4 - Lượt 4.3)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 06:31 (GMT+7)
+// NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Màn hình Cài đặt Điền Từ
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 00:42 (GMT+7)
 // NHIỆM VỤ: Màn hình Cài đặt trò chơi Điền Từ (FillBlankSetup) & bảng màu tĩnh
-//           dùng chung (`getFillBlankTheme`) tách từ `src/features/games/FillBlankUI.jsx`:
+//           dùng chung (`getFillBlankTheme`):
 //           1. Giữ nguyên 100% hợp đồng Props (`mainColor`, `onStart`, `onBack`)
-//              và cấu trúc lưu trữ `fc_fillblank_config` qua `Utils.safeLocalStorageSet`
-//              (`R05 = 0`, kiểm duyệt whitelist `VALID_TIME_LIMITS` & `VALID_DIFFICULTIES`).
-//           2. Hỗ trợ trọn vẹn 2 nguồn dữ liệu (`AI Sinh Câu Hỏi` / `Dùng Bộ Thẻ Gốc`
-//              + toggle `Thử Thách AI Đục Lỗ`), 3 mức độ khó (`Dễ`, `Khó`, `Địa Ngục`
-//              cưỡng chế `<= 15s` & `x3` điểm) và bộ chọn giới hạn thời gian.
-//           3. Xuất bảng màu tĩnh `getFillBlankTheme` (10 tông màu chống Tailwind
-//              JIT purge) cho `FillBlankPlayScreen.jsx` tái sử dụng (Cycle-free DAG,
-//              0 `export default` thừa, 0 lỗi `tsc` / `Knip` / Radar).
+//              và tự nhận diện ngữ cảnh học tập (`fc_lang`, `fc_current_level_*`)
+//              mà KHÔNG cần chỉnh sửa `GameView.jsx` (Zero Breaking Changes).
+//           2. Nâng cấp Ver 1.1 (Hệ thống Low/Middle/High + Giáo trình 486
+//              Chuyên đề + Luật Số lượt thử 2 / 2 / 1 theo report2.md & report3.md):
+//              - Gắn `<ContentTierSelector />` (hiện ở cả `AI Sinh Câu Hỏi` lẫn
+//                `Dùng Bộ Thẻ Gốc + Thử Thách AI Đục Lỗ`).
+//              - Gắn `<SyllabusFocusSelector />` (hiện ở `AI Sinh Câu Hỏi`:
+//                mặc định Tự động xoay vòng hoặc Ghim 1 chuyên đề luyện sâu).
+//              - Tự reset `grammarFocusId` về `'auto'` khi đổi bậc `contentTier`
+//                hoặc khi chuyên đề đã lưu không còn thuộc cấp độ hiện hành.
+//              - Lưu & khôi phục sạch `contentTier`, `grammarFocusId` qua
+//                `Utils.safeLocalStorageSet` (`R05 = 0`).
+//              - Cập nhật phụ đề rõ ràng cho 3 độ khó:
+//                Dễ (`Có gợi ý • 2 lượt`), Khó (`Khóa gợi ý • 2 lượt`),
+//                Địa Ngục (`Ẩn đáp án • 1 lượt • x3`).
+//           3. Xuất đúng 2/2 named exports (`getFillBlankTheme`, `FillBlankSetup`),
+//              0 `export default` thừa, < 450 dòng, sạch `tsc` / `Knip` / Radar.
 // ============================================================================
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { Icons } from '@/components/common/Icons';
 import { MenuToggle } from '@/components/common/Controls';
 import { Utils } from '@/utils/helpers';
+import { getSyllabusTopics } from '@/engines/pedagogy/grammarSyllabusEngine';
+import {
+  ContentTierSelector,
+  SyllabusFocusSelector
+} from '../common/SyllabusControls';
 
 const CONFIG_STORAGE_KEY = 'fc_fillblank_config';
 const VALID_TIME_LIMITS = [15, 30, 45, 60];
 const VALID_DIFFICULTIES = ['easy', 'hard', 'hell'];
+const VALID_CONTENT_TIERS = ['low', 'middle', 'high'];
 
 /**
  * Bảng màu tĩnh bảo vệ khỏi Tailwind JIT purge ở bản build Production.
@@ -172,13 +187,88 @@ export const getFillBlankTheme = (mainColor = 'blue') =>
   FILL_COLOR_THEMES[mainColor] || FILL_COLOR_THEMES.blue;
 
 /**
+ * Tự nhận diện ngôn ngữ học tập đang chọn (`'en' | 'zh'`, R06A = 0) khi chưa
+ * nhận prop trực tiếp từ `GameView.jsx`.
+ * @param {any} propLang
+ * @returns {'en' | 'zh'}
+ */
+const readActiveLang = (propLang) => {
+  const direct = String(propLang || '')
+    .replace(/"/g, '')
+    .trim()
+    .toLowerCase();
+  if (direct === 'zh' || direct === 'cn') return 'zh';
+  if (direct === 'en') return 'en';
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const stored = String(localStorage.getItem('fc_lang') || '')
+        .replace(/"/g, '')
+        .trim()
+        .toLowerCase();
+      if (stored === 'zh' || stored === 'cn') return 'zh';
+    }
+  } catch {
+    // Bỏ qua lỗi đọc localStorage ở chế độ ẩn danh
+  }
+  return 'en';
+};
+
+/**
+ * Tự nhận diện danh sách cấp độ hiện hành (`fc_current_level_en` / `fc_current_level_zh`)
+ * hỗ trợ cả mảng Multi-select lẫn chuỗi đơn mà không cần sửa `GameView.jsx`.
+ * @param {any} propLevel
+ * @param {'en' | 'zh'} activeLang
+ * @returns {string[]}
+ */
+const readActiveLevel = (propLevel, activeLang) => {
+  const fallback = [activeLang === 'zh' ? 'zh_level_1' : 'en_level_4'];
+
+  if (Array.isArray(propLevel) && propLevel.length > 0) {
+    const clean = propLevel.map((item) => String(item || '').trim()).filter(Boolean);
+    if (clean.length > 0) return clean;
+  } else if (typeof propLevel === 'string' && propLevel.trim()) {
+    return [propLevel.trim()];
+  }
+
+  const storageKey = 'fc_current_level_' + activeLang;
+  try {
+    const parsed =
+      Utils && typeof Utils.safeJsonParse === 'function'
+        ? Utils.safeJsonParse(storageKey, null)
+        : null;
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const clean = parsed.map((item) => String(item || '').trim()).filter(Boolean);
+      if (clean.length > 0) return clean;
+    }
+    if (typeof parsed === 'string' && parsed.trim()) {
+      return [parsed.trim()];
+    }
+    if (typeof localStorage !== 'undefined') {
+      const raw = String(localStorage.getItem(storageKey) || '')
+        .replace(/"/g, '')
+        .trim();
+      if (raw && !raw.startsWith('[')) {
+        return [raw];
+      }
+    }
+  } catch {
+    // Dùng cấp độ mặc định an toàn
+  }
+
+  return fallback;
+};
+
+/**
  * Đọc cấu hình đã lưu từ LocalStorage qua `Utils.safeJsonParse` kèm kiểm duyệt whitelist.
  * @returns {{
  *   sourceMode: 'card' | 'ai_pure',
  *   timerMode: boolean,
  *   timeLimit: number,
  *   difficulty: 'easy' | 'hard' | 'hell',
- *   aiChallenge: boolean
+ *   aiChallenge: boolean,
+ *   contentTier: 'low' | 'middle' | 'high',
+ *   grammarFocusId: string
  * }}
  */
 const getSavedFillBlankConfig = () => {
@@ -194,13 +284,21 @@ const getSavedFillBlankConfig = () => {
   const safeDifficulty = VALID_DIFFICULTIES.includes(cfg.difficulty)
     ? cfg.difficulty
     : 'easy';
+  const rawTier = String(cfg.contentTier || '')
+    .trim()
+    .toLowerCase();
+  const safeTier = VALID_CONTENT_TIERS.includes(rawTier) ? rawTier : 'middle';
+  const rawFocus = String(cfg.grammarFocusId || 'auto').trim();
+  const safeFocus = rawFocus ? rawFocus : 'auto';
 
   return {
     sourceMode: cfg.sourceMode === 'card' ? 'card' : 'ai_pure',
     timerMode: Boolean(cfg.timerMode),
     timeLimit: safeLimit,
     difficulty: /** @type {'easy' | 'hard' | 'hell'} */ (safeDifficulty),
-    aiChallenge: Boolean(cfg.aiChallenge)
+    aiChallenge: Boolean(cfg.aiChallenge),
+    contentTier: /** @type {'low' | 'middle' | 'high'} */ (safeTier),
+    grammarFocusId: safeFocus
   };
 };
 
@@ -213,17 +311,26 @@ const getSavedFillBlankConfig = () => {
  *
  * @param {{
  *   mainColor?: string,
+ *   lang?: string,
+ *   currentLevel?: any,
  *   onStart?: (config: Record<string, any>) => void,
  *   onBack?: () => void
  * }} props
  */
 export const FillBlankSetup = ({
   mainColor = 'blue',
+  lang = undefined,
+  currentLevel = undefined,
   onStart = undefined,
   onBack = undefined
 }) => {
   const theme = getFillBlankTheme(mainColor);
   const initialCfg = useMemo(() => getSavedFillBlankConfig(), []);
+  const activeLang = useMemo(() => readActiveLang(lang), [lang]);
+  const activeLevel = useMemo(
+    () => readActiveLevel(currentLevel, activeLang),
+    [currentLevel, activeLang]
+  );
 
   const [mode, setMode] = useState(() =>
     initialCfg.sourceMode === 'card' ? 'cards' : 'ai'
@@ -232,18 +339,54 @@ export const FillBlankSetup = ({
   const [timeLimit, setTimeLimit] = useState(() => initialCfg.timeLimit);
   const [difficulty, setDifficulty] = useState(() => initialCfg.difficulty);
   const [aiChallenge, setAiChallenge] = useState(() => initialCfg.aiChallenge);
+  const [contentTier, setContentTier] = useState(() => initialCfg.contentTier);
+  const [grammarFocusId, setGrammarFocusId] = useState(
+    () => initialCfg.grammarFocusId
+  );
 
+  const showTierControls = mode === 'ai' || (mode === 'cards' && aiChallenge);
   const effectiveLimitPreview =
     difficulty === 'hell' ? Math.min(15, timeLimit) : timeLimit;
 
+  const availableTopicIds = useMemo(() => {
+    const list = getSyllabusTopics({
+      lang: activeLang,
+      level: activeLevel,
+      contentTier,
+      gameType: 'fill_blank'
+    });
+    return new Set(list.map((item) => item.id));
+  }, [activeLang, activeLevel, contentTier]);
+
+  const handleTierChange = useCallback(
+    /** @param {'low' | 'middle' | 'high'} nextTier */
+    (nextTier) => {
+      setContentTier(nextTier);
+      setGrammarFocusId('auto');
+    },
+    []
+  );
+
   const handleStart = () => {
+    const safeTier = VALID_CONTENT_TIERS.includes(contentTier)
+      ? contentTier
+      : 'middle';
+    const safeFocusId =
+      mode === 'ai' &&
+      grammarFocusId !== 'auto' &&
+      availableTopicIds.has(grammarFocusId)
+        ? grammarFocusId
+        : 'auto';
+
     const config = {
       sourceMode: mode === 'ai' ? 'ai_pure' : 'card',
       aiMode: mode === 'ai' || (mode === 'cards' && aiChallenge),
       timerMode: Boolean(timerMode),
       timeLimit: VALID_TIME_LIMITS.includes(timeLimit) ? timeLimit : 30,
       difficulty: VALID_DIFFICULTIES.includes(difficulty) ? difficulty : 'easy',
-      aiChallenge: Boolean(aiChallenge)
+      aiChallenge: Boolean(aiChallenge),
+      contentTier: safeTier,
+      grammarFocusId: safeFocusId
     };
     if (Utils && typeof Utils.safeLocalStorageSet === 'function') {
       Utils.safeLocalStorageSet(CONFIG_STORAGE_KEY, config);
@@ -271,7 +414,7 @@ export const FillBlankSetup = ({
         <h2 className="text-2xl md:text-3xl font-black text-gray-800 mb-1.5 sm:mb-2 text-center shrink-0">
           Luyện Điền Từ
         </h2>
-        <p className="text-gray-500 text-xs sm:text-sm mb-4 sm:mb-6 text-center px-3 sm:px-4 shrink-0">
+        <p className="text-gray-500 text-xs sm:text-sm mb-4 sm:mb-5 text-center px-3 sm:px-4 shrink-0">
           Luyện tập gõ chính xác từ vựng trong ngữ cảnh câu hoàn chỉnh.
         </p>
 
@@ -307,7 +450,7 @@ export const FillBlankSetup = ({
                 AI Sinh Câu Hỏi
               </div>
               <div className="text-xs text-gray-500 mt-0.5 sm:mt-1">
-                Vô hạn ngữ cảnh thông minh
+                Vô hạn ngữ cảnh theo giáo trình chuẩn
               </div>
             </div>
             {mode === 'ai' && (
@@ -369,8 +512,32 @@ export const FillBlankSetup = ({
             </div>
           )}
 
-          {/* Chọn Độ Khó: Dễ / Khó / Địa Ngục */}
-          <div className="w-full flex gap-2 pt-1.5 sm:pt-2" role="group" aria-label="Chọn độ khó">
+          {/* Bộ điều khiển Giáo trình Ngữ pháp: Low / Middle / High & Chuyên đề */}
+          {showTierControls && (
+            <div className="space-y-3 animate-in fade-in slide-in-from-top-2">
+              <ContentTierSelector
+                value={contentTier}
+                onChange={handleTierChange}
+                level={activeLevel}
+                lang={activeLang}
+                compact={true}
+              />
+
+              {mode === 'ai' && (
+                <SyllabusFocusSelector
+                  value={grammarFocusId}
+                  onChange={setGrammarFocusId}
+                  lang={activeLang}
+                  level={activeLevel}
+                  contentTier={contentTier}
+                  gameType="fill_blank"
+                />
+              )}
+            </div>
+          )}
+
+          {/* Chọn Độ Khó: Dễ (2 lượt) / Khó (2 lượt) / Địa Ngục (1 lượt • x3) */}
+          <div className="w-full flex gap-2 pt-1 sm:pt-1.5" role="group" aria-label="Chọn độ khó">
             <button
               type="button"
               onClick={() => setDifficulty('easy')}
@@ -384,7 +551,9 @@ export const FillBlankSetup = ({
             >
               <Icons.CheckCircle size={20} className="mb-1" />
               <span className="font-bold text-sm">Dễ</span>
-              <span className="text-[9px] sm:text-[10px] opacity-70">Có gợi ý</span>
+              <span className="text-[9px] sm:text-[10px] opacity-75">
+                Có gợi ý • 2 lượt
+              </span>
             </button>
 
             <button
@@ -400,7 +569,9 @@ export const FillBlankSetup = ({
             >
               <Icons.AlertCircle size={20} className="mb-1" />
               <span className="font-bold text-sm">Khó</span>
-              <span className="text-[9px] sm:text-[10px] opacity-70">Khóa gợi ý</span>
+              <span className="text-[9px] sm:text-[10px] opacity-75">
+                Khóa gợi ý • 2 lượt
+              </span>
             </button>
 
             <button
@@ -416,7 +587,9 @@ export const FillBlankSetup = ({
             >
               <Icons.Zap size={20} className="mb-1" />
               <span className="font-bold text-sm">Địa Ngục</span>
-              <span className="text-[9px] sm:text-[10px] opacity-70">Ẩn đáp án • x3</span>
+              <span className="text-[9px] sm:text-[10px] opacity-75">
+                Ẩn đáp án • 1 lượt • x3
+              </span>
             </button>
           </div>
 

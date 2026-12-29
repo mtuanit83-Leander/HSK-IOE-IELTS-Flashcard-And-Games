@@ -1,8 +1,8 @@
 # BÁO CÁO RADAR RÀ SOÁT TOÀN ỨNG DỤNG FLASHCARD-3D
 
-* **Thời điểm quét:** 29/12/2026 - 21:04:28
-* **Phạm vi quét:** `176` tệp mã nguồn trong `src/`
-* **Thời gian thực thi:** `440 ms`
+* **Thời điểm quét:** 30/12/2026 - 06:42:44
+* **Phạm vi quét:** `182` tệp mã nguồn trong `src/`
+* **Thời gian thực thi:** `613 ms`
 
 ---
 
@@ -35,9 +35,9 @@ Các khóa dưới đây chưa có trong danh mục chuẩn `CANONICAL_FC_KEYS` 
 | `fc_current_level_vi` | 1 | `src/hooks/useCoreState.js:653` |
 | `fc_current_topic_vi` | 1 | `src/hooks/useCoreState.js:654` |
 | `fc_data_vi` | 1 | `src/hooks/useCoreState.js:652` |
-| `fc_debug_legacy_ai` | 3 | `src/engines/exam/examAiHydrator.js:432`, `src/features/games/GameMenu.jsx:66`, `src/features/games/GameMenu.jsx:240` |
+| `fc_debug_legacy_ai` | 3 | `src/engines/exam/examAiHydrator.js:509`, `src/features/games/GameMenu.jsx:66`, `src/features/games/GameMenu.jsx:240` |
 | `fc_fallback_history` | 1 | `src/utils/fallbackHistoryUtils.js:36` |
-| `fc_fillblank_config` | 1 | `src/features/games/fillblank/FillBlankSetup.jsx:24` |
+| `fc_fillblank_config` | 1 | `src/features/games/fillblank/FillBlankSetup.jsx:38` |
 | `fc_gemini_api_key` | 16 | `src/components/common/Controls.jsx:234`, `src/components/modals/ApiKeyModal.jsx:119`, `src/components/modals/notebook/notebookUtils.js:420` |
 | `fc_global_api_pause` | 2 | `src/services/gemini/apiLockQueue.js:319`, `src/services/gemini/apiLockQueue.js:331` |
 | `fc_global_retry_bag_vi` | 1 | `src/hooks/useCoreState.js:675` |

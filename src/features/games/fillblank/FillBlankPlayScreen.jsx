@@ -1,22 +1,25 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/FillBlankPlayScreen.jsx
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Màn hình Chơi Điền Từ
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 18:42 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 06:28 (GMT+7)
 // NHIỆM VỤ: Màn hình chơi chính trò chơi Điền Từ (`FillBlankPlayScreen`,
 //           < 650 dòng, 1/1 named export, 0 export default thừa):
 //           1. Đấu nối `GameResultFooter` & `SourceAndAmmoBadges` (Phanh AI
 //              `Option A` xám mờ + `Chờ AI (Xs)` trên cả `Tiếp theo` & `Bỏ qua`,
 //              trạng thái `Đang nạp AI...` / `Đang tạo đạn AI...` và nhãn Cứu hộ
 //              2 tầng `Bộ thẻ (Tạm)` vs `Kho dự phòng`).
-//           2. Nâng cấp Ver 1.1 (Hệ thống `Low / Middle / High` & Giáo trình):
-//              - Hiển thị pill nhỏ gọn `LOW` / `MID` / `HIGH` (bảng màu tĩnh
-//                chống Tailwind JIT purge) trên thanh Header khi bật AI.
-//              - Hiển thị badge `[Tên chuyên đề]` ngay cạnh `✨ Giải thích ngữ pháp`
-//                CHỈ sau khi chốt đáp án (`isResultState === true`, ẩn trên câu
-//                cứu hộ để không lộ đề trước khi làm bài & Zero Breaking Changes).
-//           3. Bảo toàn 100% hợp đồng Props từ `FillBlankGame.jsx`, Hell Mode,
-//              placeholder động EN/ZH, Anti-Cheat Bookmark lock, IME Guard & A11y.
+//           2. Hiển thị pill `LOW` / `MID` / `HIGH` (bảng màu tĩnh chống JIT
+//              purge) trên Header khi bật AI & gắn badge `[Tên chuyên đề]` cạnh
+//              `✨ Giải thích ngữ pháp` CHỈ sau khi chốt đáp án.
+//           3. Nâng cấp Ver 1.2 (Luật Số lượt thử 2 / 2 / 1 theo report3.md):
+//              - Tính chuẩn `maxAttempts` từ `config?.maxAttempts` (mặc định `1`
+//                cho Địa Ngục, `2` cho Dễ / Khó) thay thế hoàn toàn mốc cứng `3`.
+//              - Hiển thị cảnh báo sắc nét `⚡ Địa Ngục: Bạn chỉ có 1 lượt thử
+//                duy nhất! Bấm Enter để chốt.` ở Hell Mode và `Bạn còn X/2 lượt
+//                thử` (nhấn màu cam khi còn lượt cuối) ở chế độ Dễ / Khó.
+//              - Bổ sung nhãn `ĐỊA NGỤC • 1 LƯỢT` và placeholder song ngữ EN/ZH
+//                rõ ràng cho Hell Mode, bảo toàn 100% Props, IME Guard & A11y.
 // ============================================================================
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
@@ -204,6 +207,15 @@ export const FillBlankPlayScreen = ({
   const isResultState = checkStatus === 'correct' || checkStatus === 'wrong';
   const isHellMode = config?.difficulty === 'hell';
   const isHintDisabled = config?.difficulty === 'hard' || isHellMode;
+  const rawMaxAttempts = Number(config?.maxAttempts);
+  const maxAttempts =
+    Number.isFinite(rawMaxAttempts) && rawMaxAttempts >= 1
+      ? Math.floor(rawMaxAttempts)
+      : isHellMode
+        ? 1
+        : 2;
+  const remainingAttempts = Math.max(0, maxAttempts - (Number(attempts) || 0));
+
   const isAiActiveMode = Boolean(
     config?.sourceMode === 'ai_pure' ||
       config?.aiMode ||
@@ -361,7 +373,9 @@ export const FillBlankPlayScreen = ({
   }, [currentQuestion]);
 
   const inputPlaceholder = isHellMode
-    ? 'ĐỊA NGỤC: Gõ đáp án...'
+    ? isZhLang
+      ? 'ĐỊA NGỤC (1 lượt): Gõ chữ Hán / Pinyin...'
+      : 'ĐỊA NGỤC (1 lượt): Gõ đáp án...'
     : isZhLang
       ? 'Gõ chữ Hán hoặc Pinyin (VD: xiangzi)...'
       : 'Gõ đáp án Tiếng Anh...';
@@ -650,8 +664,8 @@ export const FillBlankPlayScreen = ({
           </div>
 
           {isHellMode && (
-            <div className="text-[10px] font-bold text-purple-100 bg-purple-600 border border-purple-800 px-2 py-1 rounded hidden sm:flex items-center gap-1 animate-pulse shadow-sm">
-              <Icons.Zap size={12} /> ĐỊA NGỤC
+            <div className="text-[10px] font-bold text-purple-100 bg-purple-600 border border-purple-800 px-2 py-1 rounded hidden sm:flex items-center gap-1 animate-pulse shadow-sm whitespace-nowrap">
+              <Icons.Zap size={12} /> ĐỊA NGỤC • 1 LƯỢT
             </div>
           )}
 
@@ -895,14 +909,21 @@ export const FillBlankPlayScreen = ({
             </button>
           </div>
 
+          {/* Thông báo số lượt thử chuẩn 2 / 2 / 1 (Cảnh báo Sudden Death cho Địa Ngục) */}
           {!isResultState && (
             <p
               className={
-                'text-xs text-center font-medium mt-3 sm:mt-4 ' +
-                (isHellMode ? 'text-purple-400' : 'text-gray-400')
+                'text-xs text-center mt-3 sm:mt-4 ' +
+                (isHellMode || maxAttempts === 1
+                  ? 'text-purple-600 font-bold'
+                  : remainingAttempts <= 1
+                    ? 'text-orange-500 font-semibold'
+                    : 'text-gray-400 font-medium')
               }
             >
-              Bạn có {Math.max(0, 3 - attempts)} lượt thử. Bấm Enter để kiểm tra.
+              {isHellMode || maxAttempts === 1
+                ? '⚡ Địa Ngục: Bạn chỉ có 1 lượt thử duy nhất! Bấm Enter để chốt.'
+                : `Bạn còn ${remainingAttempts}/${maxAttempts} lượt thử. Bấm Enter để kiểm tra.`}
             </p>
           )}
 
@@ -928,7 +949,11 @@ export const FillBlankPlayScreen = ({
                   ) : (
                     <Icons.X size={22} />
                   )}
-                  {checkStatus === 'correct' ? 'CHÍNH XÁC!' : 'HẾT LƯỢT!'}
+                  {checkStatus === 'correct'
+                    ? 'CHÍNH XÁC!'
+                    : isHellMode
+                      ? 'SAI RỒI!'
+                      : 'HẾT LƯỢT!'}
                 </div>
 
                 {typeof onPlay === 'function' && completedSentence && (

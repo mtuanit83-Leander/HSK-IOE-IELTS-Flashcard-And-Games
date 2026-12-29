@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/fillBlankUtils.js
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Pure JS Utilities
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 18:29 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 06:13 (GMT+7)
 // NHIỆM VỤ: Bộ tiện ích Pure JS chuyên biệt cho trò chơi Điền Từ (Fill in the
 //           Blank — 0 React, 0 DOM, 0 export default thừa, sạch Knip/tsc/Radar):
 //           1. Chuẩn hóa ngôn ngữ EN/ZH (`toSafeLang`), khóa NFC O(1) bỏ dấu
@@ -19,20 +19,14 @@
 //              (`buildFillBlankMistakeCard`) và dữ liệu Thu hoạch AI đủ 12 cột
 //              Excel (`buildFillBlankHarvestPayload`).
 //           4. Hợp nhất cấu hình ưu tiên `savedState.config` bảo toàn Hell Mode
-//              (`<= 15s`, `x3` điểm) + Array Armor `normalizeLevelAndTopic(..., safeLang)`
-//              (`resolveFillBlankConfig`), vá Soft-Lock `wrong_retry` giữ chuẩn
-//              `'idle' | 'correct' | 'wrong'` (`sanitizeFillBlankStatusForSave`)
-//              và khiên chống `SyntheticEvent` (`resolveFinalStatsOverride`).
-//           Nâng cấp Ver 1.1 (Hệ thống Low/Middle/High & Giáo trình Ngữ pháp):
-//           - Chuẩn hóa `contentTier` (`'low' | 'middle' | 'high'`, mặc định `'middle'`)
-//             và `grammarFocusId` (`'auto'` hoặc mã chuyên đề cố định) trong
-//             `resolveFillBlankConfig` (ưu tiên `savedState.config` khi Resume).
-//           - Bảo toàn sạch metadata sư phạm (`grammarTopicId`, `grammarLabel`,
-//             `contentTier`, `contentTierLabel`, `sentenceForm`) qua
-//             `normalizeFillBlankQuestion`.
-//           - Tự động ghi `grammarLabel` (kèm bậc `Tier: LOW/MIDDLE/HIGH`) vào
-//             cột `grammar_type` khi thu hoạch Excel (`buildFillBlankHarvestPayload`)
-//             và gắn `grammarLabel` vào tags thẻ Sổ Lỗi Sai nếu có.
+//              (`<= 15s`, `x3` điểm), `contentTier` (`low`/`middle`/`high`),
+//              `grammarFocusId` & Array Armor (`resolveFillBlankConfig`), vá
+//              Soft-Lock `wrong_retry` (`sanitizeFillBlankStatusForSave`) và khiên
+//              chống `SyntheticEvent` (`resolveFinalStatsOverride`).
+//           Nâng cấp Ver 1.2 (Luật Số lượt thử 2 / 2 / 1 theo report3.md):
+//           - Bổ sung tính trường `maxAttempts: isHellMode ? 1 : 2` ngay trong
+//             `resolveFillBlankConfig` (Dễ: 2 lượt, Khó: 2 lượt, Địa Ngục: 1
+//             lượt duy nhất Sudden Death), đồng bộ 1:1 giữa chơi mới & Resume.
 //           - Bảo toàn 100% 16/16 named exports gốc (0 export thừa Knip, 0 tsc).
 // ============================================================================
 
@@ -82,6 +76,7 @@ import { normalizeLevelAndTopic } from '../common/gameHelpers.js';
  *   sourceMode: 'card' | 'ai_pure',
  *   difficulty: string,
  *   isHellMode: boolean,
+ *   maxAttempts: number,
  *   contentTier: FillBlankContentTier,
  *   grammarFocusId: string,
  *   aiChallenge: boolean,
@@ -733,16 +728,17 @@ export const buildFillBlankHarvestPayload = (question, ctx = {}) => {
 };
 
 // ============================================================================
-// 4. HỢP NHẤT CẤU HÌNH (HELL MODE + CONTENT TIER + GRAMMAR FOCUS + ARRAY ARMOR)
+// 4. HỢP NHẤT CẤU HÌNH (HELL MODE + MAX ATTEMPTS 2/2/1 + CONTENT TIER + FOCUS)
 // ============================================================================
 
 /**
  * Hợp nhất cấu hình Điền Từ theo thứ tự ưu tiên chuẩn:
  * `savedState.config` -> `config` -> props phẳng -> mặc định an toàn.
- * Bảo toàn 100% chế độ Địa ngục (`difficulty === 'hell'` -> `<= 15s`, `x3` điểm),
- * bậc độ sâu kiến thức (`contentTier`: `low` / `middle` / `high`),
- * chuyên đề ngữ pháp cố định (`grammarFocusId`: `'auto'` hoặc ID chuyên đề)
- * khi Resume và chuẩn hóa Array Armor qua `normalizeLevelAndTopic(..., safeLang)`.
+ * Bảo toàn 100% chế độ Địa ngục (`difficulty === 'hell'` -> `<= 15s`, `x3` điểm,
+ * `maxAttempts = 1` Sudden Death; `easy`/`hard` -> `maxAttempts = 2`), bậc độ
+ * sâu kiến thức (`contentTier`: `low` / `middle` / `high`), chuyên đề ngữ pháp
+ * cố định (`grammarFocusId`: `'auto'` hoặc ID chuyên đề) khi Resume và chuẩn hóa
+ * Array Armor qua `normalizeLevelAndTopic(..., safeLang)`.
  *
  * @param {{
  *   savedState?: Record<string, any> | null,
@@ -794,10 +790,12 @@ export const resolveFillBlankConfig = (params = {}) => {
   /** @type {'vocab' | 'sentence'} */
   const dataMode = rawDataMode === 'sentence' ? 'sentence' : 'vocab';
 
-  const difficulty = String(
-    resumeCfg.difficulty ?? incomingCfg.difficulty ?? 'normal'
-  );
+  const difficulty =
+    String(resumeCfg.difficulty ?? incomingCfg.difficulty ?? 'normal')
+      .trim()
+      .toLowerCase() || 'normal';
   const isHellMode = difficulty === 'hell';
+  const maxAttempts = isHellMode ? 1 : 2;
 
   const contentTier = normalizeContentTier(
     resumeCfg.contentTier ?? incomingCfg.contentTier
@@ -847,6 +845,7 @@ export const resolveFillBlankConfig = (params = {}) => {
     sourceMode,
     difficulty,
     isHellMode,
+    maxAttempts,
     contentTier,
     grammarFocusId,
     aiChallenge,

@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/useFillBlankLogic.js
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Sub-Hook Điều phối Điền Từ
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 18:38 (GMT+7)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 06:26 (GMT+7)
 // NHIỆM VỤ: Sub-Hook điều khiển toàn bộ vòng đời trò chơi Điền Từ (Fill in the
 //           Blank — 1/1 named export, 0 export default thừa, < 650 dòng, sạch
 //           Knip / tsc / Radar):
@@ -15,14 +15,15 @@
 //                khi vẫn còn thời gian làm nguội AI (`aiCooldownUntilRef > Date.now()`).
 //           3. Cách ly tuyệt đối đạn cứu hộ (`_isRescued`) khỏi `globalRetryBag`
 //              trên mọi cổng (sai/skip/timeout, Back, `beforeunload`, `unmount_exit`).
-//           4. Nâng cấp Ver 1.2 (Đường ống `contentTier` & `grammarFocusId`):
-//              - Khôi phục tự động `contentTier` (`'low' | 'middle' | 'high'`) và
-//                `grammarFocusId` (`'auto'` hoặc mã chuyên đề cố định) từ
-//                `savedState.config` thông qua `resolveFillBlankConfig (Ver 1.1)`.
-//              - Lưu tường minh `contentTier` & `grammarFocusId` vào `config` của
-//                `buildSessionSnapshot` khi AutoSave / Back / `beforeunload` để
-//                bảo toàn 100% bậc độ sâu & chuyên đề đang ghim khi Resume.
-//              - Giữ nguyên đủ 26 thuộc tính trả về (25 gốc + `isQueueFetching`).
+//           4. Nâng cấp Ver 1.3 (Luật Số lượt thử 2 / 2 / 1 theo report3.md):
+//              - Thay toàn bộ hằng số cứng `3` lượt bằng `maxAttempts` từ
+//                `resolveFillBlankConfig (Ver 1.2)`: Dễ (`2` lượt), Khó (`2` lượt),
+//                Địa Ngục (`1` lượt duy nhất Sudden Death — gõ sai phát đầu chốt
+//                thua tức thì, không vào nhịp rung `wrong_retry` 1000ms).
+//              - Kẹp an toàn `savedFillBlank.attempts` trong `[0, maxAttempts - 1]`
+//                khi Resume phiên lưu cũ (chống kẹt trạng thái từ mốc 3 lượt cũ).
+//              - Bảo toàn trọn vẹn đường ống `contentTier` + `grammarFocusId`
+//                khi AutoSave / Resume và đủ 26 thuộc tính trả về.
 // ============================================================================
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -64,8 +65,8 @@ import {
 
 /**
  * Sub-Hook quản lý toàn bộ state, hàng đợi AI tinh khiết, phanh làm nguội Option A,
- * chấm điểm EN/ZH + Pinyin 1-1, chế độ Địa ngục (Hell Mode), bậc kiến thức
- * `contentTier`, chuyên đề `grammarFocusId` và tự lưu cho Điền Từ.
+ * chấm điểm EN/ZH + Pinyin 1-1, luật số lượt thử 2/2/1 (Sudden Death cho Địa Ngục),
+ * bậc kiến thức `contentTier`, chuyên đề `grammarFocusId` và tự lưu cho Điền Từ.
  *
  * @param {Array<Record<string, any>>} [cards=[]]
  * @param {Record<string, any>} [config={}]
@@ -86,7 +87,8 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       ? savedState.fillBlankState
       : null;
 
-  // Hợp nhất cấu hình ưu tiên `savedState.config` bảo toàn Hell Mode, contentTier, grammarFocusId & Array Armor
+  // Hợp nhất cấu hình ưu tiên `savedState.config` bảo toàn Hell Mode, maxAttempts (2/2/1),
+  // contentTier, grammarFocusId & Array Armor
   const resolved = resolveFillBlankConfig({
     savedState,
     config: cfg,
@@ -98,6 +100,8 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   });
 
   const { sourceMode, effectiveAiMode, timerMode, effectiveTimeLimit } = resolved;
+  const resolvedMaxAttempts =
+    Number(resolved.maxAttempts) || (resolved.isHellMode ? 1 : 2);
   const isPaused = Boolean(cfg.isPaused);
   const globalRetryBag = cfg.globalRetryBag || null;
 
@@ -135,9 +139,12 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
         ? sanitizeFillBlankStatusForSave(savedFillBlank?.checkStatus)
         : 'idle')
   );
-  const [attempts, setAttempts] = useState(() =>
-    hasRestorableActiveQuestion ? Number(savedFillBlank?.attempts) || 0 : 0
-  );
+  // Kẹp an toàn `savedFillBlank.attempts` trong [0, maxAttempts - 1] khi Resume phiên cũ
+  const [attempts, setAttempts] = useState(() => {
+    if (!hasRestorableActiveQuestion) return 0;
+    const rawSavedAttempts = Math.max(0, Number(savedFillBlank?.attempts) || 0);
+    return Math.min(rawSavedAttempts, Math.max(0, resolvedMaxAttempts - 1));
+  });
   const [score, setScore] = useState(() =>
     savedFillBlank ? Number(savedFillBlank.score) || 0 : 0
   );
@@ -184,6 +191,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   configRef.current = {
     ...cfg,
     ...resolved,
+    maxAttempts: resolvedMaxAttempts,
     lang: safeLang,
     safeLang,
     apiKey: String(cfg.apiKey || ''),
@@ -888,7 +896,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   }, []);
 
   // ==========================================================================
-  // 6. TƯƠNG TÁC NGƯỜI DÙNG (CHẤM ĐIỂM, BỎ QUA, HẾT GIỜ, THOÁT, KẾT THÚC)
+  // 6. TƯƠNG TÁC NGƯỜI DÙNG (CHẤM ĐIỂM 2/2/1, BỎ QUA, HẾT GIỜ, THOÁT, KẾT THÚC)
   // ==========================================================================
   const settleQuestionAsWrong = useCallback(
     /** @param {string} toastMsg */
@@ -897,17 +905,21 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       const curQ = cur?.currentQuestion;
       if (!curQ) return;
 
+      const curCfg = configRef.current;
+      const maxAttempts =
+        Number(curCfg?.maxAttempts) || (curCfg?.isHellMode ? 1 : 2);
+
       clearRetryResetTimer();
       localPushToRetryBag(curQ);
       const nextWrong = (Number(cur.wrongCount) || 0) + 1;
 
       cur.combo = 1;
-      cur.attempts = 3;
+      cur.attempts = maxAttempts;
       cur.checkStatus = 'wrong';
       cur.wrongCount = nextWrong;
 
       setCombo(1);
-      setAttempts(3);
+      setAttempts(maxAttempts);
       setCheckStatus('wrong');
       setWrongCount(nextWrong);
 
@@ -943,6 +955,8 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     if (!trimmedInput) return;
 
     const curCfg = configRef.current;
+    const maxAttempts =
+      Number(curCfg?.maxAttempts) || (curCfg?.isHellMode ? 1 : 2);
     const evaluation = evaluateFillBlankAnswer(trimmedInput, curQ, curCfg.safeLang);
     const curAttempts = Number(cur.attempts) || 0;
     const curCombo = Math.max(1, Number(cur.combo) || 1);
@@ -994,16 +1008,23 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     setCombo(1);
     setScore(nextScore);
 
-    if (newAttempts >= 3) {
-      settleQuestionAsWrong('Đã hết lượt! Xem đáp án nhé.');
+    // Chế độ Địa Ngục (maxAttempts = 1): gõ sai lượt đầu chốt thua tức thì (Sudden Death)
+    // Chế độ Dễ / Khó (maxAttempts = 2): gõ sai lượt thứ 2 chốt thua
+    if (newAttempts >= maxAttempts) {
+      settleQuestionAsWrong(
+        curCfg.isHellMode
+          ? 'Sai rồi! Địa Ngục chỉ có 1 lượt thử (-15 điểm).'
+          : 'Đã hết lượt! Xem đáp án nhé.'
+      );
       return;
     }
 
     clearRetryResetTimer();
     cur.checkStatus = 'wrong_retry';
     setCheckStatus('wrong_retry');
+    const remainAttempts = Math.max(1, maxAttempts - newAttempts);
     safeShowToast(
-      curCfg.isHellMode ? 'Sai rồi! Trừ 15 điểm!' : 'Chưa đúng, hãy thử lại!',
+      `Chưa đúng! Bạn còn ${remainAttempts} lượt thử.`,
       'warning'
     );
     scheduleAutoSave({}, 150);
