@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/utils/fallbackHistoryUtils.js
 // NGUỒN GỐC: Tầng 2 (Utils) — Động cơ Cứu hộ 2 Tầng Không Lặp Dùng Chung
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 23:02 (GMT+7)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 17:26 (GMT+7)
 // NHIỆM VỤ: Single Source of Truth cho cơ chế Cứu hộ 2 Tầng Ngẫu nhiên Không Lặp
 //           Có Lưu Lịch sử áp dụng thống nhất cho toàn bộ 10/10 Mini-Games khi
 //           băng đạn AI bằng 0 (`ammo === 0`):
@@ -20,8 +20,10 @@
 //              - Chỉ reset lặp lại khi đã đi hết 100% 1 lượt, có Boundary
 //                Anti-Repeat chống lặp liền kề giữa cuối vòng cũ và đầu vòng mới,
 //                và hỗ trợ rút nhiều thẻ không sót/không trùng (Match/OddOneOut).
-//           3. Giữ sạch 100% Cycle-free DAG Tầng 2 (chỉ import `./helpers.js`),
-//              0 React, 0 DOM, 0 `export default` thừa, sạch `tsc` / `Knip` / Radar.
+//           3. Nâng cấp Ver 1.1 (Chốt sạch Knip 0 cảnh báo mới):
+//              - Chuyển hàm nội bộ `buildFallbackBucketKey` sang phạm vi private;
+//                bảo toàn 5/5 named exports đang sử dụng, sạch Cycle-free DAG
+//                Tầng 2, 0 React, 0 DOM, 0 `export default` thừa, sạch `tsc`/Radar.
 // ============================================================================
 
 import {
@@ -193,7 +195,7 @@ export const buildFallbackItemKey = (item, keyExtractor = null) => {
  * @param {string} [scope='']
  * @returns {string}
  */
-export const buildFallbackBucketKey = (tier, gameType, lang, scope = '') => {
+const buildFallbackBucketKey = (tier, gameType, lang, scope = '') => {
   const safeTier = tier === 'deck' ? 'deck' : 'rescue';
   const safeGame =
     String(gameType || 'game')

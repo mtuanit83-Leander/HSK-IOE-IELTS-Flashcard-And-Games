@@ -1,8 +1,8 @@
 # BÁO CÁO RADAR RÀ SOÁT TOÀN ỨNG DỤNG FLASHCARD-3D
 
-* **Thời điểm quét:** 21/12/2026 - 00:22:43
-* **Phạm vi quét:** `173` tệp mã nguồn trong `src/`
-* **Thời gian thực thi:** `483 ms`
+* **Thời điểm quét:** 29/12/2026 - 17:27:46
+* **Phạm vi quét:** `176` tệp mã nguồn trong `src/`
+* **Thời gian thực thi:** `385 ms`
 
 ---
 
@@ -35,16 +35,17 @@ Các khóa dưới đây chưa có trong danh mục chuẩn `CANONICAL_FC_KEYS` 
 | `fc_current_level_vi` | 1 | `src/hooks/useCoreState.js:653` |
 | `fc_current_topic_vi` | 1 | `src/hooks/useCoreState.js:654` |
 | `fc_data_vi` | 1 | `src/hooks/useCoreState.js:652` |
-| `fc_debug_legacy_ai` | 3 | `src/engines/exam/examAiHydrator.js:300`, `src/features/games/GameMenu.jsx:66`, `src/features/games/GameMenu.jsx:240` |
-| `fc_fillblank_config` | 1 | `src/features/games/FillBlankUI.jsx:23` |
+| `fc_debug_legacy_ai` | 3 | `src/engines/exam/examAiHydrator.js:432`, `src/features/games/GameMenu.jsx:66`, `src/features/games/GameMenu.jsx:240` |
+| `fc_fallback_history` | 1 | `src/utils/fallbackHistoryUtils.js:36` |
+| `fc_fillblank_config` | 1 | `src/features/games/fillblank/FillBlankSetup.jsx:24` |
 | `fc_gemini_api_key` | 16 | `src/components/common/Controls.jsx:234`, `src/components/modals/ApiKeyModal.jsx:119`, `src/components/modals/notebook/notebookUtils.js:420` |
 | `fc_global_api_pause` | 2 | `src/services/gemini/apiLockQueue.js:319`, `src/services/gemini/apiLockQueue.js:331` |
 | `fc_global_retry_bag_vi` | 1 | `src/hooks/useCoreState.js:675` |
 | `fc_imagequiz_config` | 2 | `src/features/games/ImageQuizUI.jsx:247`, `src/features/games/ImageQuizUI.jsx:285` |
 | `fc_incorrect_list_vi` | 1 | `src/hooks/useCoreState.js:673` |
-| `fc_is_auto_cascade` | 3 | `src/components/modals/ApiKeyModal.jsx:323`, `src/components/modals/ApiKeyModal.jsx:497`, `src/services/geminiApi.js:142` |
-| `fc_is_premium_key` | 3 | `src/components/modals/ApiKeyModal.jsx:322`, `src/components/modals/ApiKeyModal.jsx:485`, `src/services/geminiApi.js:143` |
-| `fc_key_pointer` | 2 | `src/services/geminiApi.js:136`, `src/services/geminiApi.js:407` |
+| `fc_is_auto_cascade` | 3 | `src/components/modals/ApiKeyModal.jsx:323`, `src/components/modals/ApiKeyModal.jsx:497`, `src/services/geminiApi.js:156` |
+| `fc_is_premium_key` | 3 | `src/components/modals/ApiKeyModal.jsx:322`, `src/components/modals/ApiKeyModal.jsx:485`, `src/services/geminiApi.js:157` |
+| `fc_key_pointer` | 2 | `src/services/geminiApi.js:150`, `src/services/geminiApi.js:428` |
 | `fc_listening_config` | 2 | `src/features/games/ListeningUI.jsx:267`, `src/features/games/ListeningUI.jsx:326` |
 | `fc_master_data_vi_sentence` | 1 | `src/hooks/useCoreState.js:656` |
 | `fc_master_data_vi_vocab` | 1 | `src/hooks/useCoreState.js:655` |

@@ -1,21 +1,23 @@
 // ============================================================================
 // FILE: src/engines/exam/examLanguageGuard.js
 // NGUỒN GỐC: Tầng 3 (Engines/Exam) — Kiểm định Ngôn ngữ, Array Armor & Cấu trúc
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 05:54 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 17:24 (GMT+7)
 // NHIỆM VỤ: Mô-đun kiểm định ngôn ngữ, Array Armor (Level/Topic), gộp lịch sử
 //           chống lặp, ghi nhận Token an toàn (R05 = 0), dựng ảnh sạch EN/ZH,
 //           đục lỗ Cloze đa ngôn ngữ, Trạm Kiểm định & Tự phục hồi Chiều Đáp án
 //           3 Tín hiệu (Normal/Reverse), Trạm Kiểm định Cấu trúc thống nhất và
 //           tạo biến dạng an toàn SpotMistake ngoại tuyến.
-//           Nâng cấp Ver 1.1 (Phân tầng FillBlank Distractors & Đóng Nợ #28):
-//           1. Phân tầng bộ cứu hộ `ensureFillBlankDistractors(..., level)` theo
-//              đủ 9 cấp độ CEFR / HSK 3.0 (Level 1-4 dùng từ vựng/giới từ cơ bản
-//              đúng cấp độ, chấm dứt việc nhét cứng `however/although` mức B1-B2
-//              vào bài tập cấp nhỏ; tương thích ngược 4 tham số cũ).
-//           2. Tinh gọn bố cục sạch dưới trần `< 650` dòng (đóng dứt điểm Nợ #28
-//              từ `1.124` dòng), bảo toàn 100% 12 named exports, 0 `export default`
-//              thừa, sạch `0` lỗi `tsc` / `Knip` / Radar.
+//           Nâng cấp Ver 1.2 (Vá thứ tự ưu tiên giới từ & empty-deck trên
+//           `ensureFillBlankDistractors` — chốt xanh 114/114 Vitest):
+//           1. Khi `targetLang === 'en'` và `targetWord` là giới từ cơ bản
+//              (`EN_BASIC_PREPOSITIONS`), ưu tiên bù ngay các giới từ cùng từ loại
+//              sau `rawDistractors` trước khi rơi sang nguồn ngoại tuyến.
+//           2. Chỉ gọi `offline_generateOptions` / `OfflineDistractorEngine`
+//              khi `localDeck` thực sự có thẻ (`localDeck.length > 0`); khi deck
+//              rỗng rơi thẳng xuống `pickTieredEmergencyDistractors` chuẩn 9 cấp.
+//           3. Giữ gọn `< 650` dòng (đóng Nợ #28), bảo toàn 12/12 named exports,
+//              0 `export default` thừa, sạch `0` lỗi `tsc` / `Knip` / Radar.
 // ============================================================================
 
 import { AiMemoryManager } from '../../utils/memoryManager.js';
@@ -404,8 +406,8 @@ export const applyClozeBlank = (rawSentence, rawTargetWord) => {
 
 /**
  * Bù & làm sạch mảng `distractors` cho FillBlank (khử trùng NFC, loại bỏ `targetWord`,
- * luôn đủ 3 nhiễu và phân tầng cứu hộ theo đúng cấp độ CEFR / HSK 3.0 — không nhét
- * `however`/`although` vào bài tập Level 1-4).
+ * luôn đủ 3 nhiễu và phân tầng cứu hộ theo đúng cấp độ CEFR / HSK 3.0 — ưu tiên giới từ
+ * cùng từ loại cho `EN_BASIC_PREPOSITIONS` và không nhét `however`/`although` vào Level 1-4).
  *
  * @param {any} rawDistractors
  * @param {string} targetWord
@@ -445,7 +447,27 @@ export const ensureFillBlankDistractors = (
     rawDistractors.forEach(pushCandidate);
   }
 
-  if (cleanList.length < 3 && targetWord && safeAlgo?.OptionsEngine?.offline_generateOptions) {
+  const levelNum = resolveGuardLevelNumber(level, targetLang);
+  const emergency = pickTieredEmergencyDistractors(targetLang, levelNum, targetWord);
+  const isEnBasicPrep =
+    targetLang === 'en' &&
+    EN_BASIC_PREPOSITIONS.has(String(targetWord || '').trim().toLowerCase());
+
+  // 1. Với bài tập giới từ Tiếng Anh cơ bản: ưu tiên cấp ngay giới từ cùng từ loại
+  if (cleanList.length < 3 && isEnBasicPrep) {
+    for (let i = 0; i < emergency.length && cleanList.length < 3; i += 1) {
+      pushCandidate(emergency[i]);
+    }
+  }
+
+  // 2. Chỉ sinh nhiễu từ bộ thẻ ngoại tuyến khi `localDeck` thực sự có dữ liệu
+  const hasLocalDeck = Array.isArray(localDeck) && localDeck.length > 0;
+  if (
+    cleanList.length < 3 &&
+    hasLocalDeck &&
+    targetWord &&
+    safeAlgo?.OptionsEngine?.offline_generateOptions
+  ) {
     try {
       const extra = safeAlgo.OptionsEngine.offline_generateOptions(
         targetWord,
@@ -461,7 +483,12 @@ export const ensureFillBlankDistractors = (
     }
   }
 
-  if (cleanList.length < 3 && safeOfflineDist?.generate && targetWord) {
+  if (
+    cleanList.length < 3 &&
+    hasLocalDeck &&
+    safeOfflineDist?.generate &&
+    targetWord
+  ) {
     try {
       const extra2 = safeOfflineDist.generate(targetWord, localDeck, targetLang, 'def');
       if (Array.isArray(extra2)) extra2.forEach(pushCandidate);
@@ -470,8 +497,7 @@ export const ensureFillBlankDistractors = (
     }
   }
 
-  const levelNum = resolveGuardLevelNumber(level, targetLang);
-  const emergency = pickTieredEmergencyDistractors(targetLang, levelNum, targetWord);
+  // 3. Chốt chặn phân tầng chuẩn 9 cấp CEFR / HSK 3.0 (chạy thẳng khi `localDeck` rỗng)
   for (let i = 0; i < emergency.length && cleanList.length < 3; i += 1) {
     pushCandidate(emergency[i]);
   }
