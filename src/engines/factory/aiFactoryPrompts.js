@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/engines/factory/aiFactoryPrompts.js
 // NGUỒN GỐC: Tầng 3 (Engines/Factory) — Giải phẫu & Nâng cấp src/engines/aiFactory.js
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 00:31 (GMT+7)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 15:20 (GMT+7)
 // NHIỆM VỤ: Bộ dựng System Prompt cho 3 Lò đúc AI 1-Shot (`base_card`, `matrix`,
 //           `context`) trong cụm `src/engines/factory/*`:
 //           1. Bảo toàn 100% ma trận sư phạm CEFR/HSK, Array Armor cấp độ/chủ đề,
@@ -10,16 +10,19 @@
 //           2. Bảo toàn nâng cấp Trắc Nghiệm AI Thuần (`vocab_mcq` & `grammar_mcq`):
 //              khóa ngôn ngữ 2 chiều, `Same-Arity`, chống đồng nghĩa 2 chiều,
 //              cân bằng hình thái/độ dài ±25%/đại từ/dấu câu và `hardMode`.
-//           3. Bảo toàn Ver 1.1: Xóa neo cứng `'B1'`/`'HSK 3'` (gắn `${cefrLevel}`),
+//           3. Bảo toàn gắn nhãn cấp độ `${cefrLevel}` (không neo cứng 'B1'/'HSK 3'),
 //              bắt buộc đủ `distractors` + `explanation` Tiếng Việt cho `fill_blank`.
-//           4. Nâng cấp Ver 1.2 (Tường lửa Sư phạm Lớp 1 trên System Prompt chung
-//              cho nhánh `fill_blank` theo report3.md):
-//              - Blind-Hint Self-Check: Câu ngoại ngữ tự thân phải đủ mỏ neo để
-//                đơn nghiệm 100% ngay cả khi CHE ĐI bản dịch Tiếng Việt (`hint`)
-//                và không có tranh minh họa.
-//              - Cấm cặp đồng nghĩa EN/ZH, Casing Parity đầu câu (EN) & cấm Pinyin (ZH).
-//              - Chuẩn gõ phím: cấm ký tự `Ø`, chuỗi rỗng và dấu câu rìa trong `targetWord`.
-//              - Khuôn mẫu Giải thích 3 bước chống lời giải thích bào chữa hậu nghiệm.
+//           4. Nâng cấp Ver 1.3 (Cô lập Tuyệt đối EN / ZH, Diệt 3 Xung đột nội bộ
+//              `fill_blank` & Nén gọn Input Token theo report2.md):
+//              - Cô lập tuyệt đối đường ống EN / ZH trong Tường lửa Sư phạm Lớp 1:
+//                xóa sạch ví dụ chữ Hán ("小猫在桌子___睡觉") khỏi prompt EN và xóa
+//                ví dụ Tiếng Anh ("The cat is ___ the table.") khỏi prompt ZH.
+//              - Diệt 3 xung đột nội bộ `fill_blank`: tách nhánh `QUY TẮC ĐỊNH DẠNG`
+//                riêng (không ép `options` là câu hoàn chỉnh khi `dataMode='sentence'`),
+//                gỡ `getMicroTierClozeRule` mâu thuẫn `[__________]` và `in/on/under`.
+//              - Nén gọn phần lặp chữ với `grammarSyllabusEngine.js (Ver 1.2)` trong
+//                khi vẫn bảo toàn đầy đủ Blind-Hint, Casing Parity, Luật Cực Tính &
+//                Khuôn mẫu Giải thích 3 bước.
 //           (1 named export sạch Knip & tsc, 0 export default thừa, Cycle-free DAG).
 // ============================================================================
 
@@ -259,8 +262,8 @@ const buildMcqAntiLeakSection = ({
 };
 
 /**
- * Dựng Tường lửa Sư phạm Lớp 1 dùng chung cho nhánh `fill_blank` trong System Prompt
- * (Blind-Hint Self-Check, Cấm Đồng Nghĩa, Casing Parity, Chuẩn gõ phím & Giải thích 3 bước).
+ * Dựng Tường lửa Sư phạm Lớp 1 cô lập tuyệt đối theo ngôn ngữ (0 chữ Hán trong EN,
+ * 0 ví dụ Tiếng Anh trong ZH) và nén gọn Token tránh lặp với `grammarSyllabusEngine.js`.
  *
  * @param {{ safeLang: 'en' | 'zh', targetLangName: string, cefrLevel: string }} ctx
  * @returns {string}
@@ -271,21 +274,19 @@ const buildFillBlankPedagogyFirewallSection = ({
   cefrLevel
 }) => {
   const isZh = safeLang === 'zh';
-  let section = `\n[TƯỜNG LỬA SƯ PHẠM LỚP 1 — CHUẨN ĐƠN NGHIỆM CHO FILL_BLANK]:\n`;
-  section += `- BLIND-HINT SELF-CHECK (ĐỘC LẬP BẢN DỊCH): Tự kiểm tra bằng cách CHE ĐI 'hint' Tiếng Việt và giả định KHÔNG CÓ tranh minh họa. Câu ${targetLangName} tự thân PHẢI chứa đủ mỏ neo (ngữ pháp, dấu hiệu thời gian, vật lý/không gian bất biến, tiền ngữ giới tính/số lượng hoặc logic 2 vế) để chỉ có DUY NHẤT 1 đáp án đúng trong 4 phương án {targetWord + 3 distractors}. TUYỆT ĐỐI CẤM tạo câu may rủi đa đáp án kiểu "The cat is ___ the table." (under/on/in/at) hay "小猫在桌子___睡觉" (上边/下边/旁边).\n`;
-  section += `- CẤM CẶP ĐỒNG NGHĨA & ĐỒNG BỘ HÌNH THÁI: Cả 3 'distractors' phải SAI DỨT KHOÁT khi lắp vào lỗ trống (cùng từ loại và đúng cấp độ ${cefrLevel}). TUYỆT ĐỐI CẤM đặt cặp từ đồng nghĩa thay thế được cho nhau (VD ${
-    isZh
-      ? '但是/可是/不过, 常常/经常, 马上/立刻, 因为/由于, 如果/假如/要是, 无论/不管, 非常/十分'
-      : 'although/though, maybe/perhaps, big/large, fast/quick, often/frequently, however/nevertheless'
-  }).${
-    isZh
-      ? ' 100% chữ Hán giản thể, TUYỆT ĐỐI CẤM chèn Pinyin vào câu, đáp án hay nhiễu.\n'
-      : ' CASING PARITY: Nếu lỗ trống ở ĐẦU CÂU, viết hoa chữ cái đầu của CẢ 4 phương án; nếu ở giữa câu (trừ I/danh từ riêng), giữ viết thường đồng đều để không lộ đáp án.\n'
-  }`;
-  section += isZh
-    ? `- CHUẨN GÕ PHÍM: 'targetWord' dài gọn 1-4 chữ Hán giản thể, tồn tại nguyên văn trong 'displaySentence'; CẤM ký tự Ø, chuỗi rỗng hoặc dấu câu rìa (，。；：？！).\n`
-    : `- CHUẨN GÕ PHÍM: 'targetWord' dài gọn 1-3 từ (tối đa 4 từ với đảo ngữ cao cấp), tồn tại nguyên văn trong 'displaySentence'; CẤM ký tự Ø, chuỗi rỗng hoặc dấu câu rìa (; , . : ? !).\n`;
-  section += `- KHUÔN MẪU GIẢI THÍCH 3 BƯỚC ('explanation' bằng TIẾNG VIỆT CÓ DẤU, 2-3 câu): (1) Chỉ đích danh mỏ neo có thật trong câu ${targetLangName}; (2) Chốt quy tắc ngữ pháp/từ vựng cho 'targetWord'; (3) Giải thích vì sao cả 3 'distractors' đều sai dứt khoát. TUYỆT ĐỐI CẤM lời giải thích bào chữa kiểu "tuy/dù đúng ngữ pháp nhưng không khớp ví dụ / không mô tả đúng vị trí thường nằm / so với đáp án tốt nhất".\n`;
+  let section = `\n[TƯỜNG LỬA SƯ PHẠM LỚP 1 — CHUẨN ĐƠN NGHIỆM FILL_BLANK]:\n`;
+
+  if (isZh) {
+    section += `- BLIND-HINT SELF-CHECK: Che 'hint' Tiếng Việt và không có tranh — câu chữ Hán tự thân phải đủ mỏ neo để DUY NHẤT 1 đáp án đúng (CẤM câu may rủi kiểu "小猫在桌子___睡觉。" với 上边/下边/旁边).\n`;
+    section += `- NHIỄU & CHỮ HÁN: 3 'distractors' phải sai dứt khoát và đúng cấp ${cefrLevel}; CẤM cặp đồng nghĩa (但是/可是/不过, 常常/经常, 马上/立刻, 因为/由于, 如果/假如/要是, 无论/不管, 非常/十分) và CẤM cặp đối cực khẳng–phủ định trong câu đơn cụt thiếu ngữ cảnh. 100% chữ Hán giản thể, CẤM Pinyin.\n`;
+    section += `- CHUẨN GÕ PHÍM: 'targetWord' gọn 1-4 chữ Hán giản thể có thật trong 'displaySentence'; CẤM Ø, chuỗi rỗng hoặc dấu câu rìa (，。；：？！).\n`;
+  } else {
+    section += `- BLIND-HINT SELF-CHECK: Che 'hint' Tiếng Việt và không có tranh — câu Tiếng Anh tự thân phải đủ mỏ neo để DUY NHẤT 1 đáp án đúng (CẤM câu may rủi kiểu "The cat is ___ the table." với under/on/in/at).\n`;
+    section += `- NHIỄU & CASING PARITY: 3 'distractors' phải sai dứt khoát và đúng cấp ${cefrLevel}; CẤM cặp đồng nghĩa (although/though, maybe/perhaps, big/large, fast/quick, often/frequently, however/nevertheless) và CẤM cặp đối cực khẳng–phủ định trong câu đơn cụt thiếu ngữ cảnh. Đầu câu viết hoa chữ đầu CẢ 4 phương án; giữa câu (trừ I/tên riêng) viết thường đồng đều.\n`;
+    section += `- CHUẨN GÕ PHÍM: 'targetWord' gọn 1-3 từ (tối đa 4 với đảo ngữ) có thật trong 'displaySentence'; CẤM Ø, chuỗi rỗng hoặc dấu câu rìa (; , . : ? !).\n`;
+  }
+
+  section += `- KHUÔN MẪU GIẢI THÍCH 3 BƯỚC ('explanation' Tiếng Việt có dấu, 2-3 câu): (1) Chỉ mỏ neo có thật trong câu ${targetLangName}; (2) Chốt quy tắc; (3) Bác bỏ 3 nhiễu. CẤM bào chữa ("tuy/dù đúng ngữ pháp nhưng...", "tạo thành câu khẳng định/phủ định là sai nghĩa").\n`;
   return section;
 };
 
@@ -313,7 +314,6 @@ const buildContextPromptSection = ({
   targetLangName,
   cefrLevel,
   level,
-  cleanTopic,
   dataMode,
   actualIsReverse,
   isHardMode,
@@ -322,23 +322,12 @@ const buildContextPromptSection = ({
   let section = '';
 
   if (subType === 'fill_blank') {
-    section += `NHIỆM VỤ: Tạo một câu văn ${targetLangName} hoàn chỉnh bám sát đúng cấp độ ${cefrLevel} (TUYỆT ĐỐI KHÔNG vượt cấp từ vựng/ngữ pháp). Chọn MỘT từ hoặc cụm ngắn quan trọng có thật trong câu để làm 'targetWord'.\n`;
-    section += `TỐI QUAN TRỌNG: KHÔNG ĐƯỢC chèn '[__________]' vào trong câu. Trường 'displaySentence' BẮT BUỘC phải chứa nguyên văn toàn bộ câu không bị chỉnh sửa.\n`;
-    const clozeRule =
-      SafePedagogyEngine &&
-      typeof SafePedagogyEngine.getMicroTierClozeRule === 'function'
-        ? SafePedagogyEngine.getMicroTierClozeRule(
-            safeLang,
-            dataMode,
-            level,
-            cleanTopic || 'ANY'
-          )
-        : '';
-    if (clozeRule) section += clozeRule + '\n';
-    section += `QUY TẮC CÁC TRƯỜNG BẮT BUỘC:\n`;
-    section += `- 'hint': Bản dịch TIẾNG VIỆT CÓ DẤU tự nhiên của toàn bộ câu 'displaySentence' (chỉ hỗ trợ hiểu nghĩa, KHÔNG dùng làm chìa khóa phân biệt đáp án).\n`;
-    section += `- 'distractors': Chính xác 3 phương án nhiễu bằng ${targetLangName}, khác hẳn 'targetWord', cùng từ loại và đúng cấp độ ${cefrLevel} (không để mảng rỗng).\n`;
-    section += `- 'explanation': Giải thích ngữ pháp/từ vựng sắc nét bằng TIẾNG VIỆT CÓ DẤU (2-3 câu) theo đúng Khuôn mẫu 3 bước.\n`;
+    section += `NHIỆM VỤ: Tạo một câu văn ${targetLangName} hoàn chỉnh bám sát đúng cấp độ ${cefrLevel} (CẤM vượt cấp từ vựng/ngữ pháp). Chọn MỘT từ hoặc cụm ngắn có thật trong câu làm 'targetWord'.\n`;
+    section += `TỐI QUAN TRỌNG: KHÔNG chèn '[__________]' vào 'displaySentence' — giữ nguyên văn toàn bộ câu gốc không bị chỉnh sửa.\n`;
+    section += `CÁC TRƯỜNG BẮT BUỘC:\n`;
+    section += `- 'hint': Bản dịch TIẾNG VIỆT CÓ DẤU tự nhiên của 'displaySentence' (chỉ hỗ trợ hiểu nghĩa, KHÔNG làm chìa khóa phân biệt đáp án).\n`;
+    section += `- 'distractors': Chính xác 3 phương án nhiễu bằng ${targetLangName}, khác 'targetWord', cùng từ loại và đúng cấp ${cefrLevel}.\n`;
+    section += `- 'explanation': Giải thích bằng TIẾNG VIỆT CÓ DẤU (2-3 câu) theo Khuôn mẫu 3 bước.\n`;
     section += buildFillBlankPedagogyFirewallSection({
       safeLang,
       targetLangName,
@@ -506,7 +495,9 @@ export const buildForgeSystemPrompt = (
     prompt += `QUY TẮC TỪ VỰNG: Vui lòng sử dụng từ vựng bám sát chính xác tiêu chuẩn ${cefrLevel}. TUYỆT ĐỐI KHÔNG đẩy độ khó từ vựng/ngữ pháp vượt quá trình độ học viên mục tiêu.\n`;
   }
 
-  if (dataMode === 'sentence' || subType === 'grammar_mcq') {
+  if (subType === 'fill_blank') {
+    prompt += `QUY TẮC ĐỊNH DẠNG: Trường 'displaySentence' là câu văn hoàn chỉnh bằng ${targetLangName} (chưa đục lỗ); 'targetWord' và 3 'distractors' đều là từ/cụm ngắn cùng cấp độ ${cefrLevel}.\n`;
+  } else if (dataMode === 'sentence' || subType === 'grammar_mcq') {
     const optionsLangDesc =
       subType === 'vocab_mcq' || subType === 'grammar_mcq'
         ? actualIsReverse
@@ -520,7 +511,7 @@ export const buildForgeSystemPrompt = (
     prompt += `QUY TẮC ĐỊNH DẠNG: Đối với cấp độ cơ bản (Pre-A1 đến A2), hãy giữ cho các đáp án (options) tương đối đơn giản, dễ đọc.\n`;
   }
 
-  // Xóa ví dụ neo cứng 'B1'/'HSK 3', gắn trực tiếp cấp độ mục tiêu `${cefrLevel}`
+  // Gắn trực tiếp cấp độ mục tiêu `${cefrLevel}` (không neo cứng 'B1'/'HSK 3')
   if (safeLang === 'zh') {
     prompt += `GẮN NHÃN CẤP ĐỘ: Vui lòng khai báo đúng cấp độ HSK mục tiêu ('${cefrLevel}') vào trường 'cefr_level'.\n`;
   } else {

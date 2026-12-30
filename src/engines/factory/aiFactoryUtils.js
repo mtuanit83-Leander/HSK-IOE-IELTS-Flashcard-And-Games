@@ -1,24 +1,27 @@
 // ============================================================================
 // FILE: src/engines/factory/aiFactoryUtils.js
 // NGUỒN GỐC: Tầng 3 (Engines/Factory) — Giải phẫu src/engines/aiFactory.js
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 22:48 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 15:37 (GMT+7)
 // NHIỆM VỤ: Mô-đun tiện ích lõi cho cụm Nhà máy AI (`src/engines/factory/*`):
 //           1. Chuẩn hóa ngôn ngữ (`en`/`zh`), quy đổi cấp độ CEFR/HSK đa chọn,
 //              tính ngưỡng từ loại động (`10%`/`20%`) và Array Armor chủ đề.
 //           2. Tính timeout động khớp chuỗi timeout vật lý `geminiApi <= aiFactory`
 //              và ghi nhận `fc_total_tokens` an toàn qua `safeLocalStorageSet` (R05 = 0).
 //           3. Ma trận Chuyển hóa Thị giác EN/ZH, lọc từ khóa ảnh rác/chữ Hán,
-//              dựng URL ảnh sạch qua `buildSmartImageUrl` và dựng khối lịch sử
-//              chống lặp (`buildHistoryPrompt`).
-//           Nâng cấp Ver 1.1 (Đồng bộ CEFR 9 cấp & Biên Timeout Vật lý):
-//           - Đồng bộ 1:1 `DEFAULT_CEFR_MAP` & fallback `resolveCefrLevel` với
-//             `ExamProfiles (Ver 1.1)` và `pedagogyEngine.js` (khóa cứng
-//             `en_level_4 = 'A2 (Discovery / Lớp 6-7)'`, diệt lỗi lệch +1..+2 bậc).
-//           - Cân chỉnh `resolveDynamicTimeout` từ `+12000ms` về `+3000ms`
-//             (default `25000ms`, kẹp sàn `>= 10000ms`) để khớp tuyệt đối với
-//             `innerApiTimeout = outerTimeout - 2500ms` của `aiFactory.js (Ver 2.1)`.
-//           - Bảo toàn 100% 11 named exports sạch Knip & tsc, 0 export default thừa.
+//              dựng URL ảnh sạch qua `buildSmartImageUrl`.
+//           4. Nâng cấp Ver 1.2 — Vá tận gốc `buildHistoryPrompt` (report2.md):
+//              - Quy đổi nháy cong iOS/Mac (`’ ‘ ʼ ＇`) về `'` và BẢO TOÀN dấu
+//                nháy đơn nội tại (`aren't`, `don't`, `isn't`, `Tom's`, `parents'`)
+//                khi nén câu dài -> diệt 100% mảnh rác `aren`, `don`, `isn`.
+//              - Khử trùng toàn cục theo chữ ký ngữ nghĩa (`dedupSig`), tự ưu tiên
+//                giữ bản đầy đủ có dấu `'` và loại bỏ mảnh ngắn bị lồng trong
+//                câu dài hơn -> gộp sạch 3 bản sao về đúng 1 mục.
+//              - Loại bỏ từ đơn/cụm ngắn chức năng & mảnh vỡ phủ định cũ (`over there`,
+//                `in here`, `is`, `are`, `at`, `isnt`, `arent`, `dont`, `aren`, `don`,
+//                trợ từ CJK 1 chữ) -> không khóa nhầm chuyên đề đang kiểm tra.
+//              - Kẹp trần tối đa `20` khái niệm gần nhất (giảm mạnh Input Token).
+//           - Bảo toàn 100% 11/11 named exports sạch Knip & tsc, 0 export default thừa.
 // ============================================================================
 
 import {
@@ -32,7 +35,7 @@ import { ExamProfiles } from '../examProfiles.js';
 const SafeExamProfiles = ExamProfiles;
 
 // ============================================================================
-// 1. HẰNG SỐ CẤP ĐỘ CEFR / HSK (ĐỒNG BỘ 1:1) & BỘ LỌC TỪ KHÓA ẢNH
+// 1. HẰNG SỐ CẤP ĐỘ CEFR / HSK (ĐỒNG BỘ 1:1), ẢNH & BỘ LỌC LỊCH SỬ CHỐNG LẶP
 // ============================================================================
 
 /** @type {Record<string, string>} */
@@ -100,14 +103,41 @@ const ADVANCED_LEVEL_KEYWORDS = [
   'c2'
 ];
 
+const CURLY_APOSTROPHE_REGEX = /[\u2018\u2019\u201B\u02BC\uFF07]/g;
+const CJK_REGEX = /[\u4e00-\u9fff]/;
+const MAX_HISTORY_SCAN = 100;
+const MAX_HISTORY_ITEMS = 20;
+const MAX_EN_KEYWORDS = 6;
+const MAX_CJK_CHARS = 28;
+
+// Từ chức năng được lược bỏ khi nén câu dài > 30 ký tự và dựng chữ ký khử trùng `dedupSig`
+// (giữ nguyên đại từ nhân xưng he/she/they/we/you để phân biệt các câu khác chủ ngữ)
 const HISTORY_STOP_WORDS = new Set([
+  'a',
+  'an',
   'the',
   'and',
+  'is',
+  'am',
   'are',
   'was',
   'were',
+  'be',
+  'been',
+  'being',
+  'in',
+  'on',
+  'at',
+  'to',
+  'of',
+  'by',
+  'as',
+  'for',
+  'my',
   'that',
   'this',
+  'these',
+  'those',
   'have',
   'has',
   'had',
@@ -115,16 +145,161 @@ const HISTORY_STOP_WORDS = new Set([
   'when',
   'where',
   'who',
+  'whom',
+  'whose',
   'how',
   'why',
   'then',
   'there',
   'their',
-  'they',
   'them',
   'with',
   'from',
-  'about'
+  'about',
+  'into',
+  'onto',
+  'upon'
+]);
+
+// Tập từ chức năng, cụm ngắn & mảnh vỡ phủ định không được phép đứng độc lập (1-2 từ)
+// trong HISTORY để tránh khóa nhầm chuyên đề ngữ pháp đang hỏi (VD: over there, is, are, aren)
+const HISTORY_NOISE_WORDS = new Set([
+  ...HISTORY_STOP_WORDS,
+  'here',
+  'over',
+  'under',
+  'near',
+  'next',
+  'some',
+  'any',
+  'more',
+  'most',
+  'very',
+  'much',
+  'many',
+  'also',
+  'too',
+  'just',
+  'only',
+  'still',
+  'already',
+  'yet',
+  'now',
+  'not',
+  'no',
+  'yes',
+  'well',
+  'before',
+  'after',
+  'than',
+  'can',
+  'will',
+  'may',
+  'might',
+  'must',
+  'shall',
+  'should',
+  'would',
+  'could',
+  'do',
+  'does',
+  'did',
+  'they',
+  'he',
+  'she',
+  'we',
+  'you',
+  'it',
+  'i',
+  'me',
+  'him',
+  'her',
+  'us',
+  'his',
+  'our',
+  'your',
+  'its',
+  'but',
+  'or',
+  'so',
+  'if',
+  // Mảnh rác cắt cụt từ bản cũ (localStorage legacy)
+  'aren',
+  'don',
+  'isn',
+  'wasn',
+  'weren',
+  'hasn',
+  'haven',
+  'hadn',
+  'doesn',
+  'didn',
+  'couldn',
+  'wouldn',
+  'shouldn',
+  'mustn',
+  'shan',
+  'ain',
+  // Viết tắt phủ định / rút gọn không dấu & có dấu
+  'isnt',
+  'arent',
+  'dont',
+  'doesnt',
+  'didnt',
+  'cant',
+  'wont',
+  'wasnt',
+  'werent',
+  'hasnt',
+  'havent',
+  'hadnt',
+  'couldnt',
+  'wouldnt',
+  'shouldnt',
+  'mustnt',
+  'im',
+  'ive',
+  'ill',
+  'id',
+  'youre',
+  'hes',
+  'shes',
+  'theyre',
+  "isn't",
+  "aren't",
+  "don't",
+  "doesn't",
+  "didn't",
+  "can't",
+  'cannot',
+  "won't",
+  "wasn't",
+  "weren't",
+  "hasn't",
+  "haven't",
+  "hadn't",
+  "couldn't",
+  "wouldn't",
+  "shouldn't",
+  "mustn't",
+  "i'm",
+  "i've",
+  "i'll",
+  "i'd",
+  "you're",
+  "he's",
+  "she's",
+  "it's",
+  "we're",
+  "they're"
+]);
+
+// Hư từ / trợ từ chữ Hán 1 ký tự không được đưa độc lập vào HISTORY
+const CJK_NOISE_CHARS = new Set([
+  '的', '得', '地', '了', '着', '过', '吗', '呢', '吧', '啊', '呀', '嘛',
+  '是', '有', '在', '不', '没', '别', '很', '太', '也', '都', '就', '才',
+  '和', '跟', '与', '把', '被', '让', '叫', '给', '对', '从', '向', '往',
+  '到', '之', '而', '于', '以', '其', '所', '者', '乃', '亦', '矣'
 ]);
 
 // ============================================================================
@@ -371,41 +546,235 @@ export const buildSafeFactoryImage = (
 };
 
 // ============================================================================
-// 4. LỊCH SỬ CHỐNG LẶP & GHI NHẬT KÝ SỰ CỐ HỘP ĐEN
+// 4. LỊCH SỬ CHỐNG LẶP (BẢO TOÀN DẤU ', KHỬ TRÙNG TOÀN CỤC, TRẦN 20 MỤC)
 // ============================================================================
 
 /**
- * Tạo khối chỉ dẫn lịch sử chống lặp từ mảng từ/câu đã học gần đây (tối đa 80 mục cuối).
+ * Làm sạch 1 token ngoại ngữ: bỏ dấu nháy đơn bao ngoài (`'word'` -> `word`)
+ * nhưng giữ nguyên dấu nháy nội tại (`aren't`, `don't`, `Tom's`) và sở hữu cách số nhiều (`parents'`).
+ *
+ * @param {string} rawToken
+ * @returns {string}
+ */
+const sanitizeHistoryToken = (rawToken) => {
+  const raw = String(rawToken || '');
+  if (!raw) return '';
+  const hadLeadingQuote = raw.startsWith("'");
+  let tok = raw.replace(/^'+/, '');
+  if (!tok) return '';
+  if (hadLeadingQuote || !/^[a-z]+s'$/i.test(tok)) {
+    tok = tok.replace(/'+$/, '');
+  } else {
+    tok = tok.replace(/'{2,}$/, "'");
+  }
+  return tok;
+};
+
+/**
+ * Tách mảng token chữ thường giữ nguyên dấu nháy đơn nội tại (chống cắt `aren't` -> `aren`).
+ *
+ * @param {string} rawText
+ * @returns {string[]}
+ */
+const extractCleanTokens = (rawText) =>
+  rawText
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}']/gu, ' ')
+    .split(/\s+/)
+    .map(sanitizeHistoryToken)
+    .filter(Boolean);
+
+/**
+ * Kiểm tra 1 mục lịch sử có phải là từ chức năng, mảnh cắt phủ định hay cụm quá ngắn
+ * dễ gây khóa nhầm chuyên đề ngữ pháp đang kiểm tra hay không.
+ *
+ * @param {string} rawText
+ * @param {string[]} tokens
+ * @param {boolean} isCjk
+ * @returns {boolean}
+ */
+const isNoiseHistoryEntry = (rawText, tokens, isCjk) => {
+  if (!rawText) return true;
+
+  if (isCjk) {
+    const cleanCjk = rawText.replace(/[^\u4e00-\u9fff]/g, '');
+    if (cleanCjk.length <= 1) {
+      return !cleanCjk || CJK_NOISE_CHARS.has(cleanCjk);
+    }
+    return false;
+  }
+
+  if (tokens.length === 0) return true;
+
+  if (tokens.length === 1) {
+    const single = tokens[0];
+    if (single.length < 3) return true;
+    return HISTORY_NOISE_WORDS.has(single);
+  }
+
+  // Cụm ngắn 2 từ gồm toàn từ chức năng / chỉ định (VD: "over there", "in here", "are there")
+  if (tokens.length === 2 && tokens.every((tok) => HISTORY_NOISE_WORDS.has(tok))) {
+    return true;
+  }
+
+  return false;
+};
+
+/**
+ * Dựng chuỗi hiển thị sạch (bảo toàn dấu `'`) và chữ ký khử trùng toàn cục (`dedupSig`)
+ * để gộp trọn bản thô lẫn bản `examMemory` đã tước dấu nháy.
+ *
+ * @param {string} rawText
+ * @param {string[]} tokens
+ * @param {boolean} isCjk
+ * @returns {{ display: string, dedupSig: string, sigTokenCount: number, isCjk: boolean, hasApostrophe: boolean }}
+ */
+const buildHistoryEntry = (rawText, tokens, isCjk) => {
+  if (isCjk) {
+    const cleanCjk = rawText.replace(/[^\p{L}\p{N}]/gu, '');
+    const display =
+      rawText.length > 30 ? cleanCjk.slice(0, MAX_CJK_CHARS) : rawText;
+    return {
+      display,
+      dedupSig: cleanCjk.toLowerCase(),
+      sigTokenCount: cleanCjk.length,
+      isCjk: true,
+      hasApostrophe: false
+    };
+  }
+
+  // Lọc stop words giữ nguyên dấu nháy đơn cho chuỗi hiển thị nén
+  const displayKeywords = [
+    ...new Set(
+      tokens.filter((w) => w.length > 1 && !HISTORY_STOP_WORDS.has(w))
+    )
+  ].slice(0, MAX_EN_KEYWORDS);
+
+  const display =
+    rawText.length > 30
+      ? displayKeywords.join(' ') || tokens.slice(0, MAX_EN_KEYWORDS).join(' ')
+      : rawText;
+
+  // Chữ ký khử trùng tước toàn bộ dấu `'` để gộp "He isn't a nurse." và "he isnt a nurse" về 1
+  const sigTokens = [
+    ...new Set(
+      tokens
+        .map((w) => w.replace(/'/g, ''))
+        .filter((w) => w.length > 1 && !HISTORY_STOP_WORDS.has(w))
+    )
+  ];
+  const fallbackSigTokens = tokens
+    .map((w) => w.replace(/'/g, ''))
+    .filter(Boolean);
+  const finalSigTokens = sigTokens.length > 0 ? sigTokens : fallbackSigTokens;
+
+  return {
+    display,
+    dedupSig: finalSigTokens.join(' '),
+    sigTokenCount: finalSigTokens.length,
+    isCjk: false,
+    hasApostrophe: display.includes("'")
+  };
+};
+
+/**
+ * Kiểm tra mục ngắn `shortEntry` đã bị bao trùm hoàn toàn bởi câu dài `longerEntry`
+ * (loại sạch bản sao `targetWord` như `"toms"`, `"open"`, `"arent sleeping"`).
+ *
+ * @param {{ dedupSig: string, sigTokenCount: number, isCjk: boolean }} shortEntry
+ * @param {{ dedupSig: string, sigTokenCount: number, isCjk: boolean }} longerEntry
+ * @returns {boolean}
+ */
+const isSubsumedHistoryEntry = (shortEntry, longerEntry) => {
+  if (shortEntry.isCjk !== longerEntry.isCjk) return false;
+  if (!shortEntry.dedupSig || !longerEntry.dedupSig) return false;
+  if (shortEntry.dedupSig === longerEntry.dedupSig) return false;
+  if (longerEntry.sigTokenCount <= shortEntry.sigTokenCount) return false;
+
+  if (shortEntry.isCjk) {
+    return (
+      shortEntry.dedupSig.length <= 4 &&
+      longerEntry.dedupSig.includes(shortEntry.dedupSig)
+    );
+  }
+
+  return (
+    shortEntry.sigTokenCount <= 3 &&
+    ` ${longerEntry.dedupSig} `.includes(` ${shortEntry.dedupSig} `)
+  );
+};
+
+/**
+ * Tạo khối chỉ dẫn lịch sử chống lặp gọn sạch từ mảng từ/câu đã học gần đây:
+ * - Bảo toàn dấu nháy đơn `'` (diệt rác `aren`, `don`, `isn`).
+ * - Khử trùng toàn cục (gộp 3 bản sao về 1, ưu tiên giữ bản có dấu `'`).
+ * - Lọc mảnh ngắn chức năng & loại từ đơn bị lồng trong câu dài.
+ * - Kẹp trần tối đa `20` khái niệm gần nhất để tiết kiệm Input Token.
+ *
  * @param {any[]} historyArray
  * @returns {string}
  */
 export const buildHistoryPrompt = (historyArray) => {
   if (!Array.isArray(historyArray) || historyArray.length === 0) return '';
-  /** @type {string[]} */
-  const processedHistory = [];
 
-  historyArray.slice(-80).forEach((item) => {
-    if (typeof item !== 'string') return;
-    if (item.length > 30) {
-      const words = item
-        .toLowerCase()
-        .replace(/[^\p{L}\p{N}]/gu, ' ')
-        .split(/\s+/);
-      const validWords = words.filter(
-        (w) => w.length > 1 && !HISTORY_STOP_WORDS.has(w)
-      );
-      const keywords = [...new Set(validWords)].slice(0, 5).join(' ');
-      if (keywords) processedHistory.push(keywords);
-    } else if (item.trim()) {
-      processedHistory.push(item.trim());
+  const recentRaw = historyArray.slice(-MAX_HISTORY_SCAN);
+  /** @type {Map<string, { display: string, dedupSig: string, sigTokenCount: number, isCjk: boolean, hasApostrophe: boolean }>} */
+  const dedupMap = new Map();
+
+  // Duyệt từ mới -> cũ để bảo toàn thứ tự ưu tiên các câu gần nhất
+  for (let i = recentRaw.length - 1; i >= 0; i -= 1) {
+    const item = recentRaw[i];
+    if (typeof item !== 'string') continue;
+
+    const rawText = item.replace(CURLY_APOSTROPHE_REGEX, "'").trim();
+    if (!rawText) continue;
+
+    const isCjk = CJK_REGEX.test(rawText);
+    const tokens = isCjk ? [] : extractCleanTokens(rawText);
+    if (isNoiseHistoryEntry(rawText, tokens, isCjk)) continue;
+
+    const entry = buildHistoryEntry(rawText, tokens, isCjk);
+    if (!entry.display || !entry.dedupSig) continue;
+
+    const existing = dedupMap.get(entry.dedupSig);
+    if (!existing) {
+      dedupMap.set(entry.dedupSig, entry);
+    } else if (entry.hasApostrophe && !existing.hasApostrophe) {
+      // Ưu tiên hiển thị bản gốc giữ dấu nháy đơn khi 2 bản trùng cùng 1 chữ ký
+      existing.display = entry.display;
+      existing.hasApostrophe = true;
     }
-  });
+  }
 
-  if (processedHistory.length === 0) return '';
+  if (dedupMap.size === 0) return '';
+
+  const uniqueEntries = Array.from(dedupMap.values());
+  /** @type {string[]} */
+  const keptDisplays = [];
+
+  for (let i = 0; i < uniqueEntries.length; i += 1) {
+    const cand = uniqueEntries[i];
+    let subsumed = false;
+    for (let j = 0; j < uniqueEntries.length; j += 1) {
+      if (i === j) continue;
+      if (isSubsumedHistoryEntry(cand, uniqueEntries[j])) {
+        subsumed = true;
+        break;
+      }
+    }
+    if (!subsumed) {
+      keptDisplays.push(cand.display);
+    }
+  }
+
+  if (keptDisplays.length === 0) return '';
+
+  // Kẹp trần 20 khái niệm gần nhất và khôi phục chiều thời gian cũ -> mới
+  const finalHistory = keptDisplays.slice(0, MAX_HISTORY_ITEMS).reverse();
 
   return (
     '\n\nHISTORY (LỊCH SỬ): Vui lòng cố gắng tránh lặp lại các khái niệm gần đây sau đây để nội dung luôn mới mẻ: [' +
-    processedHistory.join(' | ') +
+    finalHistory.join(' | ') +
     '].\n'
   );
 };

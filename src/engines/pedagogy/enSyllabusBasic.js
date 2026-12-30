@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/engines/pedagogy/enSyllabusBasic.js
 // NGUỒN GỐC: Tầng 3 (Engines/Pedagogy) — Ma trận Giáo trình Tiếng Anh Cơ bản
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 11:32 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 15:10 (GMT+7)
 // NHIỆM VỤ: Lưu trữ chuẩn hóa 15 bậc kiến thức (en_level_1 -> en_level_5 x
 //           low / middle / high) gồm đúng 150 chuyên đề ngữ pháp cốt lõi
 //           (10 chuyên đề/bậc) biên dịch 1:1 từ chương trình GDPT 2018
@@ -12,23 +12,26 @@
 //           1. Kiến trúc Nén Tuple + Runtime Expander giữ sạch trần < 650 dòng,
 //              0 import (Lá thuần Cycle-free DAG), 1 named export duy nhất
 //              `EN_SYLLABUS_BASIC` (0 export default thừa, sạch Knip/tsc/Radar).
-//           2. Tích hợp Tường lửa Sư phạm Lớp 2 (`report3.md`):
+//           2. Tích hợp Tường lửa Sư phạm Lớp 2 (`report3.md` & `report2.md`):
 //              - Bọc sẵn quy tắc Mỏ Neo Vật lý/Thời gian/Giới tính và Nhiễu Sai
 //                Cấu trúc cho 5 nhóm ngữ pháp nhạy cảm.
 //              - Hóa giải chuyên đề `en5_l_zero_article` để luôn gõ được từ thực
 //                trên bàn phím trong FillBlank (TUYỆT ĐỐI CẤM `Ø` làm targetWord).
-//           3. Nâng cấp Ver 1.1 (Vá Lỗi #2 & #3 trong report2.md):
 //              - Giữ nguyên 100% 150 chuyên đề (bao gồm `en2_l_possessive_s` ở
-//                `en_level_2.low` đúng ma trận `ENG9Lv.md`).
-//              - Siết `en2_l_be_jobs` & `en2_l_pres_cont_wh`: bắt buộc bối cảnh
-//                2 vế tương phản khi chia phủ định và cấm đặt cặp đối cực `is/isn't`,
-//                `are/aren't` trong câu đơn cụt thiếu mỏ neo.
-//              - Khóa `en2_l_dont_imperative` đục `[Don't]` với nhiễu chuẩn Lớp 3
-//                (`No, Not, Isn't, Aren't`), cấm đục động từ thường sau `Don't`.
-//              - Thanh lọc sạch toàn bộ từ nhiễu vượt cấp tự mâu thuẫn với hàng
-//                rào `forbidden` tại `en_level_1` (`low/middle/high`) và
-//                `en_level_2` (`low/middle`) như `Touches`, `flies`, `Does`,
-//                `Swam`, `Swims`, `Doesn't`, `does`, `Did`, `louder`.
+//                `en_level_2.low`), siết bối cảnh 2 vế tương phản cho câu phủ
+//                định (`en2_l_be_jobs`, `en2_l_pres_cont_wh`), khóa
+//                `en2_l_dont_imperative` đục `[Don't]` và thanh lọc nhiễu vượt cấp.
+//           3. Nâng cấp Ver 1.2 (Vá Prompt Poisoning & Nhiễu Đúng Ngữ Pháp):
+//              - Vá `en2_l_room_location`: xóa sạch `in here` & `on here` khỏi
+//                `distractorRule` (do `in here` / `in there` đúng ngữ pháp bản
+//                ngữ), yêu cầu cài mỏ neo khoảng cách/hướng nhìn rõ ràng và chỉ
+//                dùng nhiễu sai ngữ pháp 100% (`at here, at there, to there,
+//                in over there, at over there`).
+//              - Vá `en3_h_shall_we`: xóa `Will` & `Do` khỏi nhiễu (do đều tạo
+//                câu hỏi đúng ngữ pháp), thay bằng `Are, Is, Have, Shall to`.
+//              - Vá `en4_m_as_different_from`: xóa `different to` (đúng trong
+//                Anh–Anh / Cambridge), thay bằng `different with, different of,
+//                different at, same from`.
 // ============================================================================
 
 /**
@@ -161,7 +164,7 @@ export const EN_SYLLABUS_BASIC = {
         ['en2_l_what_colour', 'Câu hỏi', 'Hỏi màu sắc What colour is/are', 'What colour [are] your new pens? — They are blue (mỏ neo N số ít vs số nhiều).', 'Nhiễu sai hòa hợp: is, am, do, have.'],
         ['en2_l_would_like_some', 'Động từ khuyết thiếu', 'Mời ăn uống Would you like some', 'Would you like [some] water? — Yes, please! (mỏ neo câu mời lịch sự + N không đếm được).', 'Nhiễu sai ngữ pháp: a, an, many, do.'],
         ['en2_l_pres_cont_wh', 'Thì', 'Hiện tại tiếp diễn phủ định & Wh-', "What [are] the monkeys doing now? / Look! They [aren't] sleeping, they are playing! (nếu chia phủ định BẮT BUỘC có vế tương phản khóa cực tính).", "Nhiễu L1 chuẩn Lớp 3: do, is (sai số nhiều), am, sleep (thiếu -ing; CẤM dùng does/did và CẤM đặt 'are' làm nhiễu của 'aren't' nếu thiếu vế tương phản)."],
-        ['en2_l_room_location', 'Giới từ', 'Vị trí phòng & here / there / over there', 'The kitchen is [over there] / Is your bedroom [here]? (tránh thêm in/at trước here/there).', 'Nhiễu L1: in here, at there, in over there, on here.']
+        ['en2_l_room_location', 'Giới từ', 'Vị trí phòng & here / there / over there', 'Cài mỏ neo khoảng cách/hướng nhìn rõ ràng: Look at that room! The kitchen is [over there]. / Come [here] and look at this book! (tránh thêm giới từ sai at/to trước here/there).', "Nhiễu sai ngữ pháp 100%: at here, at there, to there, in over there, at over there (TUYỆT ĐỐI CẤM dùng 'in here', 'in there' hay 'on here' làm đáp án nhiễu vì 'in here'/'in there' đúng ngữ pháp tiếng Anh)."]
       ])
     },
     middle: {
@@ -255,7 +258,7 @@ export const EN_SYLLABUS_BASIC = {
         ['en3_h_so_vs_because', 'Liên từ', 'Phân biệt so (kết quả) và because (lý do)', 'I did not want to walk in the rain, [so] I took the bus (rõ chiều nguyên nhân -> kết quả).', 'Nhiễu sai logic: because, but, although, or.'],
         ['en3_h_be_made_of', 'Cụm cố định', 'Cấu trúc chất liệu be made of', 'That small toy boat on the shelf is [made of] wood (mỏ neo vật + chất liệu).', 'Nhiễu L1: make of, made by, made with, making of.'],
         ['en3_h_long_adj_comp', 'Tính từ', 'So sánh hơn/nhất tính từ dài', "Our summer trip was [more exciting] than last year's / This is [the most] interesting book here.", 'Nhiễu L1: excitinger, most exciting (thiếu the / sai với than), more excited, excitingest.'],
-        ['en3_h_shall_we', 'Động từ khuyết thiếu', 'Đề xuất với Shall we + V', '[Shall] we have a picnic in the park tomorrow? (mỏ neo dấu hỏi + we + V-bare).', 'Nhiễu L1: Will (kém chuẩn gợi ý), Are, Do (sai nghĩa đề xuất), Shall to.'],
+        ['en3_h_shall_we', 'Động từ khuyết thiếu', 'Đề xuất với Shall we + V', '[Shall] we have a picnic in the park tomorrow? (mỏ neo dấu hỏi + we + V-bare).', "Nhiễu sai ngữ pháp 100%: Are, Is, Have, Shall to (TUYỆT ĐỐI CẤM dùng 'Will' hay 'Do' làm nhiễu vì đều tạo câu hỏi đúng ngữ pháp)."],
         ['en3_h_quant_much_many', 'Hạn định từ', 'Lượng từ much / many / a lot of', 'There is not [much] milk left in the fridge / How [many] apples are in the basket?', 'Nhiễu L1: many (cho N không đếm được), much (cho N số nhiều), a lots of, few.'],
         ['en3_h_indef_pronouns', 'Đại từ', 'Đại từ bất định + Động từ số ít', 'Everyone in my class [likes] the new English teacher / Nobody [knows] the secret answer.', 'Nhiễu L1: like (chia số nhiều), liking, are liking, know.']
       ])
@@ -292,7 +295,7 @@ export const EN_SYLLABUS_BASIC = {
       topics: expandTierTopics([
         ['en4_m_verbs_liking', 'Động từ', 'Động từ chỉ sở thích + V-ing', 'My brother enjoys [building] small models in his free time / She dislikes [waking] up early.', 'Nhiễu L1: to build, build, builds, built.'],
         ['en4_m_linking_verbs', 'Cấu trúc câu', 'Câu đơn & Động từ nối look/feel/seem + Adj', 'Those fresh flowers in the garden look very [beautiful] / The soup tastes [delicious].', 'Nhiễu L1: beautifully (sai Adv sau look), beauty, more beautifully, beautify.'],
-        ['en4_m_as_different_from', 'So sánh', 'So sánh like, different from, (not) as...as', 'Folk music is quite [different from] pop music / This bag is not as [heavy] as yours.', 'Nhiễu L1: different with, different to, heavier (trong as...as), same from.'],
+        ['en4_m_as_different_from', 'So sánh', 'So sánh like, different from, (not) as...as', 'Folk music is quite [different from] pop music / This bag is not as [heavy] as yours.', "Nhiễu L1 sai ngữ pháp: different with, different of, different at, heavier (trong as...as), same from (TUYỆT ĐỐI CẤM dùng 'different to' vì đúng trong Tiếng Anh–Anh)."],
         ['en4_m_lots_of', 'Hạn định từ', 'Lượng từ a lot of / lots of', 'We need [lots of] fresh vegetables for this soup / She drinks [a lot of] water daily.', 'Nhiễu L1: a lots of, lot of, many (trước water), much (trước vegetables).'],
         ['en4_m_prep_in_on_at', 'Giới từ', 'Hệ thống in / on / at nơi chốn & thời gian', 'The school library is [on] the third floor / Our festival starts [at] 8 a.m. [in] May.', 'Nhiễu L1: in the third floor, on May, at the morning, to.'],
         ['en4_m_it_distance', 'Đại từ', 'Chủ ngữ giả It chỉ khoảng cách', '[It is] about two kilometres from my house to school (mỏ neo from A to B + đơn vị khoảng cách).', 'Nhiễu L1: There is, That are, It has, There are.'],

@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/engines/pedagogy/grammarSyllabusEngine.js
 // NGUỒN GỐC: Tầng 3 (Engines/Pedagogy) — Động cơ Giáo trình Ngữ pháp Phổ quát
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 11:42 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 15:15 (GMT+7)
 // NHIỆM VỤ: Động cơ lõi điều phối toàn bộ Ma trận Giáo trình Ngữ pháp 9 cấp
 //           Tiếng Anh (270 chuyên đề) + 9 cấp Tiếng Trung HSK 3.0 (216 chuyên đề)
 //           = 54 bậc (Low / Middle / High) / 486 chuyên đề dùng chung cho mọi
@@ -19,20 +19,17 @@
 //                tự xoay 5 góc độ luyện tập x 8 bối cảnh đời sống (40 biến thể).
 //           4. `buildSyllabusPromptBlock`: Bộ chuyển dịch Prompt đa game
 //              (`fill_blank`, `grammar_mcq`, `spot_mistake`, `scramble`,
-//              `listening`, `reading_passage`) tích hợp Tường lửa Sư phạm Lớp 1
+//              `listening`, `reading_passage`) tích hợp Tường lửa Sư phạm Lớp 1,
+//              Luật Mỏ Neo Cực Tính, Hàng rào Cấm Vượt Cấp cho cả 3 distractors
 //              và chuẩn Open-Cloze Unique riêng cho chế độ Địa Ngục (1 lượt).
-//           5. Nâng cấp Ver 1.1 (Vá Lỗi #2 & #3 trong report2.md):
-//              - Nhúng Luật Mỏ Neo Cực Tính (Polarity Anchor Rule) vào
-//                `AUTO_SENTENCE_FORMS.negative`, `PINNED_MULTI_ANGLES[1]` và
-//                Tường lửa Sư phạm Lớp 1: câu phủ định bắt buộc có bối cảnh
-//                2 vế tương phản/tín hiệu khóa cực tính, cấm đặt cặp đối cực
-//                Khẳng–Phủ định (`is/isn't`, `are/aren't`, `是/不是`...) trong
-//                câu đơn cụt thiếu ngữ cảnh.
-//              - Khóa cứng Hàng rào Cấm Vượt Cấp áp dụng cho CẢ câu hỏi, đáp án
-//                đúng lẫn CẢ 3 đáp án nhiễu (`distractors`), cấm sinh bộ tứ hình
-//                thái `{V, V-ing, V-ed, V-s}` vượt bậc hiện hành.
-//              - Mở rộng lệnh cấm lời giải thích bào chữa cực tính ("tạo thành
-//                câu khẳng định/phủ định là sai nghĩa").
+//           5. Nâng cấp Ver 1.2 (Cô lập Đường ống Ngôn ngữ Tuyệt đối EN / ZH &
+//              Nén gọn Input Tokens theo report2.md):
+//              - Tách riêng hoàn toàn `AUTO_SENTENCE_FORMS_BY_LANG`,
+//                `PINNED_MULTI_ANGLES_BY_LANG`, `buildEnFillBlankRules` và
+//                `buildZhFillBlankRules`: bảo đảm 0 chữ Hán trong prompt EN và
+//                0 câu mẫu Tiếng Anh (kể cả ví dụ Hell Mode) trong prompt ZH.
+//              - Nén gọn phần lặp chữ với `aiFactoryPrompts.js` để giảm tải
+//                Input Token mà vẫn giữ trọn 100% chốt chặn sư phạm.
 //           6. `resetSyllabusRotation`: Đặt lại bộ nhớ xoay vòng RAM theo bucket.
 // ============================================================================
 
@@ -116,7 +113,7 @@ import { ZH_SYLLABUS_ADVANCED } from './zhSyllabusAdvanced.js';
  */
 
 // ============================================================================
-// 1. KHO GIÁO TRÌNH HỢP NHẤT (54 BẬC · 486 CHUYÊN ĐỀ) & HẰNG SỐ XOAY VÒNG
+// 1. KHO GIÁO TRÌNH HỢP NHẤT (54 BẬC · 486 CHUYÊN ĐỀ) & HẰNG SỐ CÔ LẬP EN / ZH
 // ============================================================================
 
 /** @type {Record<SyllabusLang, Record<string, Record<SyllabusTierKey, RawSyllabusTierConfig>>>} */
@@ -158,38 +155,77 @@ const EN_LEVEL_SHORT_LABELS = {
   9: 'Level 9 (C1–C2)'
 };
 
-/** @type {Array<{ id: string, instruction: string }>} */
-const AUTO_SENTENCE_FORMS = [
-  {
-    id: 'affirmative',
-    instruction:
-      'Câu khẳng định tự nhiên có bối cảnh đời sống cụ thể kèm mỏ neo thời gian/ngữ cảnh rõ ràng.'
-  },
-  {
-    id: 'negative',
-    instruction:
-      "Câu phủ định có MỎ NEO CỰC TÍNH rõ ràng bằng bối cảnh 2 vế tương phản hoặc tín hiệu phủ định khóa nghĩa (VD EN: \"He is a doctor. He [isn't] a nurse.\" / \"No, she [isn't] a nurse. She is a teacher.\"; VD ZH: \"今天不是星期一，而是星期二。\" / \"昨天太忙，我[没]看电视。\"). TUYỆT ĐỐI CẤM câu đơn cụt thiếu ngữ cảnh tương phản kèm đối cực khẳng định trong 3 distractors."
-  },
-  {
-    id: 'question',
-    instruction:
-      'Câu hỏi nghi vấn (Wh- / Yes-No) hoặc đối thoại ngắn 2 vế rõ ngữ cảnh (nếu chuyên đề phù hợp câu hỏi; nếu chuyên đề chỉ dùng ở câu trần thuật thì dùng ngữ cảnh tình huống mới mẻ).'
-  },
-  {
-    id: 'contextual_contrast',
-    instruction:
-      'Câu có 2 vế ngắn hoặc cụm trạng ngữ bối cảnh giúp khóa chặt nghĩa đơn nghiệm 100%.'
-  }
-];
+/**
+ * 4 dạng câu xoay vòng tự động — cô lập hoàn toàn ví dụ theo từng ngôn ngữ (0 rò rỉ EN <-> ZH).
+ * @type {Record<SyllabusLang, Array<{ id: string, instruction: string }>>}
+ */
+const AUTO_SENTENCE_FORMS_BY_LANG = {
+  en: [
+    {
+      id: 'affirmative',
+      instruction:
+        'Câu khẳng định tự nhiên có bối cảnh đời sống cụ thể kèm mỏ neo thời gian/ngữ cảnh rõ ràng.'
+    },
+    {
+      id: 'negative',
+      instruction:
+        "Câu phủ định có MỎ NEO CỰC TÍNH rõ ràng bằng bối cảnh 2 vế tương phản hoặc tín hiệu phủ định khóa nghĩa (VD: \"He is a doctor. He [isn't] a nurse.\" / \"No, she [isn't] a nurse. She is a teacher.\"). CẤM câu đơn cụt thiếu ngữ cảnh tương phản kèm đối cực khẳng định trong 3 phương án nhiễu."
+    },
+    {
+      id: 'question',
+      instruction:
+        'Câu hỏi nghi vấn (Wh- / Yes-No) hoặc đối thoại ngắn 2 vế rõ ngữ cảnh (nếu chuyên đề chỉ dùng ở câu trần thuật thì dùng ngữ cảnh tình huống mới mẻ).'
+    },
+    {
+      id: 'contextual_contrast',
+      instruction:
+        'Câu có 2 vế ngắn hoặc cụm trạng ngữ bối cảnh giúp khóa chặt nghĩa đơn nghiệm 100%.'
+    }
+  ],
+  zh: [
+    {
+      id: 'affirmative',
+      instruction:
+        'Câu khẳng định tự nhiên có bối cảnh đời sống cụ thể kèm mỏ neo thời gian/ngữ cảnh rõ ràng.'
+    },
+    {
+      id: 'negative',
+      instruction:
+        'Câu phủ định có MỎ NEO CỰC TÍNH rõ ràng bằng bối cảnh 2 vế tương phản hoặc tín hiệu phủ định khóa nghĩa (VD: "今天不是星期一，而是星期二。" / "昨天太忙，我[没]看电视。"). CẤM câu đơn cụt thiếu ngữ cảnh tương phản kèm đối cực khẳng định trong 3 phương án nhiễu.'
+    },
+    {
+      id: 'question',
+      instruction:
+        'Câu hỏi nghi vấn (吗 / 正反问 / 疑问代词) hoặc đối thoại ngắn 2 vế rõ ngữ cảnh (nếu chuyên đề chỉ dùng ở câu trần thuật thì dùng ngữ cảnh tình huống mới mẻ).'
+    },
+    {
+      id: 'contextual_contrast',
+      instruction:
+        'Câu có 2 vế ngắn hoặc cụm trạng ngữ bối cảnh giúp khóa chặt nghĩa đơn nghiệm 100%.'
+    }
+  ]
+};
 
-/** @type {string[]} */
-const PINNED_MULTI_ANGLES = [
-  'Góc độ 1/5 — Nhận diện chuẩn mực: câu khẳng định rõ mỏ neo thời gian/vật lý/ngữ cảnh.',
-  "Góc độ 2/5 — Biến thể Phủ định (khóa Mỏ Neo Cực Tính): kiểm tra trợ động từ/phó từ phủ định trong bối cảnh 2 vế tương phản rõ nghĩa (VD: \"He is a doctor. He [isn't] a nurse.\"); CẤM viết câu đơn cụt kèm đối cực khẳng định làm nhiễu.",
-  'Góc độ 3/5 — Biến thể Nghi vấn / Đối thoại ngắn: kiểm tra trật tự câu hỏi hoặc câu phản hồi 2 vế.',
-  'Góc độ 4/5 — Biến thể Chủ ngữ & Hòa hợp: đổi ngôi nhân xưng/số ít–số nhiều/chủ ngữ ghép để chống học vẹt.',
-  'Góc độ 5/5 — Biến thể Bẫy L1 Tinh vi: tình huống thực tế mới mẻ đánh trực diện vào lỗi chuyển di tiếng Việt dễ nhầm nhất.'
-];
+/**
+ * 5 góc độ luyện sâu cho chế độ Ghim chuyên đề — cô lập hoàn toàn theo EN / ZH.
+ * @type {Record<SyllabusLang, string[]>}
+ */
+const PINNED_MULTI_ANGLES_BY_LANG = {
+  en: [
+    'Góc độ 1/5 — Nhận diện chuẩn mực: câu khẳng định rõ mỏ neo thời gian/vật lý/ngữ cảnh.',
+    "Góc độ 2/5 — Biến thể Phủ định (khóa Mỏ Neo Cực Tính): kiểm tra trợ động từ phủ định trong bối cảnh 2 vế tương phản rõ nghĩa (VD: \"He is a doctor. He [isn't] a nurse.\"); CẤM viết câu đơn cụt kèm đối cực khẳng định làm nhiễu.",
+    'Góc độ 3/5 — Biến thể Nghi vấn / Đối thoại ngắn: kiểm tra trật tự câu hỏi hoặc câu phản hồi 2 vế.',
+    'Góc độ 4/5 — Biến thể Chủ ngữ & Hòa hợp: đổi ngôi nhân xưng/số ít–số nhiều/chủ ngữ ghép để chống học vẹt.',
+    'Góc độ 5/5 — Biến thể Bẫy L1 Tinh vi: tình huống thực tế mới mẻ đánh trực diện vào lỗi chuyển di tiếng Việt dễ nhầm nhất.'
+  ],
+  zh: [
+    'Góc độ 1/5 — Nhận diện chuẩn mực: câu khẳng định rõ mỏ neo thời gian/vật lý/ngữ cảnh.',
+    'Góc độ 2/5 — Biến thể Phủ định (khóa Mỏ Neo Cực Tính): kiểm tra phó từ phủ định (不/没/别) trong bối cảnh 2 vế tương phản rõ nghĩa (VD: "今天不是星期一，而是星期二。"); CẤM viết câu đơn cụt kèm đối cực khẳng định làm nhiễu.',
+    'Góc độ 3/5 — Biến thể Nghi vấn / Đối thoại ngắn: kiểm tra trật tự câu hỏi hoặc câu phản hồi 2 vế.',
+    'Góc độ 4/5 — Biến thể Chủ ngữ & Bối cảnh: đổi ngôi nhân xưng/tân ngữ/trạng ngữ để chống học vẹt.',
+    'Góc độ 5/5 — Biến thể Bẫy L1 Tinh vi: tình huống thực tế mới mẻ đánh trực diện vào lỗi chuyển di tiếng Việt dễ nhầm nhất.'
+  ]
+};
 
 /** @type {string[]} */
 const PINNED_LIFE_SCENARIOS = [
@@ -488,9 +524,9 @@ export const getSyllabusTopics = (params = {}) => {
 /**
  * Bốc mục tiêu ngữ pháp kế tiếp theo 2 chế độ:
  * - `grammarFocusId === 'auto'`: Shuffle-Bag phủ 100% chuyên đề của bậc mới lặp lại,
- *   có Boundary Anti-Repeat và luân phiên 4 dạng câu.
+ *   có Boundary Anti-Repeat và luân phiên 4 dạng câu (cô lập EN/ZH).
  * - `grammarFocusId === '<topic_id>'`: Ghim cố định 1 chuyên đề và xoay vòng
- *   5 góc độ luyện tập x 8 bối cảnh đời sống (40 biến thể không trùng lặp).
+ *   5 góc độ luyện tập (cô lập EN/ZH) x 8 bối cảnh đời sống (40 biến thể không trùng).
  *
  * @param {{
  *   lang?: any,
@@ -527,6 +563,8 @@ export const pickNextSyllabusTarget = (params = {}) => {
   const isPinnedRequest = Boolean(
     requestedFocus && requestedFocus.toLowerCase() !== 'auto'
   );
+  const langAngles = PINNED_MULTI_ANGLES_BY_LANG[safeLang];
+  const langForms = AUTO_SENTENCE_FORMS_BY_LANG[safeLang];
 
   // --------------------------------------------------------------------------
   // NHÁNH 1: GHIM CHUYÊN ĐỀ CỐ ĐỊNH (PINNED MULTI-ANGLE 5 GÓC ĐỘ x 8 BỐI CẢNH)
@@ -541,7 +579,7 @@ export const pickNextSyllabusTarget = (params = {}) => {
       };
       const angleIdx = Number(prev.angleCursor) || 0;
       const scenarioIdx = Number(prev.scenarioCursor) || 0;
-      const angleLabel = PINNED_MULTI_ANGLES[angleIdx % PINNED_MULTI_ANGLES.length];
+      const angleLabel = langAngles[angleIdx % langAngles.length];
       const scenarioHint =
         PINNED_LIFE_SCENARIOS[scenarioIdx % PINNED_LIFE_SCENARIOS.length];
 
@@ -567,14 +605,13 @@ export const pickNextSyllabusTarget = (params = {}) => {
         grammarTopicId: pinnedTopic.id,
         grammarLabel: pinnedTopic.label,
         category: pinnedTopic.category,
-        sentenceForm: `pinned_angle_${(angleIdx % PINNED_MULTI_ANGLES.length) + 1}`,
+        sentenceForm: `pinned_angle_${(angleIdx % langAngles.length) + 1}`,
         sentenceFormInstruction: angleLabel,
         angleLabel,
         scenarioHint,
-        rotationRound: Math.floor(angleIdx / PINNED_MULTI_ANGLES.length) + 1,
-        remainingInCycle:
-          PINNED_MULTI_ANGLES.length - 1 - (angleIdx % PINNED_MULTI_ANGLES.length),
-        totalInCycle: PINNED_MULTI_ANGLES.length
+        rotationRound: Math.floor(angleIdx / langAngles.length) + 1,
+        remainingInCycle: langAngles.length - 1 - (angleIdx % langAngles.length),
+        totalInCycle: langAngles.length
       };
     }
   }
@@ -612,7 +649,7 @@ export const pickNextSyllabusTarget = (params = {}) => {
   const nextTopicId = bag.shift() || topics[0].id;
   const chosen = topicById.get(nextTopicId) || topics[0];
   const formCursor = Number(prevState.formCursor) || 0;
-  const formObj = AUTO_SENTENCE_FORMS[formCursor % AUTO_SENTENCE_FORMS.length];
+  const formObj = langForms[formCursor % langForms.length];
 
   setBucketState(autoBucketKey, {
     bag,
@@ -649,14 +686,62 @@ export const pickNextSyllabusTarget = (params = {}) => {
 };
 
 // ============================================================================
-// 5. BỘ CHUYỂN DỊCH PROMPT ĐA GAME + TƯỜNG LỬA SƯ PHẠM LỚP 1 + OPEN-CLOZE ĐỊA NGỤC
+// 5. BỘ CHUYỂN DỊCH PROMPT ĐA GAME CÔ LẬP NGÔN NGỮ TUYỆT ĐỐI (EN_ONLY / ZH_ONLY)
 // ============================================================================
 
 /**
+ * Dựng khối Tường lửa Sư phạm Điền Từ thuần Tiếng Anh (0 chữ Hán, nén gọn Token).
+ *
+ * @param {SyllabusTarget} target
+ * @param {boolean} isHellMode
+ * @returns {string}
+ */
+const buildEnFillBlankRules = (target, isHellMode) => {
+  let out = '\n[TƯỜNG LỬA SƯ PHẠM — ĐIỀN TỪ TIẾNG ANH]:\n';
+  out +=
+    '1. BLIND-HINT SELF-CHECK: Che bản dịch Tiếng Việt (hint) và không có tranh — câu Tiếng Anh tự thân phải đủ mỏ neo để DUY NHẤT 1 đáp án đúng (CẤM câu may rủi kiểu "The cat is ___ the table." với under/on/in/at).\n';
+  out +=
+    "2. LUẬT MỎ NEO CỰC TÍNH: CẤM đặt cặp đối cực khẳng–phủ định (is/isn't, are/aren't, am/am not, can/can't, do/don't, does/doesn't, did/didn't, will/won't, was/wasn't, were/weren't, has/hasn't, have/haven't, should/shouldn't, must/mustn't) trong câu đơn cụt (VD CẤM: \"He [___] a nurse.\" có cả 'is' và 'isn't'). Muốn kiểm tra phủ định phải viết 2 vế tương phản (VD: \"He is a doctor. He [isn't] a nurse.\") hoặc chỉ dùng 3 nhiễu sai ngôi/sai trợ động từ.\n";
+  out +=
+    '3. CẤM ĐỒNG NGHĨA & CHUẨN GÕ PHÍM: 3 nhiễu phải sai dứt khoát và không vượt cấp; CẤM cặp đồng nghĩa (although/though, maybe/perhaps, big/large, fast/quick, often/frequently). Đầu câu viết hoa chữ đầu CẢ 4 phương án; targetWord gọn 1–3 từ (tối đa 4 với đảo ngữ), CẤM Ø hay dấu câu rìa (; , . ? !).\n';
+
+  if (isHellMode) {
+    out +=
+      '4. CHẾ ĐỘ ĐỊA NGỤC (1 LƯỢT DUY NHẤT — OPEN-CLOZE UNIQUE): Ẩn A/B/C/D và hint. Bắt buộc đơn nghiệm tuyệt đối: (a) đục hư từ/khung cố định duy nhất; HOẶC (b) đặt từ gốc trong ngoặc ngay sau targetWord trong displaySentence (VD: "We visited (visit) our grandparents last weekend.", targetWord chỉ là "visited").\n';
+  }
+
+  out += `${isHellMode ? '5' : '4'}. KHUÔN MẪU GIẢI THÍCH 3 BƯỚC ('explanation' Tiếng Việt 2–3 câu): (a) Chỉ mỏ neo có thật trong câu Tiếng Anh; (b) Chốt quy tắc "${target.grammarLabel}"; (c) Bác bỏ dứt khoát 3 nhiễu. CẤM bào chữa ("tuy đúng ngữ pháp nhưng...", "tạo thành câu khẳng định/phủ định là sai nghĩa").\n`;
+  return out;
+};
+
+/**
+ * Dựng khối Tường lửa Sư phạm Điền Từ thuần Tiếng Trung (0 câu mẫu Tiếng Anh, nén gọn Token).
+ *
+ * @param {SyllabusTarget} target
+ * @param {boolean} isHellMode
+ * @returns {string}
+ */
+const buildZhFillBlankRules = (target, isHellMode) => {
+  let out = '\n[TƯỜNG LỬA SƯ PHẠM — ĐIỀN TỪ TIẾNG TRUNG]:\n';
+  out +=
+    '1. BLIND-HINT SELF-CHECK: Che bản dịch Tiếng Việt và không có tranh — câu chữ Hán tự thân phải đủ mỏ neo để DUY NHẤT 1 đáp án đúng (CẤM câu may rủi kiểu "小猫在桌子___睡觉。" với 上边/下边/旁边).\n';
+  out +=
+    '2. LUẬT MỎ NEO CỰC TÍNH: CẤM đặt cặp đối cực khẳng–phủ định (是/不是, 有/没有, 会/不会, 能/不能, 可以/不可以, 要/不要, 喜欢/不喜欢) trong câu đơn cụt thiếu ngữ cảnh tương phản. Muốn kiểm tra phủ định phải viết 2 vế tương phản khóa cực tính (VD: "今天不是星期一，而是星期二。").\n';
+  out +=
+    '3. CẤM ĐỒNG NGHĨA & CHUẨN CHỮ HÁN: 3 nhiễu phải sai dứt khoát và không vượt cấp; CẤM cặp đồng nghĩa (但是/可是/不过, 常常/经常, 马上/立刻, 因为/由于, 如果/假如/要是, 无论/不管, 非常/十分). 100% chữ Hán giản thể, CẤM Pinyin; targetWord gọn 1–4 chữ Hán, CẤM Ø hay dấu câu rìa (，。；？！).\n';
+
+  if (isHellMode) {
+    out +=
+      '4. CHẾ ĐỘ ĐỊA NGỤC (1 LƯỢT DUY NHẤT — OPEN-CLOZE UNIQUE): Ẩn 4 gợi ý và bản dịch. BẮT BUỘC đục hư từ/lượng từ/cặp liên từ/trợ từ cố định đơn nghiệm tuyệt đối (VD: 虽然...但是, 只有...才, 把/被, 的/得/地, 了/着/过, 量词 chuẩn theo danh từ) để không thể thay bằng chữ Hán khác.\n';
+  }
+
+  out += `${isHellMode ? '5' : '4'}. KHUÔN MẪU GIẢI THÍCH 3 BƯỚC ('explanation' Tiếng Việt 2–3 câu): (a) Chỉ mỏ neo có thật trong câu chữ Hán; (b) Chốt quy tắc "${target.grammarLabel}"; (c) Bác bỏ dứt khoát 3 nhiễu. CẤM bào chữa ("tuy đúng ngữ pháp nhưng...", "tạo thành câu khẳng định/phủ định là sai nghĩa").\n`;
+  return out;
+};
+
+/**
  * Dựng chỉ thị chuyên biệt cho từng dạng trò chơi từ cùng 1 `SyllabusTarget`,
- * nhúng trọn Tường lửa Sư phạm Lớp 1 (Blind-Hint Self-Check, Luật Mỏ Neo Cực Tính,
- * Hàng rào Cấm Vượt Cấp cho cả 3 distractors, Cấm Đồng Nghĩa, Casing Parity,
- * Chặn Ø/dấu câu rìa, Khuôn mẫu Giải thích 3 bước & Open-Cloze Địa Ngục).
+ * cô lập tuyệt đối đường ống ngôn ngữ EN / ZH (0 rò rỉ chéo) và nén gọn Input Token.
  *
  * @param {SyllabusTarget | null | undefined} target
  * @param {{
@@ -681,79 +766,58 @@ export const buildSyllabusPromptBlock = (target, opts = {}) => {
   const isZh = safeLang === 'zh';
 
   let block = '\n[QUY TẮC ƯU TIÊN TUYỆT ĐỐI — GIÁO TRÌNH NGỮ PHÁP LOW / MIDDLE / HIGH]:\n';
-  block +=
-    'Mọi chỉ thị dưới đây có hiệu lực ƯU TIÊN CAO NHẤT trên mọi mô tả tổng quát của cấp độ.\n';
-  block += `- Cấp độ & Bậc độ sâu: ${target.levelLabel} · ${target.contentTierLabel}\n`;
-  block += `- Độ dài câu mục tiêu: ${target.unitRange}\n`;
+  block += 'Ưu tiên CAO NHẤT trên mọi mô tả tổng quát của cấp độ.\n';
+  block += `- Cấp độ & Bậc: ${target.levelLabel} · ${target.contentTierLabel} | Độ dài câu: ${target.unitRange}\n`;
   if (isZh && target.idiomBudget) {
     block += `- Ngân sách thành ngữ (成语): ${target.idiomBudget}\n`;
   }
   block += `- HÀNG RÀO CẤM VƯỢT CẤP (ÁP DỤNG BẮT BUỘC CHO CẢ CÂU HỎI, ĐÁP ÁN ĐÚNG LẪN CẢ 3 ĐÁP ÁN NHIỄU): ${target.forbidden}\n`;
   if (!isZh) {
     block +=
-      '  -> TUYỆT ĐỐI KHÔNG dùng thì/dạng chia vượt cấp trong 3 đáp án nhiễu (VD: ở các bậc cấm Quá khứ đơn hay chia ngôi 3 số ít, CẤM sinh bộ tứ {V, V-ing, V-ed, V-s} như open/opening/opened/opens hoặc nhét does/doesn\'t/did/was/were vào distractors).\n';
+      "  -> CẤM chia thì/ngôi vượt cấp trong 3 đáp án nhiễu (VD: bậc cấm Quá khứ đơn hay chia ngôi 3 CẤM sinh bộ tứ {V, V-ing, V-ed, V-s} hoặc nhét does/doesn't/did/was/were).\n";
   }
-  block += `- CHUYÊN ĐỀ NGỮ PHÁP BẮT BUỘC: [${target.category}] ${target.grammarLabel}\n`;
-  block += `- CẤU TRÚC & MỎ NEO CHUẨN: ${target.topic.structure}\n`;
-  block += `- QUY TẮC TẠO NHIỄU (BẪY L1 VIỆT NAM): ${target.topic.distractorRule}\n`;
+  block += `- CHUYÊN ĐỀ BẮT BUỘC: [${target.category}] ${target.grammarLabel}\n`;
+  block += `- CẤU TRÚC & MỎ NEO: ${target.topic.structure}\n`;
+  block += `- QUY TẮC TẠO NHIỄU L1: ${target.topic.distractorRule}\n`;
 
   if (target.mode === 'pinned') {
-    block += `- BIẾN THỂ LUYỆN SÂU (GHIM CHUYÊN ĐỀ): ${target.angleLabel} | Chủ đề ngữ cảnh gợi ý: "${target.scenarioHint}". Sáng tạo tình huống hoàn toàn mới, không chép nguyên văn câu mẫu.\n`;
+    block += `- BIẾN THỂ LUYỆN SÂU (GHIM): ${target.angleLabel} | Chủ đề gợi ý: "${target.scenarioHint}". Sáng tạo tình huống mới, không chép nguyên văn mẫu.\n`;
   } else {
-    block += `- DẠNG CÂU MỤC TIÊU: ${target.sentenceFormInstruction} Sáng tạo tình huống mới tự nhiên, không chép y nguyên câu mẫu.\n`;
+    block += `- DẠNG CÂU: ${target.sentenceFormInstruction} Sáng tạo tình huống mới, không chép nguyên văn mẫu.\n`;
   }
 
-  // Nhánh 1: Game Điền Từ (Fill in the Blank — Tường lửa Sư phạm Lớp 1 + Open-Cloze Địa Ngục)
+  // Nhánh 1: Game Điền Từ (tách rạch ròi 2 đường ống EN_ONLY & ZH_ONLY)
   if (gameType.includes('fill_blank') || gameType.includes('fillblank')) {
-    block += '\n[TƯỜNG LỬA SƯ PHẠM LỚP 1 CHO GAME ĐIỀN TỪ — BẮT BUỘC 100%]:\n';
-    block +=
-      '1. ĐỘC LẬP BẢN DỊCH (BLIND-HINT SELF-CHECK): Tự kiểm tra bằng cách CHE ĐI bản dịch Tiếng Việt (hint) và giả định KHÔNG CÓ tranh minh họa. Câu ngoại ngữ tự thân PHẢI chứa đủ mỏ neo (ngữ pháp, thời gian, vật lý, giới tính/tiền ngữ hoặc logic 2 vế) để chỉ có DUY NHẤT 1 đáp án đúng trong 4 phương án {targetWord + 3 distractors}. CẤM câu may rủi kiểu "The cat is ___ the table." với under/on/in/at.\n';
     block += isZh
-      ? '2. LUẬT MỎ NEO CỰC TÍNH (CHỐNG BẪY KHẲNG–PHỦ ĐỊNH): TUYỆT ĐỐI CẤM đặt cặp đối cực khẳng định–phủ định (是/不是, 有/没有, 会/不会, 能/不能, 可以/不可以, 要/不要, 喜欢/不喜欢) cùng trong 4 phương án của một câu đơn cụt thiếu ngữ cảnh tương phản. Muốn kiểm tra phủ định, BẮT BUỘC viết 2 vế tương phản khóa cực tính (VD: "今天不是星期一，而是星期二。").\n'
-      : "2. LUẬT MỎ NEO CỰC TÍNH (CHỐNG BẪY KHẲNG–PHỦ ĐỊNH): TUYỆT ĐỐI CẤM đặt cặp đối cực khẳng định–phủ định (is/isn't, are/aren't, am/am not, can/can't, do/don't, does/doesn't, did/didn't, will/won't, was/wasn't, were/weren't, has/hasn't, have/haven't, should/shouldn't, must/mustn't) cùng trong 4 phương án của một câu đơn cụt thiếu ngữ cảnh (VD CẤM: \"He [___] a nurse.\" có cả 'is' lẫn 'isn't'). Muốn kiểm tra phủ định, BẮT BUỘC viết bối cảnh 2 vế tương phản khóa cực tính (VD: \"He is a doctor. He [isn't] a nurse.\") HOẶC chỉ dùng 3 nhiễu sai ngôi/sai trợ động từ (không nhét đối cực khẳng định vào).\n";
-    block +=
-      '3. CẤM ĐỒNG NGHĨA & ĐỒNG BỘ VIẾT HOA: Cả 3 distractors phải SAI DỨT KHOÁT khi lắp vào câu và TUÂN THỦ 100% HÀNG RÀO CẤM VƯỢT CẤP; TUYỆT ĐỐI CẤM đặt cặp đồng nghĩa thay thế được cho nhau (VD EN: although/though, maybe/perhaps, big/large, fast/quick, often/frequently; VD ZH: 但是/可是/不过, 常常/经常, 马上/立刻, 因为/由于, 如果/假如/要是, 无论/不管, 非常/十分).' +
-      (isZh
-        ? ' 100% chữ Hán giản thể, TUYỆT ĐỐI CẤM chèn Pinyin vào câu hay đáp án.\n'
-        : ' Nếu vị trí đục lỗ ở ĐẦU CÂU, viết hoa chữ cái đầu của CẢ 4 phương án để không lộ đáp án.\n');
-    block += isZh
-      ? '4. CHUẨN GÕ PHÍM: targetWord dài gọn 1–4 chữ Hán giản thể (tồn tại nguyên văn trong displaySentence); CẤM ký tự Ø, chuỗi rỗng hay dấu câu rìa (，。；？！).\n'
-      : '4. CHUẨN GÕ PHÍM: targetWord dài gọn 1–3 từ (tối đa 4 từ với đảo ngữ cao cấp, tồn tại nguyên văn trong displaySentence); CẤM ký tự Ø, chuỗi rỗng hay dấu câu rìa (; , . ? !).\n';
-
-    if (isHellMode) {
-      block +=
-        '5. CHẾ ĐỘ ĐỊA NGỤC (1 LƯỢT DUY NHẤT — OPEN-CLOZE UNIQUE): Người chơi KHÔNG thấy 4 từ gợi ý A/B/C/D và KHÔNG có nút dịch nghĩa. Câu hỏi PHẢI đạt Đơn Nghiệm Tuyệt Đối theo 1 trong 2 cách: (a) đục hư từ/khung cố định không thể thay bằng từ khác (mạo từ, giới từ cố định, cặp liên từ, đại từ quan hệ/phản thân, lượng từ chuẩn); HOẶC (b) nếu kiểm tra chia động từ/so sánh/từ loại có nhiều từ hợp nghĩa, BẮT BUỘC đặt từ gốc trong ngoặc đơn ngay sau targetWord trong displaySentence (VD: "We visited (visit) our grandparents last weekend." với targetWord chỉ là "visited", KHÔNG kèm "(visit)").\n';
-    }
-
-    block +=
-      `${isHellMode ? '6' : '5'}. KHUÔN MẪU GIẢI THÍCH 3 BƯỚC ('explanation' bằng Tiếng Việt có dấu, 2–3 câu): (a) Chỉ đích danh mỏ neo có thật trong câu ngoại ngữ; (b) Chốt quy tắc của chuyên đề "${target.grammarLabel}"; (c) Giải thích vì sao 3 đáp án nhiễu sai dứt khoát. TUYỆT ĐỐI CẤM lời giải thích bào chữa kiểu "tuy đúng ngữ pháp nhưng không khớp ví dụ / không mô tả đúng vị trí thường nằm / so với đáp án tốt nhất / tạo thành câu khẳng định (hoặc phủ định) là sai nghĩa".\n`;
+      ? buildZhFillBlankRules(target, isHellMode)
+      : buildEnFillBlankRules(target, isHellMode);
     return block;
   }
 
   // Nhánh 2: Trắc nghiệm Ngữ pháp (grammar_mcq)
   if (gameType.includes('mcq') || gameType.includes('quiz')) {
     block +=
-      '\n[CHỈ THỊ TRẮC NGHIỆM NGỮ PHÁP]: Tạo câu hỏi 4 phương án (chỉ 1 đáp án đúng duy nhất), tuân thủ Blind-Hint Self-Check, Luật Mỏ Neo Cực Tính (cấm đối cực khẳng–phủ định trong câu đơn cụt), tuân thủ Hàng rào Cấm Vượt Cấp cho cả 3 nhiễu, cấm cặp đồng nghĩa và viết explanation Tiếng Việt 3 bước sắc nét (chỉ mỏ neo -> chốt quy tắc -> bác bỏ 3 nhiễu).\n';
+      '\n[CHỈ THỊ TRẮC NGHIỆM NGỮ PHÁP]: Tạo câu hỏi 4 phương án (duy nhất 1 đáp án đúng), tuân thủ Blind-Hint Self-Check, Luật Mỏ Neo Cực Tính, Hàng rào Cấm Vượt Cấp cho cả 3 nhiễu, cấm cặp đồng nghĩa và giải thích Tiếng Việt 3 bước.\n';
     return block;
   }
 
   // Nhánh 3: Tìm lỗi sai (spot_mistake)
   if (gameType.includes('spot_mistake') || gameType.includes('spotmistake')) {
     block +=
-      '\n[CHỈ THỊ TÌM LỖI SAI]: Viết 1 câu hoàn chỉnh đúng chuyên đề trên, sau đó cố ý bẻ gãy DUY NHẤT 1 từ độc lập theo đúng lỗi L1 trong quy tắc nhiễu (cấm lỗi chuỗi con nằm trong từ ghép và tuân thủ Hàng rào Cấm Vượt Cấp). Giải thích Tiếng Việt rõ ràng lỗi sai & cách sửa.\n';
+      '\n[CHỈ THỊ TÌM LỖI SAI]: Viết 1 câu đúng chuyên đề trên rồi bẻ gãy DUY NHẤT 1 từ độc lập theo lỗi L1 (cấm lỗi chuỗi con trong từ ghép và không vượt cấp). Giải thích Tiếng Việt lỗi sai & cách sửa.\n';
     return block;
   }
 
   // Nhánh 4: Ghép câu (scramble)
   if (gameType.includes('scramble')) {
     block +=
-      '\n[CHỈ THỊ GHÉP CÂU]: Viết 1 câu hoàn chỉnh thể hiện rõ chuyên đề ngữ pháp trên, độ dài đúng khung mục tiêu và sinh từ rác đánh trúng lỗi L1 trong quy tắc nhiễu (không vượt cấp).\n';
+      '\n[CHỈ THỊ GHÉP CÂU]: Viết 1 câu đúng chuyên đề và khung độ dài mục tiêu, sinh từ rác đánh trúng lỗi L1 (không vượt cấp).\n';
     return block;
   }
 
   // Nhánh 5: Nghe hiểu & Đọc hiểu (listening / reading_passage)
   block +=
-    '\n[CHỈ THỊ NGHE / ĐỌC HIỂU]: Lồng ghép tự nhiên cấu trúc ngữ pháp trên vào kịch bản/đoạn văn, tuân thủ tuyệt đối hàng rào cấm vượt cấp và giải thích đáp án bằng Tiếng Việt có dấu.\n';
+    '\n[CHỈ THỊ NGHE / ĐỌC HIỂU]: Lồng ghép tự nhiên cấu trúc ngữ pháp trên vào kịch bản/đoạn văn, tuân thủ hàng rào cấm vượt cấp và giải thích bằng Tiếng Việt có dấu.\n';
   return block;
 };
 

@@ -1,36 +1,38 @@
 // ============================================================================
 // FILE: tests/unit/grammarSyllabus.test.js
 // NGUỒN GỐC: Bộ Kiểm thử Tự động Vitest (0 Token thật)
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 11:50 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 15:46 (GMT+7)
 // NHIỆM VỤ: Kiểm định toàn diện Hệ thống Giáo trình Ngữ pháp Phổ quát 54 bậc /
 //           486 chuyên đề (EN + ZH), Động cơ xoay vòng Shuffle-Bag & Pinned
 //           Multi-Angle, Tường lửa Sư phạm 4 Lớp (Prompt + Syllabus + Code Guard
 //           0ms + Card Mode aiMask), Luật Số lượt thử maxAttempts (2 / 2 / 1)
-//           và khóa cứng hồi quy cho cả 3 lỗi thực tế trong report2.md:
+//           và khóa cứng hồi quy toàn diện cho report2.md:
 //           1. Toàn vẹn 4 kho giáo trình: 27 bậc EN (270 chuyên đề) + 27 bậc ZH
 //              (216 chuyên đề) = 54 bậc / 486 chuyên đề, 0 trùng ID, 0 trường rỗng.
-//           2. Động cơ `grammarSyllabusEngine (Ver 1.1)`: `getContentTierOptions`,
+//           2. Động cơ `grammarSyllabusEngine (Ver 1.2)`: `getContentTierOptions`,
 //              Auto Shuffle-Bag + Boundary Anti-Repeat + 4 dạng câu, Pinned
 //              Multi-Angle 5x8 và chuyển dịch Prompt đa game + Open-Cloze Địa Ngục.
-//           3. Tường lửa Sư phạm Lớp 1 (`aiFactoryPrompts.js Ver 1.2`) & Lớp 3
-//              (`examLanguageGuard.js Ver 1.4`): Casing Parity, Hard Synonym
+//           3. Tường lửa Sư phạm Lớp 1 (`aiFactoryPrompts.js Ver 1.3`) & Lớp 3
+//              (`examLanguageGuard.js Ver 1.5`): Casing Parity, Hard Synonym
 //              Guard EN/ZH, Post-hoc Detector & chặn ký tự `Ø` / dấu câu rìa.
 //           4. Tường lửa Sư phạm Lớp 4 (`aiWordGamesEngine.js Ver 1.3 — aiMask`,
 //              mock `callGeminiApi` 0 Token): Prompt 3 bậc ưu tiên + Gatekeeper 0ms.
 //           5. Luật Số lượt thử `maxAttempts` (`easy=2`, `hard=2`, `hell=1`) &
 //              đường ống `contentTier` / `grammarFocusId` / Harvest Excel 12 cột.
-//           6. Nâng cấp Ver 1.1 (Khóa cứng 3 lỗi thực tế report2.md — LEVEL 2 LOW):
-//              - Lỗi #1: Phân biệt dấu nháy đơn `'` (`Tom's`/`toms`, `isn't`/`isnt`,
-//                `parents'`/`parents`, `it's`/`its`), quy đổi nháy cong iOS/Mac (`’`),
-//                giữ khoảng trắng EN và kiểm chứng cờ `apostropheMismatch`.
-//              - Lỗi #2: Polarity Collision Guard (0ms) chặn cặp đối cực EN/ZH
-//                trong câu đơn cụt (`He [___] a nurse.` với `is`/`isn't`), chặn
-//                giải thích bào chữa cực tính, cho PASS 100% câu 2 vế tương phản.
-//              - Lỗi #3: Over-Level Distractor Morphology Guard (0ms) chặn
-//                `opened`/`opens`/`swam`/`doesn't`/`did`/`was` vượt cấp, đồng thời
-//                bảo chứng PASS 100% cho `en2_l_possessive_s` (`Tom's`/`Toms`) &
-//                `en1_l_how_many` (`clocks`/`clock`).
+//           6. Nhóm 6 (report2.md Đợt 1): Chấm chặt dấu nháy đơn `'`, Polarity
+//              Collision Guard 0ms và Over-Level Distractor Morphology Guard 0ms.
+//           7. Nâng cấp Ver 1.2 — Nhóm 7 (report2.md Đợt 2):
+//              - Zero Cross-Language Leakage EN/ZH (`0` chữ Hán trong prompt EN,
+//                `0` câu mẫu Tiếng Anh trong prompt ZH) & diệt 3 xung đột nội bộ
+//                nhánh `fill_blank` trong `aiFactoryPrompts.js`.
+//              - Valid-Phrase Distractor Guard (0ms) + False Grammar Claim
+//                Detector chặn `in here`/`in there` ở `en2_l_room_location`,
+//                `different to` ở `en4_m_as_different_from` và `Will`/`Do` ở
+//                `en3_h_shall_we`.
+//              - History Sanitizer (`buildHistoryPrompt` trong `aiFactoryUtils.js`):
+//                bảo toàn dấu `'` diệt rác `aren`/`don`, khử trùng 3 bản sao về 1,
+//                lọc cụm ngắn chức năng (`over there`, `in here`) và kẹp trần 20 mục.
 // ============================================================================
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -59,6 +61,7 @@ import {
   validateRawQuestionData
 } from '../../src/engines/exam/examLanguageGuard.js';
 import { buildForgeSystemPrompt } from '../../src/engines/factory/aiFactoryPrompts.js';
+import { buildHistoryPrompt } from '../../src/engines/factory/aiFactoryUtils.js';
 import { aiMask } from '../../src/engines/ai/aiWordGamesEngine.js';
 import {
   resolveFillBlankConfig,
@@ -300,7 +303,7 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
   // NHÓM 3: TƯỜNG LỬA SƯ PHẠM LỚP 1 & LỚP 3 (0ms · 0 TOKEN)
   // ==========================================================================
   describe('3. Tường lửa Sư phạm Lớp 1 (aiFactoryPrompts) & Lớp 3 (examLanguageGuard 0ms)', () => {
-    it('3.1. aiFactoryPrompts (Ver 1.2) nhúng đầy đủ Blind-Hint Self-Check, Casing Parity & Giải thích 3 bước cho EN/ZH', () => {
+    it('3.1. aiFactoryPrompts (Ver 1.3) nhúng đầy đủ Blind-Hint Self-Check, Casing Parity & Giải thích 3 bước cho EN/ZH', () => {
       const enSys = buildForgeSystemPrompt(
         'context',
         'fill_blank',
@@ -873,7 +876,7 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(validHowManyLevel1.valid).toBe(true);
 
-      // Xác thực dữ liệu enSyllabusBasic (Ver 1.1): giữ nguyên en2_l_possessive_s & siết chuẩn en2_l_be_jobs / en2_l_dont_imperative
+      // Xác thực dữ liệu enSyllabusBasic (Ver 1.2): giữ nguyên en2_l_possessive_s & siết chuẩn en2_l_be_jobs / en2_l_dont_imperative
       const level2LowTopics = EN_SYLLABUS_BASIC.en_level_2.low.topics;
       expect(level2LowTopics.some((t) => t.id === 'en2_l_possessive_s')).toBe(true);
 
@@ -882,7 +885,298 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
 
       const dontTopic = level2LowTopics.find((t) => t.id === 'en2_l_dont_imperative');
       expect(dontTopic?.structure).toContain("KHÓA ĐỤC [Don't]");
-      expect(dontTopic?.distractorRule).toContain('No, Not, Isn\'t, Aren\'t');
+      expect(dontTopic?.distractorRule).toContain("No, Not, Isn't, Aren't");
+    });
+  });
+
+  // ==========================================================================
+  // NHÓM 7: KHÓA CỨNG CÔ LẬP NGÔN NGỮ EN/ZH, VALID-PHRASE GUARD & HISTORY SANITIZER
+  // ==========================================================================
+  describe('7. Khóa cứng report2.md Đợt 2 (Zero Cross-Language Leakage, Valid-Phrase Guard & History Sanitizer)', () => {
+    it('7.1. Cô lập đường ống ngôn ngữ tuyệt đối EN / ZH (0 chữ Hán trong prompt EN, 0 ví dụ EN trong prompt ZH) & diệt 3 xung đột nội bộ fill_blank', () => {
+      // 1. System Prompt Tiếng Anh (aiFactoryPrompts Ver 1.3): 0 chữ Hán & không xung đột options/in-on-under
+      const enSys = buildForgeSystemPrompt(
+        'context',
+        'fill_blank',
+        'en_level_2',
+        'en',
+        '',
+        'sentence',
+        false,
+        false
+      );
+      expect(enSys).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(enSys).not.toContain('tất cả các đáp án (options) đều phải là các câu văn hoàn chỉnh');
+      expect(enSys).not.toContain('in/on/under');
+      expect(enSys).toContain("'targetWord' và 3 'distractors' đều là từ/cụm ngắn");
+
+      // 2. System Prompt Tiếng Trung (aiFactoryPrompts Ver 1.3): 0 câu ví dụ Tiếng Anh
+      const zhSys = buildForgeSystemPrompt(
+        'context',
+        'fill_blank',
+        'zh_level_2',
+        'zh',
+        '',
+        'sentence',
+        false,
+        false
+      );
+      expect(zhSys).not.toContain('The cat is ___ the table');
+      expect(zhSys).not.toContain('although/though');
+      expect(zhSys).not.toContain('CASING PARITY');
+      expect(zhSys).toContain('小猫在桌子___睡觉');
+
+      // 3. Syllabus Prompt Tiếng Anh (grammarSyllabusEngine Ver 1.2): quét đủ 4 dạng Auto + 5 góc Pinned + Hell -> 0 chữ Hán
+      for (let i = 0; i < 4; i += 1) {
+        const autoTarget = pickNextSyllabusTarget({
+          lang: 'en',
+          level: 'en_level_2',
+          contentTier: 'low',
+          grammarFocusId: 'auto',
+          gameType: 'fill_blank',
+          difficulty: i % 2 === 0 ? 'easy' : 'hell'
+        });
+        const enBlock = buildSyllabusPromptBlock(autoTarget, {
+          gameType: 'fill_blank',
+          lang: 'en',
+          difficulty: i % 2 === 0 ? 'easy' : 'hell'
+        });
+        expect(enBlock).not.toMatch(/[\u4e00-\u9fff]/);
+      }
+
+      for (let i = 0; i < 5; i += 1) {
+        const pinnedTarget = pickNextSyllabusTarget({
+          lang: 'en',
+          level: 'en_level_2',
+          contentTier: 'low',
+          grammarFocusId: 'en2_l_room_location',
+          gameType: 'fill_blank',
+          difficulty: 'hell'
+        });
+        const enPinnedBlock = buildSyllabusPromptBlock(pinnedTarget, {
+          gameType: 'fill_blank',
+          lang: 'en',
+          difficulty: 'hell'
+        });
+        expect(enPinnedBlock).not.toMatch(/[\u4e00-\u9fff]/);
+      }
+
+      // 4. Syllabus Prompt Tiếng Trung (grammarSyllabusEngine Ver 1.2): quét đủ 4 dạng Auto + 5 góc Pinned + Hell -> 0 câu mẫu Tiếng Anh
+      for (let i = 0; i < 4; i += 1) {
+        const zhAuto = pickNextSyllabusTarget({
+          lang: 'zh',
+          level: 'zh_level_2',
+          contentTier: 'middle',
+          grammarFocusId: 'auto',
+          gameType: 'fill_blank',
+          difficulty: i % 2 === 0 ? 'easy' : 'hell'
+        });
+        const zhBlock = buildSyllabusPromptBlock(zhAuto, {
+          gameType: 'fill_blank',
+          lang: 'zh',
+          difficulty: i % 2 === 0 ? 'easy' : 'hell'
+        });
+        expect(zhBlock).not.toContain('The cat is ___ the table');
+        expect(zhBlock).not.toContain('He is a doctor');
+        expect(zhBlock).not.toContain("He [isn't] a nurse");
+        expect(zhBlock).not.toContain('We visited (visit)');
+        expect(zhBlock).not.toContain('although/though');
+        expect(zhBlock).not.toContain("is/isn't");
+      }
+
+      const zhFirstId = getSyllabusTopics({
+        lang: 'zh',
+        level: 'zh_level_2',
+        contentTier: 'middle',
+        gameType: 'fill_blank'
+      })[0].id;
+      for (let i = 0; i < 5; i += 1) {
+        const zhPinned = pickNextSyllabusTarget({
+          lang: 'zh',
+          level: 'zh_level_2',
+          contentTier: 'middle',
+          grammarFocusId: zhFirstId,
+          gameType: 'fill_blank',
+          difficulty: 'hell'
+        });
+        const zhPinnedBlock = buildSyllabusPromptBlock(zhPinned, {
+          gameType: 'fill_blank',
+          lang: 'zh',
+          difficulty: 'hell'
+        });
+        expect(zhPinnedBlock).not.toContain('He is a doctor');
+        expect(zhPinnedBlock).not.toContain('We visited (visit)');
+      }
+    });
+
+    it("7.2. Valid-Phrase Distractor Guard (0ms) & False Grammar Claim Detector chặn in here / different to / Will-Do", () => {
+      // 1. Mẫu lỗi thực tế ảnh image_d93404 / log.md -> bị đánh rớt ngay 0ms
+      const badInHere = validateRawQuestionData(
+        {
+          displaySentence: 'The big kitchen is [__________].',
+          targetWord: 'over there',
+          distractors: ['in here', 'at there', 'on here'],
+          explanation: "Ta dùng cụm 'over there' để chỉ vị trí ở xa.",
+          grammarTopicId: 'en2_l_room_location'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(badInHere.valid).toBe(false);
+
+      // 2. Chặn lời giải thích giảng sai kiến thức rằng 'in here' là sai ngữ pháp
+      const badFalseClaim = validateRawQuestionData(
+        {
+          displaySentence: 'Look at that room! The big kitchen is [__________].',
+          targetWord: 'over there',
+          distractors: ['at here', 'at there', 'in over there'],
+          explanation:
+            "Các phương án nhiễu 'in here', 'at there', và 'on here' đều sai ngữ pháp tiếng Anh khi kết hợp với giới từ chỉ vị trí và trạng từ.",
+          grammarTopicId: 'en2_l_room_location'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(badFalseClaim.valid).toBe(false);
+
+      // 3. Câu chuẩn sạch cho en2_l_room_location -> PASS 100%
+      const validLocation = validateRawQuestionData(
+        {
+          displaySentence: 'Look at that room! The big kitchen is [__________].',
+          targetWord: 'over there',
+          distractors: ['at here', 'at there', 'in over there'],
+          explanation:
+            "Câu có cụm 'Look at that room!' chỉ hướng ở xa nên dùng 'over there'. Các cụm 'at here', 'at there' và 'in over there' đều sai ngữ pháp vì không thêm giới từ at/in trước trạng từ chỉ nơi chốn này.",
+          grammarTopicId: 'en2_l_room_location'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(validLocation.valid).toBe(true);
+
+      // 4. ensureFillBlankDistractors lọc bỏ 'in here' / 'in there' & bù nhiễu sai ngữ pháp 100%
+      const cleanedLocationDists = ensureFillBlankDistractors(
+        ['in here', 'in there', 'at there'],
+        'over there',
+        'en',
+        [],
+        'en_level_2',
+        'Look at that room! The big kitchen is [__________].'
+      );
+      expect(cleanedLocationDists).toHaveLength(3);
+      expect(cleanedLocationDists.map((d) => d.toLowerCase())).not.toContain('in here');
+      expect(cleanedLocationDists.map((d) => d.toLowerCase())).not.toContain('in there');
+
+      // 5. Chặn 'different to' tại en4_m_as_different_from & 'Will'/'Do' tại en3_h_shall_we
+      const badDifferentTo = validateRawQuestionData(
+        {
+          displaySentence: 'Folk music is quite [__________] pop music.',
+          targetWord: 'different from',
+          distractors: ['different with', 'different to', 'same from'],
+          explanation: "Ta dùng cấu trúc 'different from'.",
+          grammarTopicId: 'en4_m_as_different_from'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(badDifferentTo.valid).toBe(false);
+
+      const badShallWe = validateRawQuestionData(
+        {
+          displaySentence: '[__________] we have a picnic in the park tomorrow?',
+          targetWord: 'Shall',
+          distractors: ['Will', 'Are', 'Is'],
+          explanation: "Dùng 'Shall we + V' để đưa ra lời đề nghị.",
+          grammarTopicId: 'en3_h_shall_we'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(badShallWe.valid).toBe(false);
+
+      // 6. Xác thực enSyllabusBasic (Ver 1.2) đã dọn sạch Prompt Poisoning ở cả 3 chuyên đề
+      const roomTopic = EN_SYLLABUS_BASIC.en_level_2.low.topics.find(
+        (t) => t.id === 'en2_l_room_location'
+      );
+      expect(roomTopic?.distractorRule).toContain('at here, at there');
+      expect(roomTopic?.distractorRule).toContain("CẤM dùng 'in here'");
+
+      const shallTopic = EN_SYLLABUS_BASIC.en_level_3.high.topics.find(
+        (t) => t.id === 'en3_h_shall_we'
+      );
+      expect(shallTopic?.distractorRule).toContain('Are, Is, Have, Shall to');
+
+      const diffTopic = EN_SYLLABUS_BASIC.en_level_4.middle.topics.find(
+        (t) => t.id === 'en4_m_as_different_from'
+      );
+      expect(diffTopic?.distractorRule).toContain('different with, different of');
+    });
+
+    it("7.3. History Sanitizer (buildHistoryPrompt): bảo toàn dấu ', diệt rác aren/don, khử trùng 3 bản sao & kẹp trần 20 mục", () => {
+      // 1. Mẫu lịch sử bẩn thực tế trích từ log.md (nhân 3 bản sao + chứa rác aren/don/over there/at)
+      const dirtyHistory = [
+        'at',
+        'is',
+        'over there',
+        'in here',
+        'aren',
+        'don',
+        "There aren't any pencils in my bag.",
+        'arent any pencils in my bag',
+        'arent',
+        "Don't open the door during the class.",
+        'dont open door during class',
+        'open',
+        "Look at Tom! That is Tom's new red book.",
+        'look at tom is toms new red book',
+        'toms',
+        'My bedroom is over there.',
+        'my bedroom is over there'
+      ];
+
+      const sanitized = buildHistoryPrompt(dirtyHistory);
+      expect(sanitized).toContain("aren't");
+      expect(sanitized).toContain("don't");
+      expect(sanitized).toContain("tom's");
+      expect(sanitized).not.toMatch(/\baren\b/i);
+      expect(sanitized).not.toMatch(/\bdon\b/i);
+
+      // Tách danh sách mục trong cặp ngoặc [...] để kiểm tra chính xác khử trùng & lọc nhiễu
+      const bracketMatch = sanitized.match(/\[([^\]]+)\]/);
+      expect(bracketMatch).not.toBeNull();
+      const entries = (bracketMatch?.[1] || '').split(' | ').map((s) => s.trim());
+
+      // Từ 17 mục bẩn phải nén sạch còn đúng 4 câu duy nhất (không có bản sao & không có mảnh 'over there', 'open', 'toms')
+      expect(entries).toHaveLength(4);
+      expect(entries).not.toContain('over there');
+      expect(entries).not.toContain('in here');
+      expect(entries).not.toContain('open');
+      expect(entries).not.toContain('toms');
+
+      // 2. Kẹp trần tối đa 20 khái niệm gần nhất
+      const manySentences = Array.from(
+        { length: 35 },
+        (_, idx) => `Student number ${idx + 1} visited museum yesterday.`
+      );
+      const capped = buildHistoryPrompt(manySentences);
+      const cappedEntries = (capped.match(/\[([^\]]+)\]/)?.[1] || '')
+        .split(' | ')
+        .filter(Boolean);
+      expect(cappedEntries).toHaveLength(20);
+      expect(capped).toContain('35');
+      expect(capped).not.toContain('number 1 ');
+
+      // 3. Hỗ trợ sạch tiếng Trung: lọc hư từ 1 chữ & khử mảnh con bị lồng
+      const zhHistory = buildHistoryPrompt([
+        '的',
+        '了',
+        '学习汉语',
+        '他每天去学校学习汉语。'
+      ]);
+      const zhEntries = (zhHistory.match(/\[([^\]]+)\]/)?.[1] || '')
+        .split(' | ')
+        .filter(Boolean);
+      expect(zhEntries).toEqual(['他每天去学校学习汉语。']);
     });
   });
 });
