@@ -1,28 +1,36 @@
 // ============================================================================
 // FILE: tests/unit/grammarSyllabus.test.js
-// NGUỒN GỐC: Bộ Kiểm thử Tự động Vitest (Giai đoạn C — Lượt C.4, 0 Token thật)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 06:30 (GMT+7)
+// NGUỒN GỐC: Bộ Kiểm thử Tự động Vitest (0 Token thật)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 11:50 (GMT+7)
 // NHIỆM VỤ: Kiểm định toàn diện Hệ thống Giáo trình Ngữ pháp Phổ quát 54 bậc /
 //           486 chuyên đề (EN + ZH), Động cơ xoay vòng Shuffle-Bag & Pinned
 //           Multi-Angle, Tường lửa Sư phạm 4 Lớp (Prompt + Syllabus + Code Guard
-//           0ms + Card Mode aiMask) và Luật Số lượt thử maxAttempts (2 / 2 / 1):
+//           0ms + Card Mode aiMask), Luật Số lượt thử maxAttempts (2 / 2 / 1)
+//           và khóa cứng hồi quy cho cả 3 lỗi thực tế trong report2.md:
 //           1. Toàn vẹn 4 kho giáo trình: 27 bậc EN (270 chuyên đề) + 27 bậc ZH
 //              (216 chuyên đề) = 54 bậc / 486 chuyên đề, 0 trùng ID, 0 trường rỗng.
-//           2. Động cơ `grammarSyllabusEngine`: `getContentTierOptions` (đơn cấp &
-//              Multi-select), Auto Shuffle-Bag phủ 100% + Boundary Anti-Repeat +
-//              4 dạng câu, Pinned Multi-Angle 5 góc độ x 8 bối cảnh, và chuyển dịch
-//              Prompt đa game (kèm Open-Cloze Unique cho chế độ Địa Ngục).
+//           2. Động cơ `grammarSyllabusEngine (Ver 1.1)`: `getContentTierOptions`,
+//              Auto Shuffle-Bag + Boundary Anti-Repeat + 4 dạng câu, Pinned
+//              Multi-Angle 5x8 và chuyển dịch Prompt đa game + Open-Cloze Địa Ngục.
 //           3. Tường lửa Sư phạm Lớp 1 (`aiFactoryPrompts.js Ver 1.2`) & Lớp 3
-//              (`examLanguageGuard.js Ver 1.3`): Casing Parity Auto-Sync đầu/giữa
-//              câu, Hard Synonym Collision Guard EN/ZH, Post-hoc Rationalization
-//              Detector & chặn ký tự `Ø` / dấu câu rìa.
+//              (`examLanguageGuard.js Ver 1.4`): Casing Parity, Hard Synonym
+//              Guard EN/ZH, Post-hoc Detector & chặn ký tự `Ø` / dấu câu rìa.
 //           4. Tường lửa Sư phạm Lớp 4 (`aiWordGamesEngine.js Ver 1.3 — aiMask`,
-//              mock `callGeminiApi` 0 Token): kiểm chứng Prompt 3 bậc ưu tiên +
-//              Hell Mode & Gatekeeper hậu kiểm 0ms.
+//              mock `callGeminiApi` 0 Token): Prompt 3 bậc ưu tiên + Gatekeeper 0ms.
 //           5. Luật Số lượt thử `maxAttempts` (`easy=2`, `hard=2`, `hell=1`) &
-//              đường ống `contentTier` / `grammarFocusId` / Harvest Excel 12 cột
-//              trong `fillBlankUtils.js (Ver 1.2)`.
+//              đường ống `contentTier` / `grammarFocusId` / Harvest Excel 12 cột.
+//           6. Nâng cấp Ver 1.1 (Khóa cứng 3 lỗi thực tế report2.md — LEVEL 2 LOW):
+//              - Lỗi #1: Phân biệt dấu nháy đơn `'` (`Tom's`/`toms`, `isn't`/`isnt`,
+//                `parents'`/`parents`, `it's`/`its`), quy đổi nháy cong iOS/Mac (`’`),
+//                giữ khoảng trắng EN và kiểm chứng cờ `apostropheMismatch`.
+//              - Lỗi #2: Polarity Collision Guard (0ms) chặn cặp đối cực EN/ZH
+//                trong câu đơn cụt (`He [___] a nurse.` với `is`/`isn't`), chặn
+//                giải thích bào chữa cực tính, cho PASS 100% câu 2 vế tương phản.
+//              - Lỗi #3: Over-Level Distractor Morphology Guard (0ms) chặn
+//                `opened`/`opens`/`swam`/`doesn't`/`did`/`was` vượt cấp, đồng thời
+//                bảo chứng PASS 100% cho `en2_l_possessive_s` (`Tom's`/`Toms`) &
+//                `en1_l_how_many` (`clocks`/`clock`).
 // ============================================================================
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -55,6 +63,7 @@ import { aiMask } from '../../src/engines/ai/aiWordGamesEngine.js';
 import {
   resolveFillBlankConfig,
   normalizeFillBlankQuestion,
+  evaluateFillBlankAnswer,
   buildFillBlankHarvestPayload,
   buildFillBlankMistakeCard
 } from '../../src/features/games/fillblank/fillBlankUtils.js';
@@ -259,6 +268,8 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
         difficulty: 'easy'
       });
       expect(promptEasy).toContain('BLIND-HINT SELF-CHECK');
+      expect(promptEasy).toContain('LUẬT MỎ NEO CỰC TÍNH');
+      expect(promptEasy).toContain('ÁP DỤNG BẮT BUỘC CHO CẢ CÂU HỎI, ĐÁP ÁN ĐÚNG LẪN CẢ 3 ĐÁP ÁN NHIỄU');
       expect(promptEasy).toContain('CẤM ĐỒNG NGHĨA');
       expect(promptEasy).toContain('KHUÔN MẪU GIẢI THÍCH 3 BƯỚC');
       expect(promptEasy).not.toContain('OPEN-CLOZE UNIQUE');
@@ -620,6 +631,258 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
         { safeLang: 'en', level: 'en_level_4' }
       );
       expect(rescuedHarvest).toBeNull();
+    });
+  });
+
+  // ==========================================================================
+  // NHÓM 6: KHÓA CỨNG HỒI QUY 3 LỖI THỰC TẾ TRONG REPORT2.MD (LEVEL 2 — LOW)
+  // ==========================================================================
+  describe('6. Khóa cứng 3 lỗi thực tế report2.md (Chấm dấu \', Cực tính & Nhiễu vượt cấp)', () => {
+    it("6.1. Lỗi #1: evaluateFillBlankAnswer phân biệt chặt dấu nháy đơn ('), hỗ trợ nháy cong iOS/Mac & trả cờ apostropheMismatch", () => {
+      // 1. Sở hữu cách Tom's vs Toms (ảnh image_1d453c / image_1d44f7)
+      const missPoss = evaluateFillBlankAnswer('toms', { targetWord: "Tom's" }, 'en');
+      expect(missPoss.isCorrect).toBe(false);
+      expect(missPoss.apostropheMismatch).toBe(true);
+
+      const exactPoss = evaluateFillBlankAnswer("tom's", { targetWord: "Tom's" }, 'en');
+      expect(exactPoss.isCorrect).toBe(true);
+      expect(exactPoss.apostropheMismatch).toBe(false);
+
+      // Quy đổi nháy cong iOS/Mac (’) sang nháy thẳng (')
+      const curlyPoss = evaluateFillBlankAnswer('Tom’s', { targetWord: "Tom's" }, 'en');
+      expect(curlyPoss.isCorrect).toBe(true);
+      expect(curlyPoss.apostropheMismatch).toBe(false);
+
+      // 2. Viết tắt phủ định isn't vs isnt (ảnh image_1ce760)
+      const missNeg = evaluateFillBlankAnswer('isnt', { targetWord: "isn't" }, 'en');
+      expect(missNeg.isCorrect).toBe(false);
+      expect(missNeg.apostropheMismatch).toBe(true);
+
+      const curlyNeg = evaluateFillBlankAnswer('ISN’T', { targetWord: "isn't" }, 'en');
+      expect(curlyNeg.isCorrect).toBe(true);
+      expect(curlyNeg.apostropheMismatch).toBe(false);
+
+      // 3. Sở hữu cách số nhiều parents' vs parents & it's vs its
+      const missPluralPoss = evaluateFillBlankAnswer('parents', { targetWord: "parents'" }, 'en');
+      expect(missPluralPoss.isCorrect).toBe(false);
+      expect(missPluralPoss.apostropheMismatch).toBe(true);
+
+      const exactPluralPoss = evaluateFillBlankAnswer("parents'", { targetWord: "parents'" }, 'en');
+      expect(exactPluralPoss.isCorrect).toBe(true);
+
+      const extraApostrophe = evaluateFillBlankAnswer("it's", { targetWord: 'its' }, 'en');
+      expect(extraApostrophe.isCorrect).toBe(false);
+      expect(extraApostrophe.apostropheMismatch).toBe(true);
+
+      // 4. Giữ ranh giới khoảng trắng ở cụm nhiều từ & bỏ dấu câu rìa
+      const mergedWords = evaluateFillBlankAnswer('hadleft', { targetWord: 'had left' }, 'en');
+      expect(mergedWords.isCorrect).toBe(false);
+      expect(mergedWords.apostropheMismatch).toBe(false);
+
+      const spacedWords = evaluateFillBlankAnswer('  had   left. ', { targetWord: 'had left' }, 'en');
+      expect(spacedWords.isCorrect).toBe(true);
+
+      // 5. Không ảnh hưởng chấm điểm Tiếng Trung (chữ Hán & Pinyin)
+      const zhHanzi = evaluateFillBlankAnswer('但是', { targetWord: '但是', targetPinyin: 'dànshì' }, 'zh');
+      expect(zhHanzi.isCorrect).toBe(true);
+      expect(zhHanzi.apostropheMismatch).toBe(false);
+    });
+
+    it("6.2. Lỗi #2: Polarity Collision Guard (0ms) chặn cặp khẳng–phủ định thiếu mỏ neo (He [___] a nurse.) nhưng cho PASS câu 2 vế tương phản", () => {
+      // Câu mẫu lỗi thực tế ảnh image_1ce760 -> phải bị đánh rớt ngay bởi Polarity Collision Guard
+      const badSingleClause = validateRawQuestionData(
+        {
+          displaySentence: 'He [__________] a nurse.',
+          targetWord: "isn't",
+          distractors: ['is', "aren't", 'am not'],
+          explanation: "Chủ ngữ 'He' đi với động từ to be số ít là 'isn't'.",
+          grammarTopicId: 'en2_l_be_jobs'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(badSingleClause.valid).toBe(false);
+
+      // Chặn thêm giải thích bào chữa cực tính ngay cả khi không có cặp đối cực trong distractors
+      const badPolarityExcuse = validateRawQuestionData(
+        {
+          displaySentence: 'He is a doctor. He [__________] a nurse.',
+          targetWord: "isn't",
+          distractors: ["aren't", 'am not', 'do'],
+          explanation:
+            "Các phương án 'aren't', 'am not' sai ngôi và 'is' tạo thành câu khẳng định là sai nghĩa.",
+          grammarTopicId: 'en2_l_be_jobs'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(badPolarityExcuse.valid).toBe(false);
+
+      // Chặn câu đơn Tiếng Trung thiếu mỏ neo cực tính (是 vs 不是)
+      const badZhSingleClause = validateRawQuestionData(
+        {
+          displaySentence: '他[__________]医生。',
+          targetWord: '不是',
+          distractors: ['是', '有', '在'],
+          explanation: 'Câu phủ định danh từ dùng 不是.'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(badZhSingleClause.valid).toBe(false);
+
+      // Câu phủ định chuẩn 2 vế tương phản khóa cực tính -> PASS 100%
+      const validTwoClauses = validateRawQuestionData(
+        {
+          displaySentence: 'He is a doctor. He [__________] a nurse.',
+          targetWord: "isn't",
+          distractors: ['is', "aren't", 'am not'],
+          explanation:
+            "Câu trước khẳng định 'He is a doctor' nên câu sau phải dùng phủ định số ít 'isn't'. 'is' mâu thuẫn ngữ cảnh, còn 'aren't' và 'am not' sai ngôi 'He'.",
+          grammarTopicId: 'en2_l_be_jobs'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(validTwoClauses.valid).toBe(true);
+
+      // Câu có mỏ neo 'No,' -> PASS 100%
+      const validNoAnchor = validateRawQuestionData(
+        {
+          displaySentence: 'No, she [__________] a nurse.',
+          targetWord: "isn't",
+          distractors: ['is', "aren't", 'am not'],
+          explanation: "Có từ phủ định 'No,' đầu câu và chủ ngữ 'she' nên dùng 'isn't'.",
+          grammarTopicId: 'en2_l_be_jobs'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(validNoAnchor.valid).toBe(true);
+
+      // ensureFillBlankDistractors tự lọc bỏ đối cực 'is' khỏi câu đơn cụt thiếu mỏ neo
+      const filteredDists = ensureFillBlankDistractors(
+        ['is', "aren't", 'am not'],
+        "isn't",
+        'en',
+        [],
+        'en_level_2',
+        'He [__________] a nurse.'
+      );
+      expect(filteredDists).toHaveLength(3);
+      expect(filteredDists.map((w) => w.toLowerCase())).not.toContain('is');
+    });
+
+    it("6.3. Lỗi #3: Over-Level Distractor Morphology Guard (0ms) chặn opened/opens/swam/doesn't ở Lớp 1–3, bảo toàn en2_l_possessive_s & en1_l_how_many", () => {
+      // Câu mẫu lỗi thực tế ảnh image_1ce725 -> phải bị đánh rớt ngay 0ms
+      const badDontPastAndS = validateRawQuestionData(
+        {
+          displaySentence: "Don't [__________] the door during the class.",
+          targetWord: 'open',
+          distractors: ['opening', 'opened', 'opens'],
+          explanation: "Sau 'Don't' dùng động từ nguyên mẫu 'open'.",
+          grammarTopicId: 'en2_l_dont_imperative'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(badDontPastAndS.valid).toBe(false);
+
+      // Chặn riêng nhiễu chia ngôi 3 số ít ('opens') tại bậc en2_l (Lớp 3)
+      const badDontThirdPersonS = validateRawQuestionData(
+        {
+          displaySentence: "Don't [__________] the door during the class.",
+          targetWord: 'open',
+          distractors: ['opening', 'to open', 'opens'],
+          explanation: "Sau 'Don't' dùng động từ nguyên mẫu 'open'.",
+          grammarTopicId: 'en2_l_dont_imperative'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(badDontThirdPersonS.valid).toBe(false);
+
+      // Chặn quá khứ bất quy tắc ('Swam') tại en1_h_gerund_subject
+      const badIrregularPast = validateRawQuestionData(
+        {
+          displaySentence: '[__________] is fun for children.',
+          targetWord: 'Swimming',
+          distractors: ['Swim', 'Swam', 'To swim'],
+          explanation: 'Danh động từ V-ing làm chủ ngữ.',
+          grammarTopicId: 'en1_h_gerund_subject'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(badIrregularPast.valid).toBe(false);
+
+      // Chặn trợ động từ vượt cấp ('Doesn't', 'Did', 'Was') tại en2_l / en1_m
+      const badOverLevelAux = validateRawQuestionData(
+        {
+          displaySentence: '[__________] run in the classroom!',
+          targetWord: "Don't",
+          distractors: ['No', 'Not', "Doesn't"],
+          explanation: "Câu mệnh lệnh phủ định dùng 'Don't' đầu câu.",
+          grammarTopicId: 'en2_l_dont_imperative'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(badOverLevelAux.valid).toBe(false);
+
+      // Câu chuẩn Lớp 3 cho en2_l_dont_imperative -> PASS 100%
+      const validDontImperative = validateRawQuestionData(
+        {
+          displaySentence: '[__________] open the door during the class!',
+          targetWord: "Don't",
+          distractors: ['No', 'Not', "Isn't"],
+          explanation: "Câu mệnh lệnh phủ định bắt đầu bằng 'Don't' + động từ nguyên mẫu 'open'.",
+          grammarTopicId: 'en2_l_dont_imperative'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(validDontImperative.valid).toBe(true);
+
+      // Bảo toàn 100% chuyên đề Sở hữu cách Lớp 3 (en2_l_possessive_s) với cặp Tom's / Toms -> PASS 100%
+      const validPossessiveLevel2 = validateRawQuestionData(
+        {
+          displaySentence: 'Look at Tom! That is [__________] new red book.',
+          targetWord: "Tom's",
+          distractors: ['Tom', 'Toms', "book's Tom"],
+          explanation:
+            "Câu có tên riêng 'Tom' đứng trước cụm danh từ 'new red book' nên dùng sở hữu cách 'Tom's'. Các phương án còn lại sai cấu trúc sở hữu cách.",
+          grammarTopicId: 'en2_l_possessive_s'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(validPossessiveLevel2.valid).toBe(true);
+
+      // Bảo toàn 100% chuyên đề Số nhiều Lớp 1 (en1_l_how_many) với clocks / clock -> PASS 100%
+      const validHowManyLevel1 = validateRawQuestionData(
+        {
+          displaySentence: 'How many [__________] can you see?',
+          targetWord: 'clocks',
+          distractors: ['clock', 'a clock', 'the clock'],
+          explanation: "Sau 'How many' bắt buộc dùng danh từ đếm được số nhiều 'clocks'.",
+          grammarTopicId: 'en1_l_how_many'
+        },
+        'ioe_fill_blank',
+        true
+      );
+      expect(validHowManyLevel1.valid).toBe(true);
+
+      // Xác thực dữ liệu enSyllabusBasic (Ver 1.1): giữ nguyên en2_l_possessive_s & siết chuẩn en2_l_be_jobs / en2_l_dont_imperative
+      const level2LowTopics = EN_SYLLABUS_BASIC.en_level_2.low.topics;
+      expect(level2LowTopics.some((t) => t.id === 'en2_l_possessive_s')).toBe(true);
+
+      const beJobsTopic = level2LowTopics.find((t) => t.id === 'en2_l_be_jobs');
+      expect(beJobsTopic?.structure).toContain('2 vế tương phản');
+
+      const dontTopic = level2LowTopics.find((t) => t.id === 'en2_l_dont_imperative');
+      expect(dontTopic?.structure).toContain("KHÓA ĐỤC [Don't]");
+      expect(dontTopic?.distractorRule).toContain('No, Not, Isn\'t, Aren\'t');
     });
   });
 });

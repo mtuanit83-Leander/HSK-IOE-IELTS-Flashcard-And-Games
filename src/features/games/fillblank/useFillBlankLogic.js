@@ -1,11 +1,10 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/useFillBlankLogic.js
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Sub-Hook Điều phối Điền Từ
-// PHIÊN BẢN: Ver 1.3
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 06:26 (GMT+7)
+// PHIÊN BẢN: Ver 1.4
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 11:31 (GMT+7)
 // NHIỆM VỤ: Sub-Hook điều khiển toàn bộ vòng đời trò chơi Điền Từ (Fill in the
-//           Blank — 1/1 named export, 0 export default thừa, < 650 dòng, sạch
-//           Knip / tsc / Radar):
+//           Blank — 1/1 named export, 0 export default thừa, sạch Knip/tsc/Radar):
 //           1. Băng đạn AI 100% Tinh khiết (`strictAiOnly: sourceMode === 'ai_pure'`):
 //              - Dùng `popNextValidItem()` rút sạch tuần tự các viên hợp lệ còn
 //                trong băng; CHỈ kích hoạt `getJitFallbackFillQuestion` (Cứu hộ
@@ -15,15 +14,16 @@
 //                khi vẫn còn thời gian làm nguội AI (`aiCooldownUntilRef > Date.now()`).
 //           3. Cách ly tuyệt đối đạn cứu hộ (`_isRescued`) khỏi `globalRetryBag`
 //              trên mọi cổng (sai/skip/timeout, Back, `beforeunload`, `unmount_exit`).
-//           4. Nâng cấp Ver 1.3 (Luật Số lượt thử 2 / 2 / 1 theo report3.md):
-//              - Thay toàn bộ hằng số cứng `3` lượt bằng `maxAttempts` từ
-//                `resolveFillBlankConfig (Ver 1.2)`: Dễ (`2` lượt), Khó (`2` lượt),
-//                Địa Ngục (`1` lượt duy nhất Sudden Death — gõ sai phát đầu chốt
-//                thua tức thì, không vào nhịp rung `wrong_retry` 1000ms).
-//              - Kẹp an toàn `savedFillBlank.attempts` trong `[0, maxAttempts - 1]`
-//                khi Resume phiên lưu cũ (chống kẹt trạng thái từ mốc 3 lượt cũ).
-//              - Bảo toàn trọn vẹn đường ống `contentTier` + `grammarFocusId`
-//                khi AutoSave / Resume và đủ 26 thuộc tính trả về.
+//           4. Luật Số lượt thử 2 / 2 / 1 (`maxAttempts` từ `resolveFillBlankConfig`):
+//              - Dễ (`2` lượt), Khó (`2` lượt), Địa Ngục (`1` lượt Sudden Death),
+//                kẹp an toàn `savedFillBlank.attempts` trong `[0, maxAttempts - 1]`
+//                khi Resume phiên cũ và bảo toàn `contentTier` + `grammarFocusId`.
+//           5. Nâng cấp Ver 1.4 (Vá Lỗi #1 trong report2.md — Phản hồi dấu `'`):
+//              - Tiêu thụ cờ `evaluation.apostropheMismatch` từ `fillBlankUtils.js`
+//                (`Ver 1.3`) để hiện Toast gợi ý chính xác khi người chơi gõ đúng
+//                chữ cái nhưng thiếu/thừa/sai vị trí dấu nháy đơn `'` (`Tom's` vs
+//                `toms`, `isn't` vs `isnt`, `parents'` vs `parents`), đồng bộ cả
+//                nhánh còn lượt thử lẫn nhánh chốt sai (bao gồm Địa Ngục 1 lượt).
 // ============================================================================
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -1008,14 +1008,19 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     setCombo(1);
     setScore(nextScore);
 
+    const hasApostropheMismatch = Boolean(evaluation.apostropheMismatch);
+
     // Chế độ Địa Ngục (maxAttempts = 1): gõ sai lượt đầu chốt thua tức thì (Sudden Death)
     // Chế độ Dễ / Khó (maxAttempts = 2): gõ sai lượt thứ 2 chốt thua
     if (newAttempts >= maxAttempts) {
-      settleQuestionAsWrong(
-        curCfg.isHellMode
-          ? 'Sai rồi! Địa Ngục chỉ có 1 lượt thử (-15 điểm).'
-          : 'Đã hết lượt! Xem đáp án nhé.'
-      );
+      const finalWrongMsg = curCfg.isHellMode
+        ? hasApostropheMismatch
+          ? "Sai rồi (thiếu/sai dấu nháy đơn ')! Địa Ngục chỉ có 1 lượt thử (-15 điểm)."
+          : 'Sai rồi! Địa Ngục chỉ có 1 lượt thử (-15 điểm).'
+        : hasApostropheMismatch
+          ? "Đã hết lượt (chú ý dấu nháy đơn ')! Xem đáp án nhé."
+          : 'Đã hết lượt! Xem đáp án nhé.';
+      settleQuestionAsWrong(finalWrongMsg);
       return;
     }
 
@@ -1024,7 +1029,9 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     setCheckStatus('wrong_retry');
     const remainAttempts = Math.max(1, maxAttempts - newAttempts);
     safeShowToast(
-      `Chưa đúng! Bạn còn ${remainAttempts} lượt thử.`,
+      hasApostropheMismatch
+        ? `Chú ý dấu nháy đơn (')! Bạn còn ${remainAttempts} lượt thử.`
+        : `Chưa đúng! Bạn còn ${remainAttempts} lượt thử.`,
       'warning'
     );
     scheduleAutoSave({}, 150);

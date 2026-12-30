@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/fillBlankUtils.js
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Pure JS Utilities
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 06:13 (GMT+7)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 11:28 (GMT+7)
 // NHIỆM VỤ: Bộ tiện ích Pure JS chuyên biệt cho trò chơi Điền Từ (Fill in the
 //           Blank — 0 React, 0 DOM, 0 export default thừa, sạch Knip/tsc/Radar):
 //           1. Chuẩn hóa ngôn ngữ EN/ZH (`toSafeLang`), khóa NFC O(1) bỏ dấu
@@ -19,14 +19,20 @@
 //              (`buildFillBlankMistakeCard`) và dữ liệu Thu hoạch AI đủ 12 cột
 //              Excel (`buildFillBlankHarvestPayload`).
 //           4. Hợp nhất cấu hình ưu tiên `savedState.config` bảo toàn Hell Mode
-//              (`<= 15s`, `x3` điểm), `contentTier` (`low`/`middle`/`high`),
-//              `grammarFocusId` & Array Armor (`resolveFillBlankConfig`), vá
-//              Soft-Lock `wrong_retry` (`sanitizeFillBlankStatusForSave`) và khiên
-//              chống `SyntheticEvent` (`resolveFinalStatsOverride`).
-//           Nâng cấp Ver 1.2 (Luật Số lượt thử 2 / 2 / 1 theo report3.md):
-//           - Bổ sung tính trường `maxAttempts: isHellMode ? 1 : 2` ngay trong
-//             `resolveFillBlankConfig` (Dễ: 2 lượt, Khó: 2 lượt, Địa Ngục: 1
-//             lượt duy nhất Sudden Death), đồng bộ 1:1 giữa chơi mới & Resume.
+//              (`<= 15s`, `x3` điểm, `maxAttempts` 2 / 2 / 1), `contentTier`
+//              (`low`/`middle`/`high`), `grammarFocusId` & Array Armor
+//              (`resolveFillBlankConfig`), vá Soft-Lock `wrong_retry`
+//              (`sanitizeFillBlankStatusForSave`) và khiên chống `SyntheticEvent`
+//              (`resolveFinalStatsOverride`).
+//           Nâng cấp Ver 1.3 (Vá Lỗi #1 trong report2.md — Phân biệt dấu `'`):
+//           - Tách riêng nhánh chuẩn hóa Tiếng Anh trong `normalizeFillAnswer`:
+//             chuẩn hóa NFC, quy đổi mọi nháy cong iOS/Mac/fullwidth (`’ ‘ ʼ ＇`)
+//             về `'`, quy đổi gạch nối Unicode về `-`, bảo toàn dấu `'` (`Tom's`
+//             vs `Toms`, `parents'` vs `parents`, `it's` vs `its`, `isn't` vs
+//             `isnt`) & ranh giới khoảng trắng (`had left` vs `hadleft`), chỉ bỏ
+//             dấu câu rìa (không chạm `Utils.advancedNormalize()` trong `helpers.js`).
+//           - Bổ sung cờ `apostropheMismatch: boolean` trong `evaluateFillBlankAnswer`
+//             khi người chơi gõ đúng toàn bộ chữ cái nhưng thiếu/thừa/sai vị trí `'`.
 //           - Bảo toàn 100% 16/16 named exports gốc (0 export thừa Knip, 0 tsc).
 // ============================================================================
 
@@ -61,6 +67,7 @@ import { normalizeLevelAndTopic } from '../common/gameHelpers.js';
  * @typedef {{
  *   isCorrect: boolean,
  *   matchedViaPinyin: boolean,
+ *   apostropheMismatch: boolean,
  *   normTarget: string,
  *   normInput: string
  * }} FillBlankAnswerEvaluation
@@ -98,6 +105,9 @@ export const DEFAULT_BLANK = '[__________]';
 const BLANK_TOKEN_REGEX = /\[_{2,}\]/g;
 const CJK_CHAR_REGEX = /[\u4e00-\u9fff\u3400-\u4dbf]/g;
 const LATIN_ONLY_REGEX = /^[a-zA-Z\s']+$/;
+const CURLY_APOSTROPHE_REGEX = /[\u2018\u2019\u201B\u02BC\uFF07`´]/g;
+const UNICODE_HYPHEN_REGEX = /[\u2010-\u2015\u2212]/g;
+const EN_NON_ANSWER_CHAR_REGEX = /[^\p{L}\p{N}'\-\s]/gu;
 
 /**
  * Chuẩn hóa bậc độ sâu kiến thức nội bộ (`'low' | 'middle' | 'high'`, mặc định `'middle'`).
@@ -456,14 +466,37 @@ export const sanitizeFillBlankDeck = (rawList, fallbackCards = []) => {
 };
 
 /**
- * Chuẩn hóa chuỗi nội bộ để đối khớp đáp án Điền Từ.
+ * Chuẩn hóa chuỗi nội bộ để đối khớp đáp án Điền Từ:
+ * - Với Tiếng Anh (`en`): bảo toàn dấu nháy đơn `'`, dấu gạch nối `-` và ranh giới
+ *   khoảng trắng (phân biệt chặt `Tom's` vs `Toms`, `parents'` vs `parents`,
+ *   `it's` vs `its`, `isn't` vs `isnt`, `had left` vs `hadleft`); tự quy đổi mọi
+ *   biến thể nháy cong iOS/Mac/fullwidth (`’ ‘ ʼ ＇`) về `'` và bỏ dấu câu rìa.
+ * - Với Tiếng Trung (`zh`): giữ nguyên chuẩn đối khớp chữ Hán sạch dấu câu qua
+ *   `Utils.advancedNormalize`.
  *
  * @param {string} str
  * @param {'en' | 'zh'} safeLang
  * @returns {string}
  */
 const normalizeFillAnswer = (str, safeLang) => {
-  let s = String(str || '').toLowerCase();
+  const raw = String(str || '');
+  if (safeLang === 'en') {
+    let normalized = raw;
+    try {
+      normalized = raw.normalize('NFC');
+    } catch {
+      normalized = raw;
+    }
+    return normalized
+      .toLowerCase()
+      .replace(CURLY_APOSTROPHE_REGEX, "'")
+      .replace(UNICODE_HYPHEN_REGEX, '-')
+      .replace(EN_NON_ANSWER_CHAR_REGEX, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  let s = raw.toLowerCase();
   if (Utils && typeof Utils.advancedNormalize === 'function') {
     s = Utils.advancedNormalize(s, safeLang);
   } else {
@@ -473,7 +506,9 @@ const normalizeFillAnswer = (str, safeLang) => {
 };
 
 /**
- * Chấm đáp án Điền Từ thuần túy (hỗ trợ chuẩn EN/ZH & đối khớp Pinyin 1-1 qua `Utils.comparePinyin`).
+ * Chấm đáp án Điền Từ thuần túy (phân biệt chuẩn dấu nháy đơn `'` cho Tiếng Anh,
+ * hỗ trợ đối khớp Pinyin 1-1 qua `Utils.comparePinyin` cho Tiếng Trung và trả cờ
+ * `apostropheMismatch` để hướng dẫn người chơi sửa chính xác lỗi dấu `'`).
  *
  * @param {string} inputText
  * @param {FillBlankQuestion | Record<string, any> | null} question
@@ -493,6 +528,7 @@ export const evaluateFillBlankAnswer = (
     return {
       isCorrect: false,
       matchedViaPinyin: false,
+      apostropheMismatch: false,
       normTarget: '',
       normInput: ''
     };
@@ -505,6 +541,7 @@ export const evaluateFillBlankAnswer = (
     return {
       isCorrect: true,
       matchedViaPinyin: false,
+      apostropheMismatch: false,
       normTarget,
       normInput
     };
@@ -524,15 +561,26 @@ export const evaluateFillBlankAnswer = (
       return {
         isCorrect: true,
         matchedViaPinyin: true,
+        apostropheMismatch: false,
         normTarget,
         normInput
       };
     }
   }
 
+  // Phát hiện sai riêng dấu nháy đơn (') ở Tiếng Anh (VD: toms vs Tom's, isnt vs isn't, parents vs parents')
+  const apostropheMismatch = Boolean(
+    activeLang === 'en' &&
+      normTarget &&
+      normInput &&
+      (normTarget.includes("'") || normInput.includes("'")) &&
+      normTarget.replace(/'/g, '') === normInput.replace(/'/g, '')
+  );
+
   return {
     isCorrect: false,
     matchedViaPinyin: false,
+    apostropheMismatch,
     normTarget,
     normInput
   };

@@ -1,27 +1,32 @@
 // ============================================================================
 // FILE: src/engines/exam/examLanguageGuard.js
 // NGUỒN GỐC: Tầng 3 (Engines/Exam) — Kiểm định Ngôn ngữ, Array Armor & Cấu trúc
-// PHIÊN BẢN: Ver 1.3
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 00:28 (GMT+7)
+// PHIÊN BẢN: Ver 1.4
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 11:46 (GMT+7)
 // NHIỆM VỤ: Mô-đun kiểm định ngôn ngữ, Array Armor (Level/Topic), gộp lịch sử
 //           chống lặp, ghi nhận Token an toàn (R05 = 0), dựng ảnh sạch EN/ZH,
 //           đục lỗ Cloze đa ngôn ngữ, Trạm Kiểm định & Tự phục hồi Chiều Đáp án
 //           3 Tín hiệu (Normal/Reverse), Trạm Kiểm định Cấu trúc thống nhất và
 //           tạo biến dạng an toàn SpotMistake ngoại tuyến.
-//           Nâng cấp Ver 1.3 (Tường lửa Sư phạm Lớp 3 — Deterministic Code Guard
-//           0ms / 0 Token theo report3.md):
-//           1. Casing Parity Auto-Sync: Tự động đồng bộ viết hoa đầu câu & viết
-//              thường giữa câu cho 3 `distractors` (bảo vệ `I`, `I'm`, thứ/tháng
-//              & danh từ riêng phổ biến) để triệt tiêu 100% lộ đáp án viết hoa.
-//           2. Hard Synonym Collision Guard: Lọc và chặn tuyệt đối cặp đồng
-//              nghĩa thay thế cứng EN/ZH trong `ensureFillBlankDistractors` và
-//              `validateRawQuestionData`.
-//           3. Post-hoc Rationalization Detector: Tự động đánh rớt câu FillBlank
-//              có lời giải thích bào chữa đa nghiệm ("dù đúng ngữ pháp nhưng...",
-//              "không mô tả đúng vị trí thường nằm", "so với đáp án tốt nhất").
-//           4. Chặn ký tự `Ø` / chuỗi rỗng / dấu câu rìa (`; , . : ? !`) trong
-//              `targetWord` & `distractors`, bảo toàn 12/12 named exports gốc
-//              (< 650 dòng, 0 `export default` thừa, sạch `tsc` / `Knip` / Radar).
+//           Nâng cấp Ver 1.4 (Vá Lỗi #2 & #3 trong report2.md — Tường lửa Code
+//           0ms / 0 Token nâng cao):
+//           1. Polarity Collision Guard (0ms): Chặn tuyệt đối cặp đối cực
+//              Khẳng–Phủ định (16 cặp EN & 7 cặp ZH: is/isn't, are/aren't,
+//              can/can't, 是/不是, 有/没有...) khi đứng trong câu đơn cụt thiếu
+//              mỏ neo tương phản/phủ định (giữ PASS 100% khi câu có bối cảnh
+//              2 vế đối chiếu hoặc mỏ neo `any`/`but`/`No,`).
+//           2. Post-hoc Polarity Detector: Mở rộng bộ nhận diện lời giải thích
+//              bào chữa ("tạo thành câu khẳng định/phủ định là sai nghĩa",
+//              "trái nghĩa với câu gợi ý").
+//           3. Over-Level Distractor Morphology Guard (0ms): Đọc trực tiếp
+//              `(levelNum, tier)` từ `data.grammarTopicId` để đánh rớt tức thì
+//              nhiễu chia Quá khứ đơn (`V-ed`, V2 bất quy tắc, `did/didn't`),
+//              `will/won't`, `was/were` (tại bậc cấm) và `does/doesn't` / chia
+//              động từ thường ngôi 3 số ít (`V-s/-es/-ies` như `opens/touches/
+//              flies/swims`), an toàn 100% cho `en2_l_possessive_s` (`Tom's`/
+//              `Toms`) và số nhiều `en1_l_how_many` (`clocks`/`clock`).
+//           4. Bảo toàn 100% 12/12 named exports gốc (0 `export default` thừa,
+//              sạch `tsc` / `Knip` / Radar).
 // ============================================================================
 
 import { AiMemoryManager } from '../../utils/memoryManager.js';
@@ -48,6 +53,7 @@ const VI_DIACRITIC_REGEX =
   /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
 const CJK_REGEX = /[\u4e00-\u9fff]/;
 const CLOZE_BLANK_REGEX = /(?:_{2,}|\[[\s_]+\]|\(\s*\)|（\s*）)/;
+const CURLY_APOSTROPHE_REGEX = /[\u2018\u2019\u201B\u02BC\uFF07]/g;
 const INVALID_IMAGE_KEYWORDS = new Set([
   'none', 'null', 'undefined', 'n/a', 'na', 'false', 'empty', '-'
 ]);
@@ -130,6 +136,46 @@ const ZH_HARD_SYNONYM_GROUPS = [
   new Set(['而且', '并且'])
 ];
 
+// Nhóm đối cực Khẳng định <-> Phủ định (16 cặp EN & 7 cặp ZH) cho Polarity Collision Guard
+/** @type {Array<[string[], string[]]>} */
+const EN_POLARITY_PAIRS = [
+  [['is'], ["isn't", 'is not']],
+  [['are'], ["aren't", 'are not']],
+  [['am'], ['am not']],
+  [['can'], ["can't", 'cannot']],
+  [['do'], ["don't", 'do not']],
+  [['does'], ["doesn't", 'does not']],
+  [['did'], ["didn't", 'did not']],
+  [['will'], ["won't", 'will not']],
+  [['was'], ["wasn't", 'was not']],
+  [['were'], ["weren't", 'were not']],
+  [['has'], ["hasn't", 'has not']],
+  [['have'], ["haven't", 'have not']],
+  [['should'], ["shouldn't", 'should not']],
+  [['must'], ["mustn't", 'must not']],
+  [['would'], ["wouldn't", 'would not']],
+  [['could'], ["couldn't", 'could not']]
+];
+
+/** @type {Array<[string[], string[]]>} */
+const ZH_POLARITY_PAIRS = [
+  [['是'], ['不是']],
+  [['有'], ['没有', '没']],
+  [['会'], ['不会']],
+  [['能'], ['不能']],
+  [['可以'], ['不可以']],
+  [['要'], ['不要']],
+  [['喜欢'], ['不喜欢']]
+];
+
+// Từ khóa khóa cực tính (mỏ neo tương phản / phủ định hợp lệ cho cặp đối cực)
+const EN_POLARITY_ANCHOR_REGEX =
+  /\b(?:no|yes|but|however|although|though|instead|whereas|never|any|anything|anyone|anybody|yet|either|neither|nor|because|so|sorry|unfortunately|not)\b|n't\b/i;
+const EN_LEADING_INTERJECTION_REGEX =
+  /^(?:look|listen|hi|hello|hey|oh|wow|well|excuse me|please)[!,.\s]+/i;
+const ZH_POLARITY_ANCHOR_REGEX =
+  /(?:可是|但是|不过|而是|虽然|尽管|因为|所以|从来|根本|并|却|任何|太忙|太累|没时间|没有|不，|对不起|抱歉)/;
+
 // Danh từ riêng phổ biến được bảo toàn viết hoa chữ đầu khi nằm giữa câu Tiếng Anh
 const EN_PROPER_CAPITALIZED_WORDS = new Set([
   'i', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
@@ -139,15 +185,91 @@ const EN_PROPER_CAPITALIZED_WORDS = new Set([
   'paris', 'tet', 'christmas', 'easter', 'sun', 'earth', 'moon'
 ]);
 
-// Mẫu nhận diện lời giải thích bào chữa hậu nghiệm (Post-hoc Rationalization)
+// Mẫu nhận diện lời giải thích bào chữa hậu nghiệm (Post-hoc Rationalization + Polarity Excuse)
 const POST_HOC_RATIONALIZATION_PATTERNS = [
   /(?:dù|tuy|mặc dù|cho dù)\s+(?:vẫn\s+|đều\s+|cũng\s+)?đúng\s+(?:về\s+)?ngữ\s+pháp/i,
   /không\s+(?:khớp|phù hợp|mô tả đúng)\s+(?:với\s+)?(?:câu\s+ví\s+dụ|ngữ\s+cảnh\s+ví\s+dụ|vị\s+trí[^.]{0,40}thường)/i,
   /so\s+với\s+đáp\s+án\s+(?:tốt|phù\s+hợp|chuẩn|tự\s+nhiên)\s+nhất/i,
   /(?:các\s+)?(?:từ|đáp\s+án|phương\s+án)\s+(?:khác|còn\s+lại|nhiễu)\s+(?:cũng\s+)?(?:có\s+thể\s+|vẫn\s+)?(?:đúng|hợp\s+lý)/i,
   /(?:cả\s+hai|nhiều)\s+(?:đáp\s+án|từ)\s+(?:đều\s+)?(?:đúng|hợp\s+lý)/i,
+  /(?:tạo\s+thành|biến\s+thành|làm\s+thành|cho\s+ra)\s+câu\s+(?:khẳng\s+định|phủ\s+định)\s+(?:nên\s+|là\s+|sẽ\s+)?sai\s+nghĩa/i,
+  /(?:trái|ngược|khác)\s+nghĩa\s+với\s+(?:câu\s+gợi\s+ý|bản\s+dịch|gợi\s+ý\s+tiếng\s+việt|yêu\s+cầu)/i,
+  /không\s+khớp\s+(?:với\s+)?(?:bản\s+dịch|nghĩa\s+gợi\s+ý|câu\s+dịch)/i,
   /(?:grammatically\s+correct\s+but\s+not\s+the\s+best|also\s+grammatically\s+possible)/i
 ];
+
+// Bảng động từ bất quy tắc phổ biến cho Over-Level Distractor Morphology Guard (0ms)
+/** @type {Record<string, string>} */
+const EN_BASE_TO_PAST_IRREGULAR = {
+  go: 'went',
+  see: 'saw',
+  eat: 'ate',
+  swim: 'swam',
+  run: 'ran',
+  come: 'came',
+  do: 'did',
+  have: 'had',
+  make: 'made',
+  take: 'took',
+  give: 'gave',
+  get: 'got',
+  write: 'wrote',
+  drink: 'drank',
+  sing: 'sang',
+  sit: 'sat',
+  stand: 'stood',
+  draw: 'drew',
+  fly: 'flew',
+  buy: 'bought',
+  bring: 'brought',
+  think: 'thought',
+  teach: 'taught',
+  catch: 'caught',
+  sleep: 'slept',
+  keep: 'kept',
+  feel: 'felt',
+  tell: 'told',
+  say: 'said',
+  find: 'found',
+  know: 'knew',
+  wear: 'wore',
+  ride: 'rode',
+  drive: 'drove',
+  speak: 'spoke',
+  break: 'broke',
+  choose: 'chose',
+  begin: 'began',
+  grow: 'grew',
+  throw: 'threw',
+  hold: 'held',
+  meet: 'met',
+  leave: 'left',
+  send: 'sent',
+  spend: 'spent',
+  build: 'built',
+  hear: 'heard',
+  win: 'won',
+  lose: 'lost'
+};
+
+const EN_ALWAYS_PAST_OR_FUTURE_AUX = new Set(['did', "didn't", 'will', "won't"]);
+const EN_WAS_WERE_AUX = new Set(['was', 'were', "wasn't", "weren't"]);
+const EN_DOES_AUX = new Set(['does', "doesn't"]);
+const EN_VERB_FRAME_BEFORE_BLANK_REGEX =
+  /(?:^|[\s.!?,])(?:don't|do\s+not|let's|can|can't|cannot|may|must|mustn't|should|shouldn't|would\s+like\s+to|to|i|you|we|they|am|is|are|isn't|aren't|do)$/i;
+const EN_PLURAL_OR_POSSESSIVE_TOPIC_REGEX = /(?:possessive|plural|how_many|there_)/i;
+
+/**
+ * Chuẩn hóa nhẹ chuỗi cho bộ kiểm định Cloze (quy đổi nháy cong về `'` + thường hóa).
+ * @param {any} text
+ * @returns {string}
+ */
+const normalizeClozeWord = (text) =>
+  String(text || '')
+    .replace(CURLY_APOSTROPHE_REGEX, "'")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
 
 /**
  * Kiểm tra chuỗi có dấu Tiếng Việt rõ ràng và không chứa ký tự Hán.
@@ -192,6 +314,92 @@ const isHardSynonymCollision = (wordA, wordB, targetLang) => {
 };
 
 /**
+ * Kiểm tra 2 từ có phải cặp đối cực Khẳng định <-> Phủ định hay không.
+ * @param {any} wordA
+ * @param {any} wordB
+ * @param {'en' | 'zh'} targetLang
+ * @returns {boolean}
+ */
+const isPolarityOppositePair = (wordA, wordB, targetLang) => {
+  const a = normalizeClozeWord(wordA);
+  const b = normalizeClozeWord(wordB);
+  if (!a || !b || a === b) return false;
+  const pairs = targetLang === 'zh' ? ZH_POLARITY_PAIRS : EN_POLARITY_PAIRS;
+  for (let i = 0; i < pairs.length; i += 1) {
+    const [posList, negList] = pairs[i];
+    if (
+      (posList.includes(a) && negList.includes(b)) ||
+      (negList.includes(a) && posList.includes(b))
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * Kiểm tra câu có mỏ neo cực tính (bối cảnh 2 câu/vế tương phản hoặc tín hiệu khóa khẳng/phủ định)
+ * giúp giải thích đơn nghiệm khi 4 phương án có cặp đối cực hay không.
+ * @param {string} displaySentence
+ * @param {'en' | 'zh'} targetLang
+ * @returns {boolean}
+ */
+const hasPolarityAnchorInSentence = (displaySentence, targetLang) => {
+  const raw = String(displaySentence || '')
+    .replace(CURLY_APOSTROPHE_REGEX, "'")
+    .trim();
+  if (!raw) return false;
+
+  if (targetLang === 'zh') {
+    if (ZH_POLARITY_ANCHOR_REGEX.test(raw)) return true;
+    const withoutTail = raw.replace(/[。！？；，]+$/, '').trim();
+    return /[，；。！？]/.test(withoutTail);
+  }
+
+  if (EN_POLARITY_ANCHOR_REGEX.test(raw)) return true;
+
+  // Bỏ thán từ ngắn ở đầu câu ("Look! He [___] a nurse.") trước khi kiểm tra cấu trúc 2 câu
+  const stripped = raw
+    .replace(EN_LEADING_INTERJECTION_REGEX, '')
+    .replace(/[.!?]+$/, '')
+    .trim();
+  if (/[.!?;—–]/.test(stripped)) {
+    const clauses = stripped
+      .split(/[.!?;—–]+/)
+      .map((part) => part.trim())
+      .filter((part) => part.split(/\s+/).filter(Boolean).length >= 2);
+    if (clauses.length >= 2) return true;
+  }
+
+  return false;
+};
+
+/**
+ * Polarity Collision Guard (0ms): Đánh rớt câu đơn cụt thiếu mỏ neo cực tính nhưng
+ * lại chứa cặp đối cực Khẳng định–Phủ định giữa `targetWord` và bất kỳ `distractor` nào.
+ * @param {string} displaySentence
+ * @param {string} targetWord
+ * @param {string[]} distractors
+ * @param {'en' | 'zh'} targetLang
+ * @returns {string} Chuỗi distractor đối cực vi phạm (hoặc `''` nếu hợp lệ)
+ */
+const findUnanchoredPolarityCollision = (
+  displaySentence,
+  targetWord,
+  distractors,
+  targetLang
+) => {
+  if (!Array.isArray(distractors) || distractors.length === 0) return '';
+  if (hasPolarityAnchorInSentence(displaySentence, targetLang)) return '';
+  for (let i = 0; i < distractors.length; i += 1) {
+    if (isPolarityOppositePair(targetWord, distractors[i], targetLang)) {
+      return distractors[i];
+    }
+  }
+  return '';
+};
+
+/**
  * Kiểm tra lời giải thích có chứa dấu hiệu bào chữa cho câu hỏi đa đáp án hay không.
  * @param {any} explanation
  * @returns {boolean}
@@ -203,6 +411,155 @@ const hasPostHocRationalization = (explanation) => {
     if (POST_HOC_RATIONALIZATION_PATTERNS[i].test(text)) return true;
   }
   return false;
+};
+
+/**
+ * Suy luận các dạng gốc động từ có thể có từ `targetWord` (hỗ trợ cả V-bare lẫn V-ing như
+ * `flying -> fly`, `swimming -> swim`, `riding -> ride`).
+ * @param {string} rawWord
+ * @returns {string[]}
+ */
+const inferEnglishBaseVerbs = (rawWord) => {
+  const w = normalizeClozeWord(rawWord);
+  if (!/^[a-z]{2,}$/.test(w)) return [];
+  /** @type {Set<string>} */
+  const bases = new Set([w]);
+  if (w.endsWith('ing') && w.length >= 5) {
+    const stem = w.slice(0, -3);
+    bases.add(stem);
+    bases.add(`${stem}e`);
+    if (stem.length >= 3 && stem.charAt(stem.length - 1) === stem.charAt(stem.length - 2)) {
+      bases.add(stem.slice(0, -1));
+    }
+  }
+  return Array.from(bases);
+};
+
+/**
+ * Kiểm tra `cand` có phải là dạng chia Quá khứ đơn (`-ed / -d / -ied` hoặc V2 bất quy tắc)
+ * của `baseVerb` hay không.
+ * @param {string} baseVerb
+ * @param {string} cand
+ * @returns {boolean}
+ */
+const isPastInflectionOf = (baseVerb, cand) => {
+  if (!baseVerb || !cand || baseVerb === cand) return false;
+  if (EN_BASE_TO_PAST_IRREGULAR[baseVerb] === cand) return true;
+  if (cand === `${baseVerb}ed`) return true;
+  if (baseVerb.endsWith('e') && cand === `${baseVerb}d`) return true;
+  if (/[^aeiou]y$/.test(baseVerb) && cand === `${baseVerb.slice(0, -1)}ied`) return true;
+  if (
+    /^[a-z]*[aeiou][bcdfghklmnprstvz]$/.test(baseVerb) &&
+    cand === `${baseVerb}${baseVerb.slice(-1)}ed`
+  ) {
+    return true;
+  }
+  return false;
+};
+
+/**
+ * Kiểm tra `cand` có phải là dạng chia ngôi 3 số ít (`-s / -es / -ies`) của `baseVerb` hay không.
+ * @param {string} baseVerb
+ * @param {string} cand
+ * @returns {boolean}
+ */
+const isThirdPersonSInflectionOf = (baseVerb, cand) => {
+  if (!baseVerb || !cand || baseVerb === cand) return false;
+  if (cand === `${baseVerb}s`) return true;
+  if (/(?:s|sh|ch|x|z|o)$/.test(baseVerb) && cand === `${baseVerb}es`) return true;
+  if (/[^aeiou]y$/.test(baseVerb) && cand === `${baseVerb.slice(0, -1)}ies`) return true;
+  return false;
+};
+
+/**
+ * Over-Level Distractor Morphology Guard (0ms · 0 Token):
+ * Đọc `(levelNum, tier)` trực tiếp từ `grammarTopicId` (`/^en([1-9])_([lmh])_/i`) để
+ * đánh rớt tức thì các đáp án nhiễu vượt cấp:
+ * - Bậc cấm Quá khứ đơn V thường (`en1_l/m/h`, `en2_l/m`): chặn `did/didn't/will/won't`,
+ *   `was/were` (ở `en1_*` & `en2_l`), và biến thể Quá khứ `-ed`/V2 từ `targetWord` (VD: `opened`, `swam`).
+ * - Bậc cấm chia động từ ngôi 3 số ít (`en1_l/m/h`, `en2_l`): chặn `does/doesn't` và
+ *   biến thể `-s/-es/-ies` từ động từ `targetWord` trong khung động từ (VD: `Don't [open]` + `opens`,
+ *   `[Touch] your hair!` + `Touches`, `flying` + `flies`, `Swimming` + `Swims`),
+ *   bảo toàn an toàn 100% cho `en2_l_possessive_s` (`Tom's`/`Toms`) và số nhiều `How many` (`clocks`/`clock`).
+ *
+ * @param {string} displaySentence
+ * @param {string} targetWord
+ * @param {string[]} distractors
+ * @param {string} grammarTopicId
+ * @returns {string} Lý do từ chối (hoặc `''` nếu hợp lệ)
+ */
+const detectOverLevelMorphologyDistractor = (
+  displaySentence,
+  targetWord,
+  distractors,
+  grammarTopicId
+) => {
+  const topicId = String(grammarTopicId || '').trim().toLowerCase();
+  const match = topicId.match(/^en([1-9])_([lmh])_/);
+  if (!match || !Array.isArray(distractors) || distractors.length === 0) return '';
+
+  const levelNum = parseInt(match[1], 10);
+  const tier = match[2];
+  const forbidPastVerb = levelNum === 1 || (levelNum === 2 && (tier === 'l' || tier === 'm'));
+  const forbidWasWere = levelNum === 1 || (levelNum === 2 && tier === 'l');
+  const forbidThirdPersonS = levelNum === 1 || (levelNum === 2 && tier === 'l');
+  if (!forbidPastVerb && !forbidThirdPersonS) return '';
+
+  const dsNorm = normalizeClozeWord(displaySentence);
+  const twNorm = normalizeClozeWord(targetWord);
+  const baseVerbs = inferEnglishBaseVerbs(twNorm);
+  const blankIdx = dsNorm.indexOf('[__________]');
+  const prefixBeforeBlank = blankIdx >= 0 ? dsNorm.slice(0, blankIdx).trim() : '';
+  const isVerbSlotContext =
+    blankIdx === 0 ||
+    prefixBeforeBlank === '' ||
+    EN_VERB_FRAME_BEFORE_BLANK_REGEX.test(prefixBeforeBlank) ||
+    twNorm.endsWith('ing');
+  const canCheckThirdPersonS =
+    forbidThirdPersonS &&
+    baseVerbs.length > 0 &&
+    !twNorm.includes("'") &&
+    !twNorm.endsWith('s') &&
+    !EN_PLURAL_OR_POSSESSIVE_TOPIC_REGEX.test(topicId) &&
+    isVerbSlotContext;
+
+  for (let i = 0; i < distractors.length; i += 1) {
+    const distRaw = String(distractors[i] || '').trim();
+    const distNorm = normalizeClozeWord(distRaw);
+    if (!distNorm) continue;
+
+    const tokens = distNorm.split(/[^a-z']+/).filter(Boolean);
+    for (let t = 0; t < tokens.length; t += 1) {
+      const tok = tokens[t];
+      if (forbidPastVerb && EN_ALWAYS_PAST_OR_FUTURE_AUX.has(tok) && !twNorm.includes(tok)) {
+        return `Ảo giác vượt cấp (${topicId}): Nhiễu '${distRaw}' dùng trợ động từ quá khứ/tương lai '${tok}'.`;
+      }
+      if (forbidWasWere && EN_WAS_WERE_AUX.has(tok) && !twNorm.includes(tok)) {
+        return `Ảo giác vượt cấp (${topicId}): Nhiễu '${distRaw}' dùng quá khứ to be '${tok}'.`;
+      }
+      if (forbidThirdPersonS && EN_DOES_AUX.has(tok) && !twNorm.includes(tok)) {
+        return `Ảo giác vượt cấp (${topicId}): Nhiễu '${distRaw}' dùng trợ động từ ngôi 3 '${tok}'.`;
+      }
+    }
+
+    if (forbidPastVerb && baseVerbs.length > 0 && /^[a-z]+$/.test(distNorm)) {
+      for (let b = 0; b < baseVerbs.length; b += 1) {
+        if (isPastInflectionOf(baseVerbs[b], distNorm)) {
+          return `Ảo giác vượt cấp (${topicId}): Nhiễu '${distRaw}' chia Quá khứ đơn từ '${baseVerbs[b]}'.`;
+        }
+      }
+    }
+
+    if (canCheckThirdPersonS && /^[a-z]+$/.test(distNorm)) {
+      for (let b = 0; b < baseVerbs.length; b += 1) {
+        if (isThirdPersonSInflectionOf(baseVerbs[b], distNorm)) {
+          return `Ảo giác vượt cấp (${topicId}): Nhiễu '${distRaw}' chia ngôi 3 số ít từ '${baseVerbs[b]}'.`;
+        }
+      }
+    }
+  }
+
+  return '';
 };
 
 /**
@@ -569,7 +926,8 @@ export const applyClozeBlank = (rawSentence, rawTargetWord) => {
 
 /**
  * Bù & làm sạch mảng `distractors` cho FillBlank:
- * - Khử trùng NFC, loại bỏ `targetWord`, chặn `Ø` / dấu câu rìa & chặn cặp đồng nghĩa cứng.
+ * - Khử trùng NFC, loại bỏ `targetWord`, chặn `Ø` / dấu câu rìa, chặn cặp đồng nghĩa cứng
+ *   & chặn cặp đối cực Khẳng–Phủ định khi câu đơn thiếu mỏ neo cực tính.
  * - Phân tầng cứu hộ chuẩn 9 cấp CEFR / HSK 3.0 (ưu tiên giới từ cùng từ loại cho
  *   `EN_BASIC_PREPOSITIONS` và bỏ qua offline khi `localDeck` rỗng).
  * - Đồng bộ viết hoa đầu câu nếu truyền kèm `displaySentence`.
@@ -597,6 +955,8 @@ export const ensureFillBlankDistractors = (
   const cleanList = [];
   const safeAlgo = /** @type {any} */ (GameAlgoEngine);
   const safeOfflineDist = /** @type {any} */ (OfflineDistractorEngine);
+  const blockUnanchoredPolarity =
+    Boolean(displaySentence) && !hasPolarityAnchorInSentence(displaySentence, safeLang);
 
   /** @param {any} cand */
   const pushCandidate = (cand) => {
@@ -606,6 +966,7 @@ export const ensureFillBlankDistractors = (
         : String(cand || '').trim();
     if (!text || isInvalidFillBlankToken(text)) return;
     if (isHardSynonymCollision(targetWord, text, safeLang)) return;
+    if (blockUnanchoredPolarity && isPolarityOppositePair(targetWord, text, safeLang)) return;
     const key = normalizeCompare(text);
     if (!key || seen.has(key)) return;
     seen.add(key);
@@ -960,7 +1321,9 @@ export const ensureMcqOrientation = (
 
 /**
  * Trạm Kiểm định Cấu trúc Thống nhất (chạy trước `_syncMemory` & `_normalizeForMinigame`
- * cho cả Mock Test lẫn 10 Mini-Games), tích hợp Tường lửa Sư phạm Lớp 3 cho `fill_blank`.
+ * cho cả Mock Test lẫn 10 Mini-Games), tích hợp Tường lửa Sư phạm Lớp 3 cho `fill_blank`
+ * (Casing Parity, Hard Synonym Guard, Polarity Collision Guard, Post-hoc Detector &
+ * Over-Level Distractor Morphology Guard).
  * @param {any} data
  * @param {any} rawType
  * @param {boolean} isMinigame
@@ -1083,26 +1446,44 @@ export const validateRawQuestionData = (data, rawType, isMinigame) => {
 
     const inferredLang = CJK_REGEX.test(tw) || CJK_REGEX.test(ds) ? 'zh' : 'en';
     if (Array.isArray(data.distractors) && data.distractors.length > 0) {
-      for (let i = 0; i < data.distractors.length; i += 1) {
-        const distText =
-          typeof data.distractors[i] === 'object' && data.distractors[i] !== null
-            ? String(data.distractors[i].text || '').trim()
-            : String(data.distractors[i] || '').trim();
-        if (isHardSynonymCollision(tw, distText, inferredLang)) {
+      const distTexts = data.distractors.map((/** @type {any} */ d) =>
+        typeof d === 'object' && d !== null ? String(d.text || '').trim() : String(d || '').trim()
+      );
+
+      // 1. Hard Synonym Collision Guard
+      for (let i = 0; i < distTexts.length; i += 1) {
+        if (isHardSynonymCollision(tw, distTexts[i], inferredLang)) {
           return {
             valid: false,
-            reason: `Ảo giác sư phạm: Nhiễu '${distText}' đồng nghĩa thay thế được cho '${tw}'.`
+            reason: `Ảo giác sư phạm: Nhiễu '${distTexts[i]}' đồng nghĩa thay thế được cho '${tw}'.`
           };
         }
       }
-      data.distractors = syncFillBlankDistractorCasing(
-        ds,
-        tw,
-        data.distractors.map((/** @type {any} */ d) =>
-          typeof d === 'object' && d !== null ? String(d.text || '').trim() : String(d || '').trim()
-        ),
-        inferredLang
-      );
+
+      // 2. Polarity Collision Guard (chặn cặp khẳng–phủ định trong câu đơn cụt thiếu mỏ neo)
+      const polarityHit = findUnanchoredPolarityCollision(ds, tw, distTexts, inferredLang);
+      if (polarityHit) {
+        return {
+          valid: false,
+          reason: `Ảo giác sư phạm: Cặp đối cực khẳng–phủ định '${tw}' / '${polarityHit}' trong câu đơn thiếu mỏ neo cực tính.`
+        };
+      }
+
+      // 3. Over-Level Distractor Morphology Guard (theo `data.grammarTopicId`, 0ms)
+      if (inferredLang === 'en' && data.grammarTopicId) {
+        const overLevelReason = detectOverLevelMorphologyDistractor(
+          ds,
+          tw,
+          distTexts,
+          String(data.grammarTopicId)
+        );
+        if (overLevelReason) {
+          return { valid: false, reason: overLevelReason };
+        }
+      }
+
+      // 4. Casing Parity Auto-Sync (chống lộ đáp án viết hoa đầu câu)
+      data.distractors = syncFillBlankDistractorCasing(ds, tw, distTexts, inferredLang);
     }
 
     return { valid: true };
