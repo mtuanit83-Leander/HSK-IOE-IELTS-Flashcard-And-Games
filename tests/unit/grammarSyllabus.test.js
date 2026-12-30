@@ -1,28 +1,29 @@
 // ============================================================================
 // FILE: tests/unit/grammarSyllabus.test.js
 // NGUỒN GỐC: Bộ Kiểm thử Tự động Vitest (0 Token thật)
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 15:46 (GMT+7)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 18:22 (GMT+7)
 // NHIỆM VỤ: Kiểm định toàn diện Hệ thống Giáo trình Ngữ pháp Phổ quát 54 bậc /
 //           486 chuyên đề (EN + ZH), Động cơ xoay vòng Shuffle-Bag & Pinned
 //           Multi-Angle, Tường lửa Sư phạm 4 Lớp (Prompt + Syllabus + Code Guard
 //           0ms + Card Mode aiMask), Luật Số lượt thử maxAttempts (2 / 2 / 1)
-//           và khóa cứng hồi quy toàn diện cho report2.md:
+//           và khóa cứng hồi quy toàn diện cho report2.md & report3.md:
 //           1. Toàn vẹn 4 kho giáo trình: 27 bậc EN (270 chuyên đề) + 27 bậc ZH
 //              (216 chuyên đề) = 54 bậc / 486 chuyên đề, 0 trùng ID, 0 trường rỗng.
 //           2. Động cơ `grammarSyllabusEngine (Ver 1.2)`: `getContentTierOptions`,
 //              Auto Shuffle-Bag + Boundary Anti-Repeat + 4 dạng câu, Pinned
 //              Multi-Angle 5x8 và chuyển dịch Prompt đa game + Open-Cloze Địa Ngục.
 //           3. Tường lửa Sư phạm Lớp 1 (`aiFactoryPrompts.js Ver 1.3`) & Lớp 3
-//              (`examLanguageGuard.js Ver 1.5`): Casing Parity, Hard Synonym
-//              Guard EN/ZH, Post-hoc Detector & chặn ký tự `Ø` / dấu câu rìa.
+//              (`examLanguageGuard.js Ver 2.0` Thin Facade + `guard/*`): Casing
+//              Parity, Hard Synonym Guard EN/ZH, Post-hoc Detector & chặn `Ø` /
+//              dấu câu rìa.
 //           4. Tường lửa Sư phạm Lớp 4 (`aiWordGamesEngine.js Ver 1.3 — aiMask`,
 //              mock `callGeminiApi` 0 Token): Prompt 3 bậc ưu tiên + Gatekeeper 0ms.
 //           5. Luật Số lượt thử `maxAttempts` (`easy=2`, `hard=2`, `hell=1`) &
 //              đường ống `contentTier` / `grammarFocusId` / Harvest Excel 12 cột.
 //           6. Nhóm 6 (report2.md Đợt 1): Chấm chặt dấu nháy đơn `'`, Polarity
 //              Collision Guard 0ms và Over-Level Distractor Morphology Guard 0ms.
-//           7. Nâng cấp Ver 1.2 — Nhóm 7 (report2.md Đợt 2):
+//           7. Nhóm 7 (report2.md Đợt 2 & Ver 1.3):
 //              - Zero Cross-Language Leakage EN/ZH (`0` chữ Hán trong prompt EN,
 //                `0` câu mẫu Tiếng Anh trong prompt ZH) & diệt 3 xung đột nội bộ
 //                nhánh `fill_blank` trong `aiFactoryPrompts.js`.
@@ -32,7 +33,9 @@
 //                `en3_h_shall_we`.
 //              - History Sanitizer (`buildHistoryPrompt` trong `aiFactoryUtils.js`):
 //                bảo toàn dấu `'` diệt rác `aren`/`don`, khử trùng 3 bản sao về 1,
-//                lọc cụm ngắn chức năng (`over there`, `in here`) và kẹp trần 20 mục.
+//                lọc cụm ngắn chức năng (`over there`, `in here`) & kẹp trần 20 mục
+//                (Ver 1.3: sửa regex kiểm tra token độc lập `aren`/`don` không khớp
+//                nhầm tiền tố của `aren't`/`don't`).
 // ============================================================================
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -1138,8 +1141,9 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       expect(sanitized).toContain("aren't");
       expect(sanitized).toContain("don't");
       expect(sanitized).toContain("tom's");
-      expect(sanitized).not.toMatch(/\baren\b/i);
-      expect(sanitized).not.toMatch(/\bdon\b/i);
+      // Kiểm tra token độc lập `aren` / `don` (không khớp nhầm tiền tố của `aren't` / `don't`)
+      expect(sanitized).not.toMatch(/(?:^|[\s\[|])aren(?=$|[\s\]|.,!?])/i);
+      expect(sanitized).not.toMatch(/(?:^|[\s\[|])don(?=$|[\s\]|.,!?])/i);
 
       // Tách danh sách mục trong cặp ngoặc [...] để kiểm tra chính xác khử trùng & lọc nhiễu
       const bracketMatch = sanitized.match(/\[([^\]]+)\]/);
