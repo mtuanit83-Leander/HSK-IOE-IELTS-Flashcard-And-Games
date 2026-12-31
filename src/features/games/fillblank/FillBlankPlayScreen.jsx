@@ -1,25 +1,26 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/FillBlankPlayScreen.jsx
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Màn hình Chơi Điền Từ
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 06:28 (GMT+7)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 09:04 (GMT+7)
 // NHIỆM VỤ: Màn hình chơi chính trò chơi Điền Từ (`FillBlankPlayScreen`,
-//           < 650 dòng, 1/1 named export, 0 export default thừa):
-//           1. Đấu nối `GameResultFooter` & `SourceAndAmmoBadges` (Phanh AI
-//              `Option A` xám mờ + `Chờ AI (Xs)` trên cả `Tiếp theo` & `Bỏ qua`,
-//              trạng thái `Đang nạp AI...` / `Đang tạo đạn AI...` và nhãn Cứu hộ
-//              2 tầng `Bộ thẻ (Tạm)` vs `Kho dự phòng`).
-//           2. Hiển thị pill `LOW` / `MID` / `HIGH` (bảng màu tĩnh chống JIT
-//              purge) trên Header khi bật AI & gắn badge `[Tên chuyên đề]` cạnh
-//              `✨ Giải thích ngữ pháp` CHỈ sau khi chốt đáp án.
-//           3. Nâng cấp Ver 1.2 (Luật Số lượt thử 2 / 2 / 1 theo report3.md):
-//              - Tính chuẩn `maxAttempts` từ `config?.maxAttempts` (mặc định `1`
-//                cho Địa Ngục, `2` cho Dễ / Khó) thay thế hoàn toàn mốc cứng `3`.
-//              - Hiển thị cảnh báo sắc nét `⚡ Địa Ngục: Bạn chỉ có 1 lượt thử
-//                duy nhất! Bấm Enter để chốt.` ở Hell Mode và `Bạn còn X/2 lượt
-//                thử` (nhấn màu cam khi còn lượt cuối) ở chế độ Dễ / Khó.
-//              - Bổ sung nhãn `ĐỊA NGỤC • 1 LƯỢT` và placeholder song ngữ EN/ZH
-//                rõ ràng cho Hell Mode, bảo toàn 100% Props, IME Guard & A11y.
+//           < 600 dòng, 1/1 named export, 0 export default thừa):
+//           1. Nâng cấp Ver 1.3 (Phase 0B — Multi-Select `Low / Middle / High`
+//              & HUD 1 dòng Mobile `360px`):
+//              - Thay thế khối `CONTENT_TIER_BADGES` / `resolveTierKey` /
+//                `replaceBlankTokens` cục bộ bằng `formatFillBlankTierBadge` &
+//                `replaceBlankTokens` từ `./fillBlankUtils` (giảm ~35 dòng,
+//                khóa Single Source of Truth & sạch Knip).
+//              - Pill độ sâu trên Header hiển thị chính xác bậc đơn của câu AI
+//                đang xuất hiện (`LOW` / `MID` / `HIGH`) hoặc tóm tắt gọn cho
+//                câu cứu hộ (`L+M`, `L+H`, `M+H`, `3 BẬC`) theo cấu hình
+//                Multi-Select `config?.contentTiers ?? config?.contentTier`.
+//              - Hiển thị đúng cấp độ thật `currentQuestion.level` trên Header
+//                khi trộn nhiều Level × Tier (fallback `config?.level`).
+//           2. Bảo toàn 100% năng lực Ver 1.2: Phanh AI `Option A`
+//              (`GameResultFooter` & `SourceAndAmmoBadges`), Luật Số lượt thử
+//              `2 / 2 / 1` (Sudden Death cho Địa Ngục), badge chuyên đề chỉ hiện
+//              sau chốt đáp án, Anti-Cheat Bookmark lock, IME Guard & A11y.
 // ============================================================================
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
@@ -29,45 +30,15 @@ import { Utils } from '@/utils/helpers';
 import { getSafeLevelString, formatGameTime } from '../common/gameHelpers';
 import { SourceAndAmmoBadges, GameResultFooter } from '../common/GameSharedUI';
 import { getFillBlankTheme } from './FillBlankSetup';
+import {
+  formatFillBlankTierBadge,
+  replaceBlankTokens,
+  normalizeCompareKey
+} from './fillBlankUtils';
 
 const BLANK_TOKEN_REGEX = /\[_{2,}\]/g;
 const OPTION_LABELS = ['A', 'B', 'C', 'D'];
 const NOOP = () => {};
-
-/**
- * Bảng màu tĩnh cho pill bậc độ sâu kiến thức (`LOW` / `MID` / `HIGH`) chống Tailwind JIT purge.
- * @type {Record<'low' | 'middle' | 'high', { shortLabel: string, fullLabel: string, className: string }>}
- */
-const CONTENT_TIER_BADGES = {
-  low: {
-    shortLabel: 'LOW',
-    fullLabel: 'Độ sâu kiến thức: Low (Nền tảng)',
-    className: 'bg-emerald-50 text-emerald-700 border-emerald-200'
-  },
-  middle: {
-    shortLabel: 'MID',
-    fullLabel: 'Độ sâu kiến thức: Middle (Chuẩn trọng tâm)',
-    className: 'bg-indigo-50 text-indigo-700 border-indigo-200'
-  },
-  high: {
-    shortLabel: 'HIGH',
-    fullLabel: 'Độ sâu kiến thức: High (Nâng cao)',
-    className: 'bg-purple-50 text-purple-700 border-purple-200'
-  }
-};
-
-/**
- * Chuẩn hóa bậc độ sâu kiến thức về khóa hợp lệ trong `CONTENT_TIER_BADGES`.
- * @param {any} rawTier
- * @returns {'low' | 'middle' | 'high'}
- */
-const resolveTierKey = (rawTier) => {
-  const clean = String(rawTier || '')
-    .trim()
-    .toLowerCase();
-  if (clean === 'low' || clean === 'high') return clean;
-  return 'middle';
-};
 
 /**
  * Chuẩn hóa nhãn cấp độ hiển thị trên Header & GlobalLoadingScreen.
@@ -88,38 +59,6 @@ const formatLevelBadge = (levelInput) => {
   }
   return 'LEVEL ' + (numMatch ? numMatch[0] : '4');
 };
-
-/**
- * Thay thế mọi mẫu đục lỗ `[________]` / `[__________]` bằng từ đích an toàn.
- * @param {string} sentence
- * @param {string} replacement
- * @returns {string}
- */
-const replaceBlankTokens = (sentence, replacement) => {
-  const safeSentence = typeof sentence === 'string' ? sentence : '';
-  const safeReplacement = typeof replacement === 'string' ? replacement : '';
-  if (!safeSentence) return safeReplacement;
-  BLANK_TOKEN_REGEX.lastIndex = 0;
-  if (!BLANK_TOKEN_REGEX.test(safeSentence)) {
-    BLANK_TOKEN_REGEX.lastIndex = 0;
-    return safeSentence;
-  }
-  BLANK_TOKEN_REGEX.lastIndex = 0;
-  const replaced = safeSentence.replace(BLANK_TOKEN_REGEX, () => safeReplacement);
-  BLANK_TOKEN_REGEX.lastIndex = 0;
-  return replaced;
-};
-
-/**
- * Chuẩn hóa chuỗi phục vụ khử trùng các từ gợi ý (Unicode NFC).
- * @param {string} value
- * @returns {string}
- */
-const normalizeOptionKey = (value) =>
-  String(value || '')
-    .normalize('NFC')
-    .trim()
-    .toLowerCase();
 
 // ============================================================================
 // MÀN HÌNH CHƠI CHÍNH TRÒ CHƠI ĐIỀN TỪ (FILL BLANK PLAY SCREEN)
@@ -234,15 +173,26 @@ export const FillBlankPlayScreen = ({
     currentQuestion?.origin?._rescueSource ||
     null;
 
-  // Nhãn bậc độ sâu kiến thức (LOW / MID / HIGH) trên Header khi bật AI
-  const activeTierKey = resolveTierKey(
-    (!isRescuedQuestion && currentQuestion?.contentTier) || config?.contentTier
+  // Pill bậc độ sâu kiến thức gọn 1 dòng (LOW / MID / HIGH cho câu AI · L+M / L+H / M+H / 3 BẬC cho câu cứu hộ)
+  const tierBadge = useMemo(
+    () =>
+      formatFillBlankTierBadge(
+        currentQuestion,
+        config?.contentTiers ?? config?.contentTier,
+        isRescuedQuestion
+      ),
+    [
+      currentQuestion,
+      config?.contentTiers,
+      config?.contentTier,
+      isRescuedQuestion
+    ]
   );
-  const tierBadge = CONTENT_TIER_BADGES[activeTierKey];
-  const tierTooltip =
-    String(
-      (!isRescuedQuestion && currentQuestion?.contentTierLabel) || ''
-    ).trim() || tierBadge.fullLabel;
+
+  // Nhãn cấp độ trên Header: ưu tiên cấp độ thật của từng câu AI khi chơi Multi-Level
+  const headerLevelBadge = formatLevelBadge(
+    (!isRescuedQuestion && currentQuestion?.level) || config?.level
+  );
 
   const baseLimit = Number(config?.timeLimit);
   const safeBaseLimit =
@@ -318,7 +268,7 @@ export const FillBlankPlayScreen = ({
     const uniqueOpts = [];
     for (let i = 0; i < candidates.length; i += 1) {
       const text = candidates[i];
-      const key = normalizeOptionKey(text);
+      const key = normalizeCompareKey(text);
       if (key && !seen.has(key)) {
         seen.add(key);
         uniqueOpts.push(text);
@@ -381,6 +331,7 @@ export const FillBlankPlayScreen = ({
       : 'Gõ đáp án Tiếng Anh...';
 
   const handleBookmark = useCallback(
+    /** @param {React.MouseEvent} e */
     (e) => {
       e.stopPropagation();
       if (typeof onSaveToNotebook !== 'function' || !currentQuestion) return;
@@ -641,7 +592,7 @@ export const FillBlankPlayScreen = ({
 
         <div className="flex items-center gap-1.5 sm:gap-2.5 flex-wrap justify-center min-w-0">
           <div className="text-[10px] font-bold text-gray-400 bg-gray-50 border px-2 py-1 rounded hidden sm:block whitespace-nowrap">
-            {formatLevelBadge(config?.level)}
+            {headerLevelBadge}
           </div>
 
           {isAiActiveMode && (
@@ -650,7 +601,7 @@ export const FillBlankPlayScreen = ({
                 'text-[9px] sm:text-[10px] font-extrabold border px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full tracking-wide whitespace-nowrap shrink-0 ' +
                 tierBadge.className
               }
-              title={tierTooltip}
+              title={tierBadge.tooltip}
             >
               {tierBadge.shortLabel}
             </span>

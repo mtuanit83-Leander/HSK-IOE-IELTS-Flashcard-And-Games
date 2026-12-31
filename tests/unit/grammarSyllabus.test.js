@@ -1,16 +1,16 @@
 // ============================================================================
 // FILE: tests/unit/grammarSyllabus.test.js
 // NGUỒN GỐC: Bộ Kiểm thử Tự động Vitest (0 Token thật)
-// PHIÊN BẢN: Ver 1.3
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 18:22 (GMT+7)
+// PHIÊN BẢN: Ver 1.4
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 22:34 (GMT+7)
 // NHIỆM VỤ: Kiểm định toàn diện Hệ thống Giáo trình Ngữ pháp Phổ quát 54 bậc /
 //           486 chuyên đề (EN + ZH), Động cơ xoay vòng Shuffle-Bag & Pinned
 //           Multi-Angle, Tường lửa Sư phạm 4 Lớp (Prompt + Syllabus + Code Guard
 //           0ms + Card Mode aiMask), Luật Số lượt thử maxAttempts (2 / 2 / 1)
-//           và khóa cứng hồi quy toàn diện cho report2.md & report3.md:
+//           và khóa cứng hồi quy cho report2.md, report3.md & Phase0.md:
 //           1. Toàn vẹn 4 kho giáo trình: 27 bậc EN (270 chuyên đề) + 27 bậc ZH
 //              (216 chuyên đề) = 54 bậc / 486 chuyên đề, 0 trùng ID, 0 trường rỗng.
-//           2. Động cơ `grammarSyllabusEngine (Ver 1.2)`: `getContentTierOptions`,
+//           2. Động cơ `grammarSyllabusEngine (Ver 1.3)`: `getContentTierOptions`,
 //              Auto Shuffle-Bag + Boundary Anti-Repeat + 4 dạng câu, Pinned
 //              Multi-Angle 5x8 và chuyển dịch Prompt đa game + Open-Cloze Địa Ngục.
 //           3. Tường lửa Sư phạm Lớp 1 (`aiFactoryPrompts.js Ver 1.3`) & Lớp 3
@@ -23,19 +23,19 @@
 //              đường ống `contentTier` / `grammarFocusId` / Harvest Excel 12 cột.
 //           6. Nhóm 6 (report2.md Đợt 1): Chấm chặt dấu nháy đơn `'`, Polarity
 //              Collision Guard 0ms và Over-Level Distractor Morphology Guard 0ms.
-//           7. Nhóm 7 (report2.md Đợt 2 & Ver 1.3):
-//              - Zero Cross-Language Leakage EN/ZH (`0` chữ Hán trong prompt EN,
-//                `0` câu mẫu Tiếng Anh trong prompt ZH) & diệt 3 xung đột nội bộ
-//                nhánh `fill_blank` trong `aiFactoryPrompts.js`.
-//              - Valid-Phrase Distractor Guard (0ms) + False Grammar Claim
-//                Detector chặn `in here`/`in there` ở `en2_l_room_location`,
-//                `different to` ở `en4_m_as_different_from` và `Will`/`Do` ở
-//                `en3_h_shall_we`.
-//              - History Sanitizer (`buildHistoryPrompt` trong `aiFactoryUtils.js`):
-//                bảo toàn dấu `'` diệt rác `aren`/`don`, khử trùng 3 bản sao về 1,
-//                lọc cụm ngắn chức năng (`over there`, `in here`) & kẹp trần 20 mục
-//                (Ver 1.3: sửa regex kiểm tra token độc lập `aren`/`don` không khớp
-//                nhầm tiền tố của `aren't`/`don't`).
+//           7. Nhóm 7 (report2.md Đợt 2): Zero Cross-Language Leakage EN/ZH,
+//              Valid-Phrase Distractor Guard + False Grammar Claim Detector &
+//              History Sanitizer (`buildHistoryPrompt`).
+//           8. Nhóm 8 (Phase 0A — Multi-Select `Low / Middle / High`, 6 ca mới):
+//              - 8.1: `normalizeContentTiers` & `buildTierSignature` (7 trạng thái).
+//              - 8.2: Tích Đề-các `Levels[] × ContentTiers[]` & nhãn `optgroup` 4 dạng.
+//              - 8.3: Stratified Deficit-Aware Interleaved Shuffle-Bag (phủ 100%,
+//                khóa cứng `Max-2`, Boundary Anti-Repeat & bucket đối xứng).
+//              - 8.4: Cách ly Sư phạm tuyệt đối trên từng ô gốc khi trộn nhiều cấp/bậc.
+//              - 8.5: `Pinned Guard` (`reconcileGrammarFocus`) giữ ghim khi tích thêm,
+//                tự trả `'auto'` khi bỏ tích bậc chứa chuyên đề đang ghim.
+//              - 8.6: Tương thích ngược Resume `contentTier` -> `contentTiers[]`,
+//                ưu tiên `question.level` khi Harvest & `formatFillBlankTierBadge`.
 // ============================================================================
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -53,6 +53,9 @@ import { EN_SYLLABUS_ACADEMIC } from '../../src/engines/pedagogy/enSyllabusAcade
 import { ZH_SYLLABUS_BASIC } from '../../src/engines/pedagogy/zhSyllabusBasic.js';
 import { ZH_SYLLABUS_ADVANCED } from '../../src/engines/pedagogy/zhSyllabusAdvanced.js';
 import {
+  normalizeContentTiers,
+  buildTierSignature,
+  reconcileGrammarFocus,
   getContentTierOptions,
   getSyllabusTopics,
   pickNextSyllabusTarget,
@@ -71,12 +74,13 @@ import {
   normalizeFillBlankQuestion,
   evaluateFillBlankAnswer,
   buildFillBlankHarvestPayload,
-  buildFillBlankMistakeCard
+  buildFillBlankMistakeCard,
+  formatFillBlankTierBadge
 } from '../../src/features/games/fillblank/fillBlankUtils.js';
 
 const TIER_KEYS = ['low', 'middle', 'high'];
 
-describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp & Luật 2/2/1', () => {
+describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select', () => {
   beforeEach(() => {
     resetSyllabusRotation(null);
     callGeminiApiMock.mockReset();
@@ -645,7 +649,7 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
   // ==========================================================================
   describe('6. Khóa cứng 3 lỗi thực tế report2.md (Chấm dấu \', Cực tính & Nhiễu vượt cấp)', () => {
     it("6.1. Lỗi #1: evaluateFillBlankAnswer phân biệt chặt dấu nháy đơn ('), hỗ trợ nháy cong iOS/Mac & trả cờ apostropheMismatch", () => {
-      // 1. Sở hữu cách Tom's vs Toms (ảnh image_1d453c / image_1d44f7)
+      // 1. Sở hữu cách Tom's vs Toms
       const missPoss = evaluateFillBlankAnswer('toms', { targetWord: "Tom's" }, 'en');
       expect(missPoss.isCorrect).toBe(false);
       expect(missPoss.apostropheMismatch).toBe(true);
@@ -659,7 +663,7 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       expect(curlyPoss.isCorrect).toBe(true);
       expect(curlyPoss.apostropheMismatch).toBe(false);
 
-      // 2. Viết tắt phủ định isn't vs isnt (ảnh image_1ce760)
+      // 2. Viết tắt phủ định isn't vs isnt
       const missNeg = evaluateFillBlankAnswer('isnt', { targetWord: "isn't" }, 'en');
       expect(missNeg.isCorrect).toBe(false);
       expect(missNeg.apostropheMismatch).toBe(true);
@@ -695,7 +699,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
     });
 
     it("6.2. Lỗi #2: Polarity Collision Guard (0ms) chặn cặp khẳng–phủ định thiếu mỏ neo (He [___] a nurse.) nhưng cho PASS câu 2 vế tương phản", () => {
-      // Câu mẫu lỗi thực tế ảnh image_1ce760 -> phải bị đánh rớt ngay bởi Polarity Collision Guard
       const badSingleClause = validateRawQuestionData(
         {
           displaySentence: 'He [__________] a nurse.',
@@ -709,7 +712,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(badSingleClause.valid).toBe(false);
 
-      // Chặn thêm giải thích bào chữa cực tính ngay cả khi không có cặp đối cực trong distractors
       const badPolarityExcuse = validateRawQuestionData(
         {
           displaySentence: 'He is a doctor. He [__________] a nurse.',
@@ -724,7 +726,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(badPolarityExcuse.valid).toBe(false);
 
-      // Chặn câu đơn Tiếng Trung thiếu mỏ neo cực tính (是 vs 不是)
       const badZhSingleClause = validateRawQuestionData(
         {
           displaySentence: '他[__________]医生。',
@@ -737,7 +738,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(badZhSingleClause.valid).toBe(false);
 
-      // Câu phủ định chuẩn 2 vế tương phản khóa cực tính -> PASS 100%
       const validTwoClauses = validateRawQuestionData(
         {
           displaySentence: 'He is a doctor. He [__________] a nurse.',
@@ -752,7 +752,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(validTwoClauses.valid).toBe(true);
 
-      // Câu có mỏ neo 'No,' -> PASS 100%
       const validNoAnchor = validateRawQuestionData(
         {
           displaySentence: 'No, she [__________] a nurse.',
@@ -766,7 +765,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(validNoAnchor.valid).toBe(true);
 
-      // ensureFillBlankDistractors tự lọc bỏ đối cực 'is' khỏi câu đơn cụt thiếu mỏ neo
       const filteredDists = ensureFillBlankDistractors(
         ['is', "aren't", 'am not'],
         "isn't",
@@ -780,7 +778,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
     });
 
     it("6.3. Lỗi #3: Over-Level Distractor Morphology Guard (0ms) chặn opened/opens/swam/doesn't ở Lớp 1–3, bảo toàn en2_l_possessive_s & en1_l_how_many", () => {
-      // Câu mẫu lỗi thực tế ảnh image_1ce725 -> phải bị đánh rớt ngay 0ms
       const badDontPastAndS = validateRawQuestionData(
         {
           displaySentence: "Don't [__________] the door during the class.",
@@ -794,7 +791,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(badDontPastAndS.valid).toBe(false);
 
-      // Chặn riêng nhiễu chia ngôi 3 số ít ('opens') tại bậc en2_l (Lớp 3)
       const badDontThirdPersonS = validateRawQuestionData(
         {
           displaySentence: "Don't [__________] the door during the class.",
@@ -808,7 +804,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(badDontThirdPersonS.valid).toBe(false);
 
-      // Chặn quá khứ bất quy tắc ('Swam') tại en1_h_gerund_subject
       const badIrregularPast = validateRawQuestionData(
         {
           displaySentence: '[__________] is fun for children.',
@@ -822,7 +817,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(badIrregularPast.valid).toBe(false);
 
-      // Chặn trợ động từ vượt cấp ('Doesn't', 'Did', 'Was') tại en2_l / en1_m
       const badOverLevelAux = validateRawQuestionData(
         {
           displaySentence: '[__________] run in the classroom!',
@@ -836,7 +830,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(badOverLevelAux.valid).toBe(false);
 
-      // Câu chuẩn Lớp 3 cho en2_l_dont_imperative -> PASS 100%
       const validDontImperative = validateRawQuestionData(
         {
           displaySentence: '[__________] open the door during the class!',
@@ -850,7 +843,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(validDontImperative.valid).toBe(true);
 
-      // Bảo toàn 100% chuyên đề Sở hữu cách Lớp 3 (en2_l_possessive_s) với cặp Tom's / Toms -> PASS 100%
       const validPossessiveLevel2 = validateRawQuestionData(
         {
           displaySentence: 'Look at Tom! That is [__________] new red book.',
@@ -865,7 +857,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(validPossessiveLevel2.valid).toBe(true);
 
-      // Bảo toàn 100% chuyên đề Số nhiều Lớp 1 (en1_l_how_many) với clocks / clock -> PASS 100%
       const validHowManyLevel1 = validateRawQuestionData(
         {
           displaySentence: 'How many [__________] can you see?',
@@ -879,7 +870,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(validHowManyLevel1.valid).toBe(true);
 
-      // Xác thực dữ liệu enSyllabusBasic (Ver 1.2): giữ nguyên en2_l_possessive_s & siết chuẩn en2_l_be_jobs / en2_l_dont_imperative
       const level2LowTopics = EN_SYLLABUS_BASIC.en_level_2.low.topics;
       expect(level2LowTopics.some((t) => t.id === 'en2_l_possessive_s')).toBe(true);
 
@@ -897,7 +887,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
   // ==========================================================================
   describe('7. Khóa cứng report2.md Đợt 2 (Zero Cross-Language Leakage, Valid-Phrase Guard & History Sanitizer)', () => {
     it('7.1. Cô lập đường ống ngôn ngữ tuyệt đối EN / ZH (0 chữ Hán trong prompt EN, 0 ví dụ EN trong prompt ZH) & diệt 3 xung đột nội bộ fill_blank', () => {
-      // 1. System Prompt Tiếng Anh (aiFactoryPrompts Ver 1.3): 0 chữ Hán & không xung đột options/in-on-under
       const enSys = buildForgeSystemPrompt(
         'context',
         'fill_blank',
@@ -913,7 +902,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       expect(enSys).not.toContain('in/on/under');
       expect(enSys).toContain("'targetWord' và 3 'distractors' đều là từ/cụm ngắn");
 
-      // 2. System Prompt Tiếng Trung (aiFactoryPrompts Ver 1.3): 0 câu ví dụ Tiếng Anh
       const zhSys = buildForgeSystemPrompt(
         'context',
         'fill_blank',
@@ -929,7 +917,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       expect(zhSys).not.toContain('CASING PARITY');
       expect(zhSys).toContain('小猫在桌子___睡觉');
 
-      // 3. Syllabus Prompt Tiếng Anh (grammarSyllabusEngine Ver 1.2): quét đủ 4 dạng Auto + 5 góc Pinned + Hell -> 0 chữ Hán
       for (let i = 0; i < 4; i += 1) {
         const autoTarget = pickNextSyllabusTarget({
           lang: 'en',
@@ -964,7 +951,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
         expect(enPinnedBlock).not.toMatch(/[\u4e00-\u9fff]/);
       }
 
-      // 4. Syllabus Prompt Tiếng Trung (grammarSyllabusEngine Ver 1.2): quét đủ 4 dạng Auto + 5 góc Pinned + Hell -> 0 câu mẫu Tiếng Anh
       for (let i = 0; i < 4; i += 1) {
         const zhAuto = pickNextSyllabusTarget({
           lang: 'zh',
@@ -1013,7 +999,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
     });
 
     it("7.2. Valid-Phrase Distractor Guard (0ms) & False Grammar Claim Detector chặn in here / different to / Will-Do", () => {
-      // 1. Mẫu lỗi thực tế ảnh image_d93404 / log.md -> bị đánh rớt ngay 0ms
       const badInHere = validateRawQuestionData(
         {
           displaySentence: 'The big kitchen is [__________].',
@@ -1027,7 +1012,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(badInHere.valid).toBe(false);
 
-      // 2. Chặn lời giải thích giảng sai kiến thức rằng 'in here' là sai ngữ pháp
       const badFalseClaim = validateRawQuestionData(
         {
           displaySentence: 'Look at that room! The big kitchen is [__________].',
@@ -1042,7 +1026,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(badFalseClaim.valid).toBe(false);
 
-      // 3. Câu chuẩn sạch cho en2_l_room_location -> PASS 100%
       const validLocation = validateRawQuestionData(
         {
           displaySentence: 'Look at that room! The big kitchen is [__________].',
@@ -1057,7 +1040,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(validLocation.valid).toBe(true);
 
-      // 4. ensureFillBlankDistractors lọc bỏ 'in here' / 'in there' & bù nhiễu sai ngữ pháp 100%
       const cleanedLocationDists = ensureFillBlankDistractors(
         ['in here', 'in there', 'at there'],
         'over there',
@@ -1070,7 +1052,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       expect(cleanedLocationDists.map((d) => d.toLowerCase())).not.toContain('in here');
       expect(cleanedLocationDists.map((d) => d.toLowerCase())).not.toContain('in there');
 
-      // 5. Chặn 'different to' tại en4_m_as_different_from & 'Will'/'Do' tại en3_h_shall_we
       const badDifferentTo = validateRawQuestionData(
         {
           displaySentence: 'Folk music is quite [__________] pop music.',
@@ -1097,7 +1078,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       );
       expect(badShallWe.valid).toBe(false);
 
-      // 6. Xác thực enSyllabusBasic (Ver 1.2) đã dọn sạch Prompt Poisoning ở cả 3 chuyên đề
       const roomTopic = EN_SYLLABUS_BASIC.en_level_2.low.topics.find(
         (t) => t.id === 'en2_l_room_location'
       );
@@ -1116,7 +1096,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
     });
 
     it("7.3. History Sanitizer (buildHistoryPrompt): bảo toàn dấu ', diệt rác aren/don, khử trùng 3 bản sao & kẹp trần 20 mục", () => {
-      // 1. Mẫu lịch sử bẩn thực tế trích từ log.md (nhân 3 bản sao + chứa rác aren/don/over there/at)
       const dirtyHistory = [
         'at',
         'is',
@@ -1141,23 +1120,19 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       expect(sanitized).toContain("aren't");
       expect(sanitized).toContain("don't");
       expect(sanitized).toContain("tom's");
-      // Kiểm tra token độc lập `aren` / `don` (không khớp nhầm tiền tố của `aren't` / `don't`)
       expect(sanitized).not.toMatch(/(?:^|[\s\[|])aren(?=$|[\s\]|.,!?])/i);
       expect(sanitized).not.toMatch(/(?:^|[\s\[|])don(?=$|[\s\]|.,!?])/i);
 
-      // Tách danh sách mục trong cặp ngoặc [...] để kiểm tra chính xác khử trùng & lọc nhiễu
       const bracketMatch = sanitized.match(/\[([^\]]+)\]/);
       expect(bracketMatch).not.toBeNull();
       const entries = (bracketMatch?.[1] || '').split(' | ').map((s) => s.trim());
 
-      // Từ 17 mục bẩn phải nén sạch còn đúng 4 câu duy nhất (không có bản sao & không có mảnh 'over there', 'open', 'toms')
       expect(entries).toHaveLength(4);
       expect(entries).not.toContain('over there');
       expect(entries).not.toContain('in here');
       expect(entries).not.toContain('open');
       expect(entries).not.toContain('toms');
 
-      // 2. Kẹp trần tối đa 20 khái niệm gần nhất
       const manySentences = Array.from(
         { length: 35 },
         (_, idx) => `Student number ${idx + 1} visited museum yesterday.`
@@ -1170,7 +1145,6 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
       expect(capped).toContain('35');
       expect(capped).not.toContain('number 1 ');
 
-      // 3. Hỗ trợ sạch tiếng Trung: lọc hư từ 1 chữ & khử mảnh con bị lồng
       const zhHistory = buildHistoryPrompt([
         '的',
         '了',
@@ -1181,6 +1155,367 @@ describe('Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư
         .split(' | ')
         .filter(Boolean);
       expect(zhEntries).toEqual(['他每天去学校学习汉语。']);
+    });
+  });
+
+  // ==========================================================================
+  // NHÓM 8: PHASE 0A — MULTI-SELECT LOW / MIDDLE / HIGH (`contentTiers[]`)
+  // ==========================================================================
+  describe('8. Phase 0A — Multi-Select Low / Middle / High (Array Armor, Interleaving Max-2, Cách ly Sư phạm & Pinned Guard)', () => {
+    it('8.1. Array Armor chính tắc (normalizeContentTiers & buildTierSignature): đủ 7 trạng thái xác định, khử trùng & fallback an toàn', () => {
+      expect(normalizeContentTiers('low')).toEqual(['low']);
+      expect(normalizeContentTiers(['high', 'low', 'high'])).toEqual(['low', 'high']);
+      expect(normalizeContentTiers('high+low')).toEqual(['low', 'high']);
+      expect(normalizeContentTiers('HIGH, middle, low')).toEqual(['low', 'middle', 'high']);
+      expect(normalizeContentTiers([])).toEqual(['middle']);
+      expect(normalizeContentTiers(null)).toEqual(['middle']);
+      expect(normalizeContentTiers(undefined)).toEqual(['middle']);
+      expect(normalizeContentTiers(['invalid', '', 'expert'])).toEqual(['middle']);
+
+      // Đối xứng chữ ký không phụ thuộc thứ tự bấm chọn
+      expect(buildTierSignature(['high', 'low'])).toBe('low+high');
+      expect(buildTierSignature(['low', 'high'])).toBe('low+high');
+
+      // Xác minh đủ đúng 2^3 - 1 = 7 trạng thái chính tắc
+      const allSeven = new Set([
+        buildTierSignature(['low']),
+        buildTierSignature(['middle']),
+        buildTierSignature(['high']),
+        buildTierSignature(['middle', 'low']),
+        buildTierSignature(['high', 'low']),
+        buildTierSignature(['high', 'middle']),
+        buildTierSignature(['high', 'low', 'middle'])
+      ]);
+      expect(allSeven).toEqual(
+        new Set([
+          'low',
+          'middle',
+          'high',
+          'low+middle',
+          'low+high',
+          'middle+high',
+          'low+middle+high'
+        ])
+      );
+    });
+
+    it('8.2. Tích Đề-các Levels[] × ContentTiers[] & nhãn optgroup 4 trạng thái (EN & ZH)', () => {
+      // 1. 1 Level × 1 Tier (giữ nguyên nhãn gốc)
+      const single = getSyllabusTopics({
+        lang: 'en',
+        level: 'en_level_2',
+        contentTiers: ['low']
+      });
+      expect(single).toHaveLength(10);
+      expect(single[0].groupLabel).toBe(single[0].category);
+
+      // 2. 1 Level × 2 Tiers
+      const multiTier = getSyllabusTopics({
+        lang: 'en',
+        level: 'en_level_2',
+        contentTiers: ['high', 'low']
+      });
+      expect(multiTier).toHaveLength(20);
+      expect(new Set(multiTier.map((t) => t.id)).size).toBe(20);
+      expect(multiTier[0].groupLabel).toContain('Low (');
+      expect(multiTier[10].groupLabel).toContain('High (');
+
+      // 3. 2 Levels × 1 Tier (giữ nguyên nhãn gốc)
+      const multiLevel = getSyllabusTopics({
+        lang: 'en',
+        level: ['en_level_2', 'en_level_3'],
+        contentTiers: ['middle']
+      });
+      expect(multiLevel).toHaveLength(20);
+      expect(multiLevel[0].groupLabel).toContain('Level 2 (A1) — ');
+      expect(multiLevel[10].groupLabel).toContain('Level 3 (A1+) — ');
+
+      // 4. 2 Levels × 2 Tiers = 40 chuyên đề
+      const cartesianEn = getSyllabusTopics({
+        lang: 'en',
+        level: ['en_level_2', 'en_level_3'],
+        contentTiers: ['low', 'high']
+      });
+      expect(cartesianEn).toHaveLength(40);
+      expect(new Set(cartesianEn.map((t) => t.id)).size).toBe(40);
+      expect(cartesianEn.some((t) => t.groupLabel.includes('Level 2 (A1) · Low — '))).toBe(true);
+      expect(cartesianEn.some((t) => t.groupLabel.includes('Level 3 (A1+) · High — '))).toBe(true);
+
+      // 5. Tiếng Trung: 2 Levels × 3 Tiers = 48 chuyên đề duy nhất
+      const cartesianZh = getSyllabusTopics({
+        lang: 'zh',
+        level: ['zh_level_1', 'zh_level_2'],
+        contentTiers: ['low', 'middle', 'high']
+      });
+      expect(cartesianZh).toHaveLength(48);
+      expect(new Set(cartesianZh.map((t) => t.id)).size).toBe(48);
+    });
+
+    it('8.3. Stratified Deficit-Aware Interleaved Shuffle-Bag: phủ 100% không lặp, khóa cứng Max-2, Boundary Anti-Repeat & bucket đối xứng', () => {
+      // Kịch bản A: 2 Levels × 2 Tiers = 40 chuyên đề, chạy liền 2 vòng (80 câu)
+      /** @type {Array<NonNullable<ReturnType<typeof pickNextSyllabusTarget>>>} */
+      const twoTierPicks = [];
+      for (let i = 0; i < 80; i += 1) {
+        const picked = pickNextSyllabusTarget({
+          lang: 'en',
+          level: ['en_level_2', 'en_level_3'],
+          contentTiers: ['low', 'high'],
+          grammarFocusId: 'auto',
+          gameType: 'fill_blank'
+        });
+        expect(picked).not.toBeNull();
+        if (picked) twoTierPicks.push(picked);
+      }
+
+      // Phủ 100% không lặp từng vòng 40 câu
+      expect(new Set(twoTierPicks.slice(0, 40).map((p) => p.grammarTopicId)).size).toBe(40);
+      expect(new Set(twoTierPicks.slice(40, 80).map((p) => p.grammarTopicId)).size).toBe(40);
+      // Boundary Anti-Repeat tại ranh giới vòng 1 -> 2 (khác cả topic lẫn bậc)
+      expect(twoTierPicks[40].grammarTopicId).not.toBe(twoTierPicks[39].grammarTopicId);
+      expect(twoTierPicks[40].contentTier).not.toBe(twoTierPicks[39].contentTier);
+
+      // Bảo chứng toán học Max-2 trên toàn bộ chuỗi 80 câu (không bao giờ 3 câu cùng bậc liên tiếp)
+      let maxRunA = 1;
+      let curRunA = 1;
+      for (let i = 1; i < twoTierPicks.length; i += 1) {
+        if (twoTierPicks[i].contentTier === twoTierPicks[i - 1].contentTier) {
+          curRunA += 1;
+          if (curRunA > maxRunA) maxRunA = curRunA;
+        } else {
+          curRunA = 1;
+        }
+      }
+      expect(maxRunA).toBeLessThanOrEqual(2);
+
+      // Kịch bản B: 1 Level × 3 Tiers = 30 chuyên đề, chạy liền 3 vòng (90 câu)
+      /** @type {Array<NonNullable<ReturnType<typeof pickNextSyllabusTarget>>>} */
+      const threeTierPicks = [];
+      for (let i = 0; i < 90; i += 1) {
+        const picked = pickNextSyllabusTarget({
+          lang: 'en',
+          level: 'en_level_4',
+          contentTiers: ['low', 'middle', 'high'],
+          grammarFocusId: 'auto',
+          gameType: 'fill_blank'
+        });
+        expect(picked).not.toBeNull();
+        if (picked) threeTierPicks.push(picked);
+      }
+
+      for (let r = 0; r < 3; r += 1) {
+        const slice = threeTierPicks.slice(r * 30, (r + 1) * 30);
+        expect(new Set(slice.map((p) => p.grammarTopicId)).size).toBe(30);
+      }
+      expect(threeTierPicks[30].grammarTopicId).not.toBe(threeTierPicks[29].grammarTopicId);
+      expect(threeTierPicks[60].grammarTopicId).not.toBe(threeTierPicks[59].grammarTopicId);
+
+      let maxRunB = 1;
+      let curRunB = 1;
+      for (let i = 1; i < threeTierPicks.length; i += 1) {
+        if (threeTierPicks[i].contentTier === threeTierPicks[i - 1].contentTier) {
+          curRunB += 1;
+          if (curRunB > maxRunB) maxRunB = curRunB;
+        } else {
+          curRunB = 1;
+        }
+      }
+      expect(maxRunB).toBeLessThanOrEqual(2);
+
+      // Kịch bản C: Đối xứng bucket — truyền ['high', 'low'] và ['low', 'high'] dùng chung 1 túi 20 câu
+      resetSyllabusRotation(null);
+      /** @type {Set<string>} */
+      const symIds = new Set();
+      for (let i = 0; i < 20; i += 1) {
+        const picked = pickNextSyllabusTarget({
+          lang: 'en',
+          level: 'en_level_2',
+          contentTiers: i % 2 === 0 ? ['high', 'low'] : ['low', 'high'],
+          grammarFocusId: 'auto',
+          gameType: 'fill_blank'
+        });
+        expect(picked).not.toBeNull();
+        if (picked) symIds.add(picked.grammarTopicId);
+      }
+      expect(symIds.size).toBe(20);
+    });
+
+    it('8.4. Cách ly Sư phạm tuyệt đối trên từng ô gốc khi trộn Multi-Level × Multi-Tier (en_level_2 Low + en_level_5 High)', () => {
+      const en2LowCfg = EN_SYLLABUS_BASIC.en_level_2.low;
+      const en5HighCfg = EN_SYLLABUS_BASIC.en_level_5.high;
+
+      let seenEn2Low = 0;
+      let seenEn5High = 0;
+
+      for (let i = 0; i < 40; i += 1) {
+        const target = pickNextSyllabusTarget({
+          lang: 'en',
+          level: ['en_level_2', 'en_level_5'],
+          contentTiers: ['low', 'high'],
+          grammarFocusId: 'auto',
+          gameType: 'fill_blank'
+        });
+        expect(target).not.toBeNull();
+        if (!target) continue;
+
+        if (target.levelKey === 'en_level_2' && target.contentTier === 'low') {
+          seenEn2Low += 1;
+          expect(target.unitRange).toBe(en2LowCfg.unitRange);
+          expect(target.forbidden).toBe(en2LowCfg.forbidden);
+          const block = buildSyllabusPromptBlock(target, {
+            gameType: 'fill_blank',
+            lang: 'en',
+            difficulty: 'easy'
+          });
+          expect(block).toContain(en2LowCfg.unitRange);
+          expect(block).toContain(en2LowCfg.forbidden);
+          expect(block).not.toContain(en5HighCfg.unitRange);
+        }
+
+        if (target.levelKey === 'en_level_5' && target.contentTier === 'high') {
+          seenEn5High += 1;
+          expect(target.unitRange).toBe(en5HighCfg.unitRange);
+          expect(target.forbidden).toBe(en5HighCfg.forbidden);
+          const block = buildSyllabusPromptBlock(target, {
+            gameType: 'fill_blank',
+            lang: 'en',
+            difficulty: 'easy'
+          });
+          expect(block).toContain(en5HighCfg.unitRange);
+          expect(block).toContain(en5HighCfg.forbidden);
+          expect(block).not.toContain(en2LowCfg.unitRange);
+        }
+      }
+
+      expect(seenEn2Low).toBe(10);
+      expect(seenEn5High).toBe(10);
+    });
+
+    it("8.5. Pinned Guard (reconcileGrammarFocus): giữ ghim khi tích thêm bậc, tự trả 'auto' khi bỏ tích bậc chứa chuyên đề ghim", () => {
+      const lowTopics = getSyllabusTopics({
+        lang: 'en',
+        level: 'en_level_2',
+        contentTiers: ['low']
+      });
+      const highTopics = getSyllabusTopics({
+        lang: 'en',
+        level: 'en_level_2',
+        contentTiers: ['high']
+      });
+      const lowMidTopics = getSyllabusTopics({
+        lang: 'en',
+        level: 'en_level_2',
+        contentTiers: ['low', 'middle']
+      });
+
+      const pinnedLowId = lowTopics[0].id;
+      const pinnedHighId = highTopics[0].id;
+
+      // Tích thêm 'middle' -> chuyên đề 'low' đang ghim vẫn hợp lệ, GIỮ NGUYÊN ghim
+      expect(reconcileGrammarFocus(pinnedLowId, lowMidTopics)).toBe(pinnedLowId);
+
+      // Bỏ tích 'high' (chỉ còn ['low', 'middle']) -> chuyên đề 'high' bị vô hiệu hóa, TỰ TRẢ 'auto'
+      expect(reconcileGrammarFocus(pinnedHighId, lowMidTopics)).toBe('auto');
+      expect(reconcileGrammarFocus('auto', lowMidTopics)).toBe('auto');
+      expect(reconcileGrammarFocus('', lowMidTopics)).toBe('auto');
+
+      // pickNextSyllabusTarget tự fallback sang 'auto' nếu nhận ID "ma" ngoài contentTiers[]
+      const fallbackAuto = pickNextSyllabusTarget({
+        lang: 'en',
+        level: 'en_level_2',
+        contentTiers: ['low', 'middle'],
+        grammarFocusId: pinnedHighId,
+        gameType: 'fill_blank'
+      });
+      expect(fallbackAuto).not.toBeNull();
+      expect(fallbackAuto?.mode).toBe('auto');
+      expect(['low', 'middle']).toContain(fallbackAuto?.contentTier);
+    });
+
+    it('8.6. Tương thích ngược Resume contentTier -> contentTiers[], ưu tiên question.level khi Harvest & formatFillBlankTierBadge HUD 1 dòng', () => {
+      // 1. Phiên Resume cũ chỉ có contentTier: 'low' -> nâng mượt sang contentTiers: ['low']
+      const legacyResume = resolveFillBlankConfig({
+        savedState: {
+          config: {
+            sourceMode: 'ai_pure',
+            difficulty: 'easy',
+            contentTier: 'low'
+          }
+        },
+        config: {
+          contentTiers: ['high', 'middle']
+        },
+        safeLang: 'en'
+      });
+      expect(legacyResume.contentTiers).toEqual(['low']);
+      expect(legacyResume.contentTier).toBe('low');
+
+      // 2. Phiên mới có contentTiers: ['high', 'low'] -> sắp chính tắc ['low', 'high'] & contentTier === 'low'
+      const multiResume = resolveFillBlankConfig({
+        savedState: {
+          config: {
+            sourceMode: 'ai_pure',
+            difficulty: 'hard',
+            contentTiers: ['high', 'low']
+          }
+        },
+        safeLang: 'en'
+      });
+      expect(multiResume.contentTiers).toEqual(['low', 'high']);
+      expect(multiResume.contentTier).toBe('low');
+
+      // 3. Bảo toàn & ưu tiên ghi đúng question.level thật khi trộn nhiều Level × Tier
+      const normalized = normalizeFillBlankQuestion(
+        {
+          displaySentence: 'My sister [__________] two cute cats.',
+          targetWord: 'has',
+          distractors: ['have', 'is', 'are'],
+          hint: 'Em gái tôi có hai chú mèo dễ thương.',
+          explanation: "Chủ ngữ số ít 'My sister' đi với 'has'.",
+          level: 'en_level_2',
+          grammarTopicId: 'en2_l_have_has',
+          grammarLabel: 'Sở hữu với Have / Has',
+          contentTier: 'low',
+          isAiGenerated: true,
+          _isRescued: false
+        },
+        null,
+        'en'
+      );
+      expect(normalized?.level).toBe('en_level_2');
+
+      const harvest = buildFillBlankHarvestPayload(normalized, {
+        safeLang: 'en',
+        level: ['en_level_2', 'en_level_5'],
+        topic: 'Family'
+      });
+      expect(harvest?.level).toBe('en_level_2');
+      expect(harvest?.grammar_type).toContain('Tier: LOW');
+
+      // 4. formatFillBlankTierBadge: câu AI hiện bậc đơn; câu cứu hộ hiện tóm tắt gọn 1 dòng
+      const aiHighBadge = formatFillBlankTierBadge(
+        { contentTier: 'high', contentTierLabel: 'High (Nâng cao)', _isRescued: false },
+        ['low', 'high'],
+        false
+      );
+      expect(aiHighBadge.shortLabel).toBe('HIGH');
+      expect(aiHighBadge.tooltip).toBe('High (Nâng cao)');
+
+      const rescuedLH = formatFillBlankTierBadge(
+        { contentTier: 'high', _isRescued: true },
+        ['high', 'low'],
+        true
+      );
+      expect(rescuedLH.shortLabel).toBe('L+H');
+
+      const rescuedAll3 = formatFillBlankTierBadge(
+        null,
+        ['low', 'middle', 'high'],
+        true
+      );
+      expect(rescuedAll3.shortLabel).toBe('3 BẬC');
+
+      const rescuedSingleMid = formatFillBlankTierBadge(null, ['middle'], true);
+      expect(rescuedSingleMid.shortLabel).toBe('MID');
     });
   });
 });

@@ -1,19 +1,19 @@
 // ============================================================================
-// FILE 51/85: src/features/games/GameView.jsx
-// NGUỒN GỐC: tang_5.js (Block 5.7 - GameView V1.09)
-// PHIÊN BẢN: Ver 1.5
-// NGÀY GIỜ NÂNG CẤP: 28/11/2026 - 06:25 (GMT+7)
+// FILE: src/features/games/GameView.jsx
+// NGUỒN GỐC: Tầng 5 (Features/Games) — Bộ định tuyến Trung tâm Mini-Games & Khảo thí
+// PHIÊN BẢN: Ver 1.6
+// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 09:00 (GMT+7)
 // NHIỆM VỤ: Bộ định tuyến trung tâm điều hướng giữa GameMenu, 10 màn hình Setup,
 //           10 Mini-games PlayScreen, GameResult và ExamUIShell.
-//           Nâng cấp Ver 1.5 (Lượt 5.2 - Zero-TSC Polish):
-//           1. Diệt 4/4 lỗi TS2322 trên 10/10 màn hình Setup: Cập nhật chữ ký
-//              onStart={(arg1, arg2 = undefined) => ...} & resolveSetupStartArgs
-//              kèm JSDoc chuẩn, tương thích 100% cả onStart(config) 1 tham số
-//              lẫn onStart(type, config) 2 tham số.
-//           2. Chuẩn hóa JSDoc tham số tùy chọn cho handleStartGame,
-//              handleEndGame, handleFinishGame và các hàm phụ trợ (0 Problems).
-//           3. Bảo toàn 100% năng lực Ver 1.4 (0/0/0 Radar, Auto-save, Resume,
-//              Âm thanh & 7 prop dùng chung xuống 10/10 Mini-Games).
+//           Nâng cấp Ver 1.6 (Phòng thủ Kép Tầng 2 — Vá dứt điểm lỗi lệch
+//           ngôn ngữ CN/HSK -> EN/Movers trên FillBlankSetup theo report2.md):
+//           1. Truyền tường minh `lang={lang}` và `currentLevel={currentLevel}`
+//              xuống `<FillBlankSetup />` (đồng bộ chuẩn với `<QuizSetup />`),
+//              khóa chặt ngữ cảnh ngôn ngữ & cấp độ từ Header cho cả cấu hình
+//              Multi-Select `contentTiers[]` lẫn `Pinned Guard` Phase 0B.
+//           2. Bảo toàn 100% năng lực Ver 1.5: 0 lỗi `tsc --noEmit` trên 10/10
+//              màn hình Setup (`onStart(arg1, arg2 = undefined)`), Auto-save,
+//              Resume, Âm thanh, Dual-Props & đầy đủ Exports (0 cảnh báo Knip).
 // ============================================================================
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
@@ -237,7 +237,7 @@ export const GameView = (props) => {
     }
   }, [stopSpeakingAction]);
 
-  // [VÁ BUG 03] Ánh xạ chuẩn onBookmark -> handleSmartBookmark (KHÔNG fallback sang handleNotebookSave)
+  // Ánh xạ chuẩn onBookmark -> handleSmartBookmark (KHÔNG fallback sang handleNotebookSave)
   const onBookmark = useCallback(
     (payload) => {
       if (typeof props.onBookmark === 'function') {
@@ -269,7 +269,7 @@ export const GameView = (props) => {
     ]
   );
 
-  // [VÁ BUG 02 + Ver 1.1] Ánh xạ chuẩn onUpdateCards -> handleUpdateCards
+  // Ánh xạ chuẩn onUpdateCards -> handleUpdateCards
   // Fallback merge an toàn ưu tiên khớp theo card.id trước, sau đó dự phòng theo term chuẩn hóa
   const onUpdateCards = useCallback(
     (updatedPayload) => {
@@ -366,11 +366,11 @@ export const GameView = (props) => {
     return `${Date.now()}_${sessionSeqRef.current}`;
   }, []);
 
-  // [VÁ BUG 06] Quét đủ 4 tầng API Key (props/state -> fc_apikey -> fc_paid_apikey -> fc_apikey_pool)
+  // Quét đủ 4 tầng API Key (props/state -> fc_apikey -> fc_paid_apikey -> fc_apikey_pool)
   const preferredApiKey = props.apiKey || stateObj.apiKey || '';
   const activeApiKey = resolveActiveApiKey(preferredApiKey);
 
-  // [Ver 1.2] Fallback đầy đủ hợp đồng useExamLogic (Ver 1.1)
+  // Fallback đầy đủ hợp đồng useExamLogic
   const activeExamLogic = useMemo(
     () =>
       examLogic || {
@@ -463,7 +463,7 @@ export const GameView = (props) => {
     setGameState(targetRoute);
   }, [stopAllSpeech]);
 
-  // [Ver 1.1] Đăng ký custom event 1 lần duy nhất (không tháo/gắn lại mỗi khi mảng cards thay đổi)
+  // Đăng ký custom event 1 lần duy nhất (không tháo/gắn lại mỗi khi mảng cards thay đổi)
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     window.addEventListener('fc-pending-game-route', consumePendingRoute);
@@ -856,7 +856,7 @@ export const GameView = (props) => {
     gameConfig.topic !== undefined ? gameConfig.topic : currentTopic;
   const resolvedDataMode = gameConfig.dataMode || dataMode;
 
-  // [Ver 1.2] Gói props dùng chung đầy đủ cho 10/10 Mini-Games (dùng restoredSession chống re-render mỗi 5s)
+  // Gói props dùng chung đầy đủ cho 10/10 Mini-Games (dùng restoredSession chống re-render mỗi 5s)
   const sharedGameProps = useMemo(
     () => ({
       cards,
@@ -1051,6 +1051,8 @@ export const GameView = (props) => {
         <div className="w-full h-full bg-white flex flex-col items-center justify-center p-6 overflow-hidden z-50">
           <FillBlankSetup
             mainColor={mainColor}
+            lang={lang}
+            currentLevel={currentLevel}
             onStart={(arg1, arg2 = undefined) => {
               const { config } = resolveSetupStartArgs('fillblank', arg1, arg2);
               handleStartGame('fillblank', config);

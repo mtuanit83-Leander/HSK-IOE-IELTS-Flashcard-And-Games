@@ -1,44 +1,59 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/FillBlankSetup.jsx
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Màn hình Cài đặt Điền Từ
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 00:42 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 08:54 (GMT+7)
 // NHIỆM VỤ: Màn hình Cài đặt trò chơi Điền Từ (FillBlankSetup) & bảng màu tĩnh
 //           dùng chung (`getFillBlankTheme`):
-//           1. Giữ nguyên 100% hợp đồng Props (`mainColor`, `onStart`, `onBack`)
-//              và tự nhận diện ngữ cảnh học tập (`fc_lang`, `fc_current_level_*`)
-//              mà KHÔNG cần chỉnh sửa `GameView.jsx` (Zero Breaking Changes).
-//           2. Nâng cấp Ver 1.1 (Hệ thống Low/Middle/High + Giáo trình 486
-//              Chuyên đề + Luật Số lượt thử 2 / 2 / 1 theo report2.md & report3.md):
-//              - Gắn `<ContentTierSelector />` (hiện ở cả `AI Sinh Câu Hỏi` lẫn
-//                `Dùng Bộ Thẻ Gốc + Thử Thách AI Đục Lỗ`).
-//              - Gắn `<SyllabusFocusSelector />` (hiện ở `AI Sinh Câu Hỏi`:
-//                mặc định Tự động xoay vòng hoặc Ghim 1 chuyên đề luyện sâu).
-//              - Tự reset `grammarFocusId` về `'auto'` khi đổi bậc `contentTier`
-//                hoặc khi chuyên đề đã lưu không còn thuộc cấp độ hiện hành.
-//              - Lưu & khôi phục sạch `contentTier`, `grammarFocusId` qua
-//                `Utils.safeLocalStorageSet` (`R05 = 0`).
-//              - Cập nhật phụ đề rõ ràng cho 3 độ khó:
-//                Dễ (`Có gợi ý • 2 lượt`), Khó (`Khóa gợi ý • 2 lượt`),
-//                Địa Ngục (`Ẩn đáp án • 1 lượt • x3`).
+//           1. Phòng thủ Kép Tầng 1 (Vá dứt điểm lỗi lệch CN/HSK -> EN/Movers):
+//              - Đọc trực tiếp Single Source of Truth từ `useContext(AppContext)`
+//                (không dùng `useAppContext()` để an toàn 100% trong Unit Test
+//                độc lập không bọc `<AppProvider>`).
+//              - Xác định `activeLang` theo chuỗi ưu tiên 3 bậc:
+//                `propLang` -> `appCtx?.state?.lang ?? appCtx?.coreState?.lang`
+//                -> `localStorage.getItem(STORAGE_KEYS?.LANG || 'fc_lang')`.
+//              - Xác định `activeLevel` theo chuỗi ưu tiên 3 bậc:
+//                `propLevel` -> `appCtx?.state?.currentLevel ?? appCtx?.coreState?.currentLevel`
+//                -> `fc_current_level_${activeLang}`, kèm bộ lọc chống nhiễm chéo
+//                prefix giữa `en_level_*` và `zh_level_*`.
+//           2. Nâng cấp Phase 0B (Multi-Select `Low / Middle / High` & Pinned Guard):
+//              - Chuyển trạng thái chọn bậc sang mảng chính tắc `contentTiers[]`
+//                chuẩn hóa qua `normalizeContentTiers` (đọc fallback mượt cấu hình
+//                cũ chỉ có `contentTier` từ `fc_fillblank_config`).
+//              - Đấu nối `<ContentTierSelector />` (Multi-Select Checkbox) và
+//                `<SyllabusFocusSelector />` (truyền `contentTiers={contentTiers}`).
+//              - Triển khai `Pinned Guard` qua `reconcileGrammarFocus`: tích thêm
+//                bậc giữ nguyên chuyên đề đang ghim nếu còn hợp lệ; bỏ tích bậc
+//                chứa chuyên đề ghim hoặc đổi Level/Ngôn ngữ tự trả về `'auto'`.
+//              - Lưu & truyền song song `contentTiers` + `contentTier: safeTiers[0]`
+//                qua `Utils.safeLocalStorageSet` (`R05 = 0`).
 //           3. Xuất đúng 2/2 named exports (`getFillBlankTheme`, `FillBlankSetup`),
-//              0 `export default` thừa, < 450 dòng, sạch `tsc` / `Knip` / Radar.
+//              0 `export default` thừa, < 500 dòng, sạch `tsc` / `Knip` / Radar.
 // ============================================================================
 
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useContext } from 'react';
+import { STORAGE_KEYS } from '@/config/constants';
+import { AppContext } from '@/context/AppContext';
 import { Icons } from '@/components/common/Icons';
 import { MenuToggle } from '@/components/common/Controls';
 import { Utils } from '@/utils/helpers';
-import { getSyllabusTopics } from '@/engines/pedagogy/grammarSyllabusEngine';
+import {
+  normalizeContentTiers,
+  reconcileGrammarFocus,
+  getSyllabusTopics
+} from '@/engines/pedagogy/grammarSyllabusEngine';
 import {
   ContentTierSelector,
   SyllabusFocusSelector
 } from '../common/SyllabusControls';
 
+/**
+ * @typedef {'low' | 'middle' | 'high'} SyllabusTierKey
+ */
+
 const CONFIG_STORAGE_KEY = 'fc_fillblank_config';
 const VALID_TIME_LIMITS = [15, 30, 45, 60];
 const VALID_DIFFICULTIES = ['easy', 'hard', 'hell'];
-const VALID_CONTENT_TIERS = ['low', 'middle', 'high'];
 
 /**
  * Bảng màu tĩnh bảo vệ khỏi Tailwind JIT purge ở bản build Production.
@@ -187,26 +202,47 @@ export const getFillBlankTheme = (mainColor = 'blue') =>
   FILL_COLOR_THEMES[mainColor] || FILL_COLOR_THEMES.blue;
 
 /**
- * Tự nhận diện ngôn ngữ học tập đang chọn (`'en' | 'zh'`, R06A = 0) khi chưa
- * nhận prop trực tiếp từ `GameView.jsx`.
- * @param {any} propLang
- * @returns {'en' | 'zh'}
+ * Chuẩn hóa mã ngôn ngữ học hợp lệ (`'en' | 'zh' | null`, R06A = 0).
+ * @param {any} rawValue
+ * @returns {'en' | 'zh' | null}
  */
-const readActiveLang = (propLang) => {
-  const direct = String(propLang || '')
+const parseLangCode = (rawValue) => {
+  const clean = String(rawValue ?? '')
     .replace(/"/g, '')
     .trim()
     .toLowerCase();
-  if (direct === 'zh' || direct === 'cn') return 'zh';
-  if (direct === 'en') return 'en';
+  if (clean === 'zh' || clean === 'cn') return 'zh';
+  if (clean === 'en') return 'en';
+  return null;
+};
+
+/**
+ * Xác định ngôn ngữ học tập hiện hành theo chuỗi ưu tiên 3 bậc:
+ * 1. `propLang` (truyền tường minh từ `GameView.jsx`)
+ * 2. `ctxLang` (`AppContext`: Single Source of Truth reactive 0ms)
+ * 3. `localStorage` theo khóa chuẩn `STORAGE_KEYS?.LANG || 'fc_lang'`
+ *
+ * @param {any} propLang
+ * @param {any} ctxLang
+ * @returns {'en' | 'zh'}
+ */
+const readActiveLang = (propLang, ctxLang) => {
+  const fromProp = parseLangCode(propLang);
+  if (fromProp) return fromProp;
+
+  const fromCtx = parseLangCode(ctxLang);
+  if (fromCtx) return fromCtx;
 
   try {
     if (typeof localStorage !== 'undefined') {
-      const stored = String(localStorage.getItem('fc_lang') || '')
-        .replace(/"/g, '')
-        .trim()
-        .toLowerCase();
-      if (stored === 'zh' || stored === 'cn') return 'zh';
+      const primaryKey = (STORAGE_KEYS && STORAGE_KEYS.LANG) || 'fc_lang';
+      const fromPrimary = parseLangCode(localStorage.getItem(primaryKey));
+      if (fromPrimary) return fromPrimary;
+
+      if (primaryKey !== 'fc_lang') {
+        const fromLegacy = parseLangCode(localStorage.getItem('fc_lang'));
+        if (fromLegacy) return fromLegacy;
+      }
     }
   } catch {
     // Bỏ qua lỗi đọc localStorage ở chế độ ẩn danh
@@ -215,21 +251,50 @@ const readActiveLang = (propLang) => {
 };
 
 /**
- * Tự nhận diện danh sách cấp độ hiện hành (`fc_current_level_en` / `fc_current_level_zh`)
- * hỗ trợ cả mảng Multi-select lẫn chuỗi đơn mà không cần sửa `GameView.jsx`.
- * @param {any} propLevel
+ * Chuẩn hóa một nguồn cấp độ (`string[] | string`) và loại bỏ cấp độ lệch ngôn ngữ
+ * (`en_level_*` khi đang học `'zh'` hoặc `zh_level_*` khi đang học `'en'`).
+ *
+ * @param {any} candidate
  * @param {'en' | 'zh'} activeLang
  * @returns {string[]}
  */
-const readActiveLevel = (propLevel, activeLang) => {
+const extractMatchingLevels = (candidate, activeLang) => {
+  const foreignPrefix = activeLang === 'zh' ? 'en_level_' : 'zh_level_';
+  /** @type {string[]} */
+  let rawList = [];
+
+  if (Array.isArray(candidate)) {
+    rawList = candidate.map((item) => String(item ?? '').trim()).filter(Boolean);
+  } else if (typeof candidate === 'string' && candidate.trim()) {
+    rawList = [candidate.trim()];
+  }
+
+  if (rawList.length === 0) return [];
+  return rawList.filter(
+    (lv) => !lv.toLowerCase().startsWith(foreignPrefix)
+  );
+};
+
+/**
+ * Xác định danh sách cấp độ hiện hành theo chuỗi ưu tiên 3 bậc:
+ * 1. `propLevel` (truyền tường minh từ `GameView.jsx`)
+ * 2. `ctxLevel` (`AppContext`: Single Source of Truth reactive 0ms)
+ * 3. `localStorage` (`fc_current_level_en` / `fc_current_level_zh`)
+ * Hỗ trợ đầy đủ Multi-select mảng cấp độ và chống nhiễm chéo ngôn ngữ.
+ *
+ * @param {any} propLevel
+ * @param {any} ctxLevel
+ * @param {'en' | 'zh'} activeLang
+ * @returns {string[]}
+ */
+const readActiveLevel = (propLevel, ctxLevel, activeLang) => {
   const fallback = [activeLang === 'zh' ? 'zh_level_1' : 'en_level_4'];
 
-  if (Array.isArray(propLevel) && propLevel.length > 0) {
-    const clean = propLevel.map((item) => String(item || '').trim()).filter(Boolean);
-    if (clean.length > 0) return clean;
-  } else if (typeof propLevel === 'string' && propLevel.trim()) {
-    return [propLevel.trim()];
-  }
+  const fromProp = extractMatchingLevels(propLevel, activeLang);
+  if (fromProp.length > 0) return fromProp;
+
+  const fromCtx = extractMatchingLevels(ctxLevel, activeLang);
+  if (fromCtx.length > 0) return fromCtx;
 
   const storageKey = 'fc_current_level_' + activeLang;
   try {
@@ -237,19 +302,16 @@ const readActiveLevel = (propLevel, activeLang) => {
       Utils && typeof Utils.safeJsonParse === 'function'
         ? Utils.safeJsonParse(storageKey, null)
         : null;
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      const clean = parsed.map((item) => String(item || '').trim()).filter(Boolean);
-      if (clean.length > 0) return clean;
-    }
-    if (typeof parsed === 'string' && parsed.trim()) {
-      return [parsed.trim()];
-    }
+    const fromParsed = extractMatchingLevels(parsed, activeLang);
+    if (fromParsed.length > 0) return fromParsed;
+
     if (typeof localStorage !== 'undefined') {
       const raw = String(localStorage.getItem(storageKey) || '')
         .replace(/"/g, '')
         .trim();
       if (raw && !raw.startsWith('[')) {
-        return [raw];
+        const fromRaw = extractMatchingLevels(raw, activeLang);
+        if (fromRaw.length > 0) return fromRaw;
       }
     }
   } catch {
@@ -260,14 +322,15 @@ const readActiveLevel = (propLevel, activeLang) => {
 };
 
 /**
- * Đọc cấu hình đã lưu từ LocalStorage qua `Utils.safeJsonParse` kèm kiểm duyệt whitelist.
+ * Đọc cấu hình đã lưu từ LocalStorage qua `Utils.safeJsonParse` kèm kiểm duyệt whitelist
+ * và nâng mượt khóa cũ `contentTier` -> `contentTiers[]`.
  * @returns {{
  *   sourceMode: 'card' | 'ai_pure',
  *   timerMode: boolean,
  *   timeLimit: number,
  *   difficulty: 'easy' | 'hard' | 'hell',
  *   aiChallenge: boolean,
- *   contentTier: 'low' | 'middle' | 'high',
+ *   contentTiers: SyllabusTierKey[],
  *   grammarFocusId: string
  * }}
  */
@@ -284,10 +347,7 @@ const getSavedFillBlankConfig = () => {
   const safeDifficulty = VALID_DIFFICULTIES.includes(cfg.difficulty)
     ? cfg.difficulty
     : 'easy';
-  const rawTier = String(cfg.contentTier || '')
-    .trim()
-    .toLowerCase();
-  const safeTier = VALID_CONTENT_TIERS.includes(rawTier) ? rawTier : 'middle';
+  const safeTiers = normalizeContentTiers(cfg.contentTiers ?? cfg.contentTier);
   const rawFocus = String(cfg.grammarFocusId || 'auto').trim();
   const safeFocus = rawFocus ? rawFocus : 'auto';
 
@@ -297,7 +357,7 @@ const getSavedFillBlankConfig = () => {
     timeLimit: safeLimit,
     difficulty: /** @type {'easy' | 'hard' | 'hell'} */ (safeDifficulty),
     aiChallenge: Boolean(cfg.aiChallenge),
-    contentTier: /** @type {'low' | 'middle' | 'high'} */ (safeTier),
+    contentTiers: safeTiers,
     grammarFocusId: safeFocus
   };
 };
@@ -324,12 +384,21 @@ export const FillBlankSetup = ({
   onStart = undefined,
   onBack = undefined
 }) => {
+  // Đọc trực tiếp AppContext (an toàn khi trả về null trong Unit Test không có AppProvider)
+  const appCtx = useContext(AppContext);
+  const ctxLang = appCtx?.state?.lang ?? appCtx?.coreState?.lang;
+  const ctxLevel =
+    appCtx?.state?.currentLevel ?? appCtx?.coreState?.currentLevel;
+
   const theme = getFillBlankTheme(mainColor);
   const initialCfg = useMemo(() => getSavedFillBlankConfig(), []);
-  const activeLang = useMemo(() => readActiveLang(lang), [lang]);
+  const activeLang = useMemo(
+    () => readActiveLang(lang, ctxLang),
+    [lang, ctxLang]
+  );
   const activeLevel = useMemo(
-    () => readActiveLevel(currentLevel, activeLang),
-    [currentLevel, activeLang]
+    () => readActiveLevel(currentLevel, ctxLevel, activeLang),
+    [currentLevel, ctxLevel, activeLang]
   );
 
   const [mode, setMode] = useState(() =>
@@ -339,7 +408,9 @@ export const FillBlankSetup = ({
   const [timeLimit, setTimeLimit] = useState(() => initialCfg.timeLimit);
   const [difficulty, setDifficulty] = useState(() => initialCfg.difficulty);
   const [aiChallenge, setAiChallenge] = useState(() => initialCfg.aiChallenge);
-  const [contentTier, setContentTier] = useState(() => initialCfg.contentTier);
+  const [contentTiers, setContentTiers] = useState(
+    /** @type {() => SyllabusTierKey[]} */ (() => initialCfg.contentTiers)
+  );
   const [grammarFocusId, setGrammarFocusId] = useState(
     () => initialCfg.grammarFocusId
   );
@@ -348,35 +419,44 @@ export const FillBlankSetup = ({
   const effectiveLimitPreview =
     difficulty === 'hell' ? Math.min(15, timeLimit) : timeLimit;
 
-  const availableTopicIds = useMemo(() => {
-    const list = getSyllabusTopics({
-      lang: activeLang,
-      level: activeLevel,
-      contentTier,
-      gameType: 'fill_blank'
-    });
-    return new Set(list.map((item) => item.id));
-  }, [activeLang, activeLevel, contentTier]);
+  const availableTopics = useMemo(
+    () =>
+      getSyllabusTopics({
+        lang: activeLang,
+        level: activeLevel,
+        contentTiers,
+        gameType: 'fill_blank'
+      }),
+    [activeLang, activeLevel, contentTiers]
+  );
 
-  const handleTierChange = useCallback(
-    /** @param {'low' | 'middle' | 'high'} nextTier */
-    (nextTier) => {
-      setContentTier(nextTier);
-      setGrammarFocusId('auto');
+  // Pinned Guard tự động đối chiếu khi cấp độ/ngôn ngữ hoặc tập bậc thay đổi
+  const effectiveGrammarFocusId = useMemo(
+    () => reconcileGrammarFocus(grammarFocusId, availableTopics),
+    [grammarFocusId, availableTopics]
+  );
+
+  const handleTiersChange = useCallback(
+    /** @param {SyllabusTierKey[]} nextTiers */
+    (nextTiers) => {
+      const normalized = normalizeContentTiers(nextTiers);
+      setContentTiers(normalized);
+      const nextTopics = getSyllabusTopics({
+        lang: activeLang,
+        level: activeLevel,
+        contentTiers: normalized,
+        gameType: 'fill_blank'
+      });
+      setGrammarFocusId((prevFocus) =>
+        reconcileGrammarFocus(prevFocus, nextTopics)
+      );
     },
-    []
+    [activeLang, activeLevel]
   );
 
   const handleStart = () => {
-    const safeTier = VALID_CONTENT_TIERS.includes(contentTier)
-      ? contentTier
-      : 'middle';
-    const safeFocusId =
-      mode === 'ai' &&
-      grammarFocusId !== 'auto' &&
-      availableTopicIds.has(grammarFocusId)
-        ? grammarFocusId
-        : 'auto';
+    const safeTiers = normalizeContentTiers(contentTiers);
+    const safeFocusId = mode === 'ai' ? effectiveGrammarFocusId : 'auto';
 
     const config = {
       sourceMode: mode === 'ai' ? 'ai_pure' : 'card',
@@ -385,7 +465,8 @@ export const FillBlankSetup = ({
       timeLimit: VALID_TIME_LIMITS.includes(timeLimit) ? timeLimit : 30,
       difficulty: VALID_DIFFICULTIES.includes(difficulty) ? difficulty : 'easy',
       aiChallenge: Boolean(aiChallenge),
-      contentTier: safeTier,
+      contentTiers: safeTiers,
+      contentTier: safeTiers[0] || 'middle',
       grammarFocusId: safeFocusId
     };
     if (Utils && typeof Utils.safeLocalStorageSet === 'function') {
@@ -512,12 +593,12 @@ export const FillBlankSetup = ({
             </div>
           )}
 
-          {/* Bộ điều khiển Giáo trình Ngữ pháp: Low / Middle / High & Chuyên đề */}
+          {/* Bộ điều khiển Giáo trình Ngữ pháp: Multi-Select Low / Middle / High & Chuyên đề */}
           {showTierControls && (
             <div className="space-y-3 animate-in fade-in slide-in-from-top-2">
               <ContentTierSelector
-                value={contentTier}
-                onChange={handleTierChange}
+                value={contentTiers}
+                onChange={handleTiersChange}
                 level={activeLevel}
                 lang={activeLang}
                 compact={true}
@@ -525,11 +606,11 @@ export const FillBlankSetup = ({
 
               {mode === 'ai' && (
                 <SyllabusFocusSelector
-                  value={grammarFocusId}
+                  value={effectiveGrammarFocusId}
                   onChange={setGrammarFocusId}
                   lang={activeLang}
                   level={activeLevel}
-                  contentTier={contentTier}
+                  contentTiers={contentTiers}
                   gameType="fill_blank"
                 />
               )}

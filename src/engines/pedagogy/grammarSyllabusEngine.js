@@ -1,35 +1,31 @@
 // ============================================================================
 // FILE: src/engines/pedagogy/grammarSyllabusEngine.js
 // NGUỒN GỐC: Tầng 3 (Engines/Pedagogy) — Động cơ Giáo trình Ngữ pháp Phổ quát
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 15:15 (GMT+7)
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 22:22 (GMT+7)
 // NHIỆM VỤ: Động cơ lõi điều phối toàn bộ Ma trận Giáo trình Ngữ pháp 9 cấp
 //           Tiếng Anh (270 chuyên đề) + 9 cấp Tiếng Trung HSK 3.0 (216 chuyên đề)
 //           = 54 bậc (Low / Middle / High) / 486 chuyên đề dùng chung cho mọi
 //           Mini-Game & Bài thi Khảo thí (Cycle-free DAG, 0 localStorage, 0 DOM,
 //           0 export default thừa, sạch tsc/Knip/Radar):
-//           1. `getContentTierOptions`: Sinh 3 lựa chọn Low / Middle / High kèm
+//           1. `normalizeContentTiers`, `buildTierSignature`, `reconcileGrammarFocus`:
+//              Chuẩn hóa Multi-Select Array Armor chính tắc (`['low','middle','high']`,
+//              7 trạng thái xác định) & Pinned Guard chống ghim chuyên đề "ma".
+//           2. `getContentTierOptions`: Sinh 3 lựa chọn Low / Middle / High kèm
 //              phụ đề động Tiếng Việt (hỗ trợ cả đơn cấp lẫn Multi-select).
-//           2. `getSyllabusTopics`: Xuất danh mục chuyên đề đã nhóm optgroup
-//              cho Dropdown ghim chuyên đề dùng chung (`SyllabusControls.jsx`).
-//           3. `pickNextSyllabusTarget`:
-//              - Chế độ Auto (`grammarFocusId === 'auto'`): Shuffle-Bag phủ
-//                100% chuyên đề không lặp + Boundary Anti-Repeat + Xoay 4 dạng câu.
-//              - Chế độ Ghim (`Pinned Multi-Angle`): giữ cố định 1 chuyên đề,
-//                tự xoay 5 góc độ luyện tập x 8 bối cảnh đời sống (40 biến thể).
-//           4. `buildSyllabusPromptBlock`: Bộ chuyển dịch Prompt đa game
-//              (`fill_blank`, `grammar_mcq`, `spot_mistake`, `scramble`,
-//              `listening`, `reading_passage`) tích hợp Tường lửa Sư phạm Lớp 1,
-//              Luật Mỏ Neo Cực Tính, Hàng rào Cấm Vượt Cấp cho cả 3 distractors
-//              và chuẩn Open-Cloze Unique riêng cho chế độ Địa Ngục (1 lượt).
-//           5. Nâng cấp Ver 1.2 (Cô lập Đường ống Ngôn ngữ Tuyệt đối EN / ZH &
-//              Nén gọn Input Tokens theo report2.md):
-//              - Tách riêng hoàn toàn `AUTO_SENTENCE_FORMS_BY_LANG`,
-//                `PINNED_MULTI_ANGLES_BY_LANG`, `buildEnFillBlankRules` và
-//                `buildZhFillBlankRules`: bảo đảm 0 chữ Hán trong prompt EN và
-//                0 câu mẫu Tiếng Anh (kể cả ví dụ Hell Mode) trong prompt ZH.
-//              - Nén gọn phần lặp chữ với `aiFactoryPrompts.js` để giảm tải
-//                Input Token mà vẫn giữ trọn 100% chốt chặn sư phạm.
+//           3. `getSyllabusTopics`: Xuất danh mục chuyên đề theo tích Đề-các
+//              `Levels[] x ContentTiers[]` với nhãn `optgroup` 4 trạng thái.
+//           4. `pickNextSyllabusTarget`:
+//              - Auto (`grammarFocusId === 'auto'`): Stratified Deficit-Aware
+//                Interleaved Shuffle-Bag phủ 100% không lặp + khóa cứng Max-2
+//                (không quá 2 câu cùng bậc liên tiếp) + Boundary Anti-Repeat
+//                ngay bước `i = 0` + Cách ly Sư phạm tuyệt đối trên từng ô gốc.
+//              - Ghim (`Pinned Multi-Angle`): giữ cố định 1 chuyên đề, tự xoay
+//                5 góc độ luyện tập x 8 bối cảnh đời sống (40 biến thể).
+//           5. `buildSyllabusPromptBlock`: Cô lập đường ống ngôn ngữ tuyệt đối
+//              EN / ZH (0 chữ Hán trong prompt EN · 0 câu mẫu EN trong prompt ZH),
+//              tích hợp Tường lửa Sư phạm Lớp 1, Luật Mỏ Neo Cực Tính, Hàng rào
+//              Cấm Vượt Cấp cho cả 3 distractors & Open-Cloze Địa Ngục.
 //           6. `resetSyllabusRotation`: Đặt lại bộ nhớ xoay vòng RAM theo bucket.
 // ============================================================================
 
@@ -118,15 +114,12 @@ import { ZH_SYLLABUS_ADVANCED } from './zhSyllabusAdvanced.js';
 
 /** @type {Record<SyllabusLang, Record<string, Record<SyllabusTierKey, RawSyllabusTierConfig>>>} */
 const SYLLABUS_BY_LANG = {
-  en: {
-    ...EN_SYLLABUS_BASIC,
-    ...EN_SYLLABUS_ACADEMIC
-  },
-  zh: {
-    ...ZH_SYLLABUS_BASIC,
-    ...ZH_SYLLABUS_ADVANCED
-  }
+  en: { ...EN_SYLLABUS_BASIC, ...EN_SYLLABUS_ACADEMIC },
+  zh: { ...ZH_SYLLABUS_BASIC, ...ZH_SYLLABUS_ADVANCED }
 };
+
+/** Thứ tự chính tắc bất biến cho Multi-Select bậc độ sâu kiến thức. @type {SyllabusTierKey[]} */
+const CANONICAL_TIER_ORDER = ['low', 'middle', 'high'];
 
 /** @type {Array<{ id: SyllabusTierKey, label: 'Low' | 'Middle' | 'High', multiSubtitle: string }>} */
 const TIER_DEFINITIONS = [
@@ -136,11 +129,7 @@ const TIER_DEFINITIONS = [
 ];
 
 /** @type {Record<SyllabusTierKey, 'Low' | 'Middle' | 'High'>} */
-const TIER_LABELS = {
-  low: 'Low',
-  middle: 'Middle',
-  high: 'High'
-};
+const TIER_LABELS = { low: 'Low', middle: 'Middle', high: 'High' };
 
 /** @type {Record<number, string>} */
 const EN_LEVEL_SHORT_LABELS = {
@@ -248,7 +237,7 @@ const MAX_ROTATION_BUCKETS = 120;
 const rotationBuckets = new Map();
 
 // ============================================================================
-// 2. HÀM CHUẨN HÓA NGÔN NGỮ, BẬC ĐỘ SÂU, MULTI-SELECT CẤP ĐỘ & FISHER-YATES
+// 2. ARRAY ARMOR BẬC ĐỘ SÂU (`contentTiers[]`), PINNED GUARD & CẤP ĐỘ MULTI-SELECT
 // ============================================================================
 
 /**
@@ -259,37 +248,76 @@ const rotationBuckets = new Map();
  * @returns {SyllabusLang}
  */
 const normalizeLang = (rawLang, levelHint = null) => {
-  const clean = String(rawLang || '')
-    .replace(/"/g, '')
-    .trim()
-    .toLowerCase();
+  const clean = String(rawLang || '').replace(/"/g, '').trim().toLowerCase();
   if (clean === 'zh' || clean === 'cn' || clean.startsWith('zh_') || clean.includes('hsk')) {
     return 'zh';
   }
-  if (clean === 'en' || clean.startsWith('en_')) {
-    return 'en';
-  }
+  if (clean === 'en' || clean.startsWith('en_')) return 'en';
   const lvlText = (Array.isArray(levelHint) ? levelHint.join(',') : String(levelHint || ''))
     .trim()
     .toLowerCase();
-  if (lvlText.includes('zh') || lvlText.includes('hsk')) {
-    return 'zh';
-  }
-  return 'en';
+  return lvlText.includes('zh') || lvlText.includes('hsk') ? 'zh' : 'en';
 };
 
 /**
- * Chuẩn hóa bậc độ sâu kiến thức về `'low' | 'middle' | 'high'`.
+ * Single Source of Truth chuẩn hóa `contentTiers` theo thứ tự chính tắc bất biến
+ * `['low', 'middle', 'high']` (hỗ trợ cả chuỗi đơn `'low'`, chuỗi ghép `'high+low'`,
+ * mảng trộn `['high', 'low', 'low']` và fallback an toàn `['middle']` khi rỗng/rác).
  *
- * @param {any} rawTier
- * @returns {SyllabusTierKey}
+ * @param {any} rawInput
+ * @returns {SyllabusTierKey[]}
  */
-const normalizeTier = (rawTier) => {
-  const clean = String(rawTier || '')
-    .trim()
-    .toLowerCase();
-  if (clean === 'low' || clean === 'high') return clean;
-  return 'middle';
+export const normalizeContentTiers = (rawInput) => {
+  /** @type {Set<SyllabusTierKey>} */
+  const found = new Set();
+  const entries = Array.isArray(rawInput)
+    ? rawInput
+    : rawInput !== null && rawInput !== undefined
+      ? [rawInput]
+      : [];
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const item = entries[i];
+    if (item === null || item === undefined) continue;
+    const tokens = String(item).split(/[,+|]/);
+    for (let j = 0; j < tokens.length; j += 1) {
+      const clean = tokens[j].trim().toLowerCase();
+      if (clean === 'low' || clean === 'middle' || clean === 'high') {
+        found.add(clean);
+      }
+    }
+  }
+
+  if (found.size === 0) return ['middle'];
+  return CANONICAL_TIER_ORDER.filter((tier) => found.has(tier));
+};
+
+/**
+ * Sinh chữ ký khóa phân vùng chính tắc cho `contentTiers` (đúng `2^3 - 1 = 7`
+ * trạng thái xác định: `low`, `middle`, `high`, `low+middle`, `low+high`,
+ * `middle+high`, `low+middle+high`).
+ *
+ * @param {any} rawInput
+ * @returns {string}
+ */
+export const buildTierSignature = (rawInput) => normalizeContentTiers(rawInput).join('+');
+
+/**
+ * Pinned Guard: đối chiếu mã chuyên đề đang ghim với danh sách chuyên đề hợp lệ
+ * hiện hành; giữ nguyên nếu còn hợp lệ, tự trả về `'auto'` nếu người dùng vừa
+ * bỏ tích bậc chứa chuyên đề đó hoặc đổi cấp độ/ngôn ngữ.
+ *
+ * @param {any} currentFocusId
+ * @param {Array<{ id?: string }> | null | undefined} validTopics
+ * @returns {string}
+ */
+export const reconcileGrammarFocus = (currentFocusId, validTopics) => {
+  const clean = String(currentFocusId || '').trim();
+  if (!clean) return 'auto';
+  const lower = clean.toLowerCase();
+  if (lower === 'auto' || lower === 'random' || lower === 'all') return 'auto';
+  if (!Array.isArray(validTopics) || validTopics.length === 0) return 'auto';
+  return validTopics.some((item) => item && item.id === clean) ? clean : 'auto';
 };
 
 /**
@@ -394,16 +422,144 @@ const fisherYatesShuffle = (arr) => {
  * @param {Record<string, any>} value
  */
 const setBucketState = (key, value) => {
-  if (rotationBuckets.has(key)) {
-    rotationBuckets.delete(key);
-  }
+  if (rotationBuckets.has(key)) rotationBuckets.delete(key);
   rotationBuckets.set(key, value);
   if (rotationBuckets.size > MAX_ROTATION_BUCKETS) {
     const oldestKey = rotationBuckets.keys().next().value;
-    if (oldestKey !== undefined) {
-      rotationBuckets.delete(oldestKey);
+    if (oldestKey !== undefined) rotationBuckets.delete(oldestKey);
+  }
+};
+
+/**
+ * Stratified Deficit-Aware Interleaved Shuffle-Bag cho chế độ Multi-Tier (`>= 2` bậc):
+ * - Phủ trọn `100%` `topics.length` chuyên đề không lặp trong mỗi vòng.
+ * - Khóa cứng `Max-2` (không bao giờ ra 3 câu cùng 1 bậc liên tiếp) kèm Pigeonhole
+ *   Urgency Lock bảo đảm toán học `100%` không bao giờ kẹt đuôi rổ ở cuối vòng.
+ * - Tích hợp sẵn Boundary Anti-Repeat ngay bước `i = 0` (khác cả `lastTopicId`
+ *   lẫn `lastTierId` khi đổi vòng) mà không cần hoán đổi hậu kỳ.
+ *
+ * @param {EnrichedSyllabusTopic[]} topics
+ * @param {string} lastTopicId
+ * @param {string} lastTierId
+ * @returns {string[]}
+ */
+const buildStratifiedInterleavedBag = (topics, lastTopicId, lastTierId) => {
+  /** @type {Map<SyllabusTierKey, EnrichedSyllabusTopic[]>} */
+  const buckets = new Map();
+  for (let i = 0; i < topics.length; i += 1) {
+    const topic = topics[i];
+    const list = buckets.get(topic.tierId);
+    if (list) list.push(topic);
+    else buckets.set(topic.tierId, [topic]);
+  }
+
+  /** @type {Map<SyllabusTierKey, number>} */
+  const initCounts = new Map();
+  for (const [tierKey, list] of buckets.entries()) {
+    buckets.set(tierKey, fisherYatesShuffle(list));
+    initCounts.set(tierKey, list.length);
+  }
+
+  /** @type {string[]} */
+  const bag = [];
+  /** @type {SyllabusTierKey | ''} */
+  let prevTier = '';
+  let tierRunLen = 0;
+  const total = topics.length;
+
+  for (let i = 0; i < total; i += 1) {
+    /** @type {SyllabusTierKey[]} */
+    const activeKeys = [];
+    let totalRemaining = 0;
+    for (const [tierKey, list] of buckets.entries()) {
+      if (list.length > 0) {
+        activeKeys.push(tierKey);
+        totalRemaining += list.length;
+      }
+    }
+    if (activeKeys.length === 0) break;
+
+    /** @type {SyllabusTierKey} */
+    let chosenKey = activeKeys[0];
+
+    if (activeKeys.length > 1) {
+      // 1. Cửa chặn cứng Max-2: cấm chuỗi 3 câu cùng bậc liên tiếp
+      let candidates =
+        tierRunLen >= 2 && prevTier
+          ? activeKeys.filter((k) => k !== prevTier)
+          : [...activeKeys];
+      if (candidates.length === 0) candidates = [...activeKeys];
+
+      // 2. Boundary Anti-Repeat ngay bước i = 0: ưu tiên đổi bậc so với câu cuối vòng trước
+      if (i === 0 && lastTierId) {
+        const diffTier = candidates.filter((k) => k !== lastTierId);
+        if (diffTier.length > 0) candidates = diffTier;
+      }
+
+      // 3. Pigeonhole Urgency Lock: nếu 1 rổ ứng viên vượt sức chứa 2 * (phần còn lại các rổ khác)
+      // thì bắt buộc rút ngay từ rổ đó để bảo chứng toán học 100% không bao giờ bị kẹt đuôi rổ.
+      /** @type {SyllabusTierKey | ''} */
+      let urgentKey = '';
+      for (let c = 0; c < candidates.length; c += 1) {
+        const key = candidates[c];
+        const rem = buckets.get(key)?.length || 0;
+        const otherRem = totalRemaining - rem;
+        if (rem > 2 * otherRem) {
+          urgentKey = key;
+          break;
+        }
+      }
+
+      if (urgentKey) {
+        chosenKey = urgentKey;
+      } else {
+        // 4. Chọn ngẫu nhiên có trọng số thiếu hụt (Deficit-Aware + phạt lặp bậc 0.35)
+        /** @type {number[]} */
+        const weights = [];
+        let weightSum = 0;
+        for (let c = 0; c < candidates.length; c += 1) {
+          const key = candidates[c];
+          const rem = buckets.get(key)?.length || 0;
+          const init = initCounts.get(key) || 1;
+          const penalty = key === prevTier && candidates.length >= 2 ? 0.35 : 1.0;
+          const w = (rem / init) * penalty;
+          weights.push(w);
+          weightSum += w;
+        }
+
+        let pickPoint = Math.random() * (weightSum > 0 ? weightSum : 1);
+        chosenKey = candidates[candidates.length - 1];
+        for (let c = 0; c < candidates.length; c += 1) {
+          pickPoint -= weights[c];
+          if (pickPoint <= 0) {
+            chosenKey = candidates[c];
+            break;
+          }
+        }
+      }
+    }
+
+    const bucket = buckets.get(chosenKey);
+    if (!bucket || bucket.length === 0) break;
+
+    // Bảo đảm Boundary Anti-Repeat tuyệt đối cho topicId ngay bước i = 0
+    let pickedTopic = bucket[0];
+    if (i === 0 && lastTopicId && pickedTopic.id === lastTopicId && bucket.length > 1) {
+      pickedTopic = bucket.splice(1, 1)[0];
+    } else {
+      bucket.shift();
+    }
+
+    bag.push(pickedTopic.id);
+    if (chosenKey === prevTier) {
+      tierRunLen += 1;
+    } else {
+      prevTier = chosenKey;
+      tierRunLen = 1;
     }
   }
+
+  return bag;
 };
 
 // ============================================================================
@@ -461,12 +617,14 @@ export const getContentTierOptions = (level, lang = 'en') => {
 };
 
 /**
- * Xuất danh sách chuyên đề ngữ pháp chuẩn hóa cho `(lang, level, contentTier)` phục vụ
- * Dropdown `<SyllabusFocusSelector />` và động cơ xoay vòng.
+ * Xuất danh sách chuyên đề ngữ pháp chuẩn hóa cho tích Đề-các `(lang, levels[], contentTiers[])`
+ * phục vụ Dropdown `<SyllabusFocusSelector />` và động cơ xoay vòng.
+ * Giữ tương thích ngược 100% với tham số đơn `contentTier`.
  *
  * @param {{
  *   lang?: any,
  *   level?: any,
+ *   contentTiers?: any,
  *   contentTier?: any,
  *   gameType?: SyllabusGameType
  * }} [params={}]
@@ -475,10 +633,13 @@ export const getContentTierOptions = (level, lang = 'en') => {
 export const getSyllabusTopics = (params = {}) => {
   const safeParams = params && typeof params === 'object' ? params : {};
   const safeLang = normalizeLang(safeParams.lang, safeParams.level);
-  const safeTier = normalizeTier(safeParams.contentTier);
+  const activeTiers = normalizeContentTiers(
+    safeParams.contentTiers ?? safeParams.contentTier
+  );
   const canonicalLevels = normalizeCanonicalLevels(safeParams.level, safeLang);
   const langCatalog = SYLLABUS_BY_LANG[safeLang];
   const isMultiLevel = canonicalLevels.length > 1;
+  const isMultiTier = activeTiers.length > 1;
 
   /** @type {EnrichedSyllabusTopic[]} */
   const enriched = [];
@@ -487,30 +648,44 @@ export const getSyllabusTopics = (params = {}) => {
 
   for (let i = 0; i < canonicalLevels.length; i += 1) {
     const levelKey = canonicalLevels[i];
-    const tierCfg = langCatalog[levelKey]?.[safeTier];
-    if (!tierCfg || !Array.isArray(tierCfg.topics)) continue;
-
     const levelLabel = formatLevelShortLabel(levelKey, safeLang);
-    for (let j = 0; j < tierCfg.topics.length; j += 1) {
-      const topic = tierCfg.topics[j];
-      if (!topic || !topic.id || seenIds.has(topic.id)) continue;
-      seenIds.add(topic.id);
 
-      enriched.push({
-        id: topic.id,
-        category: topic.category,
-        label: topic.label,
-        structure: topic.structure,
-        distractorRule: topic.distractorRule,
-        levelKey,
-        levelLabel,
-        groupLabel: isMultiLevel ? `${levelLabel} — ${topic.category}` : topic.category,
-        tierId: safeTier,
-        tierSubtitle: tierCfg.subtitle,
-        unitRange: tierCfg.unitRange,
-        idiomBudget: tierCfg.idiomBudget || '',
-        forbidden: tierCfg.forbidden
-      });
+    for (let t = 0; t < activeTiers.length; t += 1) {
+      const tierId = activeTiers[t];
+      const tierCfg = langCatalog[levelKey]?.[tierId];
+      if (!tierCfg || !Array.isArray(tierCfg.topics)) continue;
+
+      const tierLabel = TIER_LABELS[tierId];
+      for (let j = 0; j < tierCfg.topics.length; j += 1) {
+        const topic = tierCfg.topics[j];
+        if (!topic || !topic.id || seenIds.has(topic.id)) continue;
+        seenIds.add(topic.id);
+
+        let groupLabel = topic.category;
+        if (isMultiLevel && isMultiTier) {
+          groupLabel = `${levelLabel} · ${tierLabel} — ${topic.category}`;
+        } else if (isMultiLevel) {
+          groupLabel = `${levelLabel} — ${topic.category}`;
+        } else if (isMultiTier) {
+          groupLabel = `${tierLabel} (${tierCfg.subtitle}) — ${topic.category}`;
+        }
+
+        enriched.push({
+          id: topic.id,
+          category: topic.category,
+          label: topic.label,
+          structure: topic.structure,
+          distractorRule: topic.distractorRule,
+          levelKey,
+          levelLabel,
+          groupLabel,
+          tierId,
+          tierSubtitle: tierCfg.subtitle,
+          unitRange: tierCfg.unitRange,
+          idiomBudget: tierCfg.idiomBudget || '',
+          forbidden: tierCfg.forbidden
+        });
+      }
     }
   }
 
@@ -518,19 +693,20 @@ export const getSyllabusTopics = (params = {}) => {
 };
 
 // ============================================================================
-// 4. ĐỘNG CƠ XOAY VÒNG (AUTO SHUFFLE-BAG & PINNED MULTI-ANGLE 5 GÓC ĐỘ)
+// 4. ĐỘNG CƠ XOAY VÒNG (STRATIFIED INTERLEAVED SHUFFLE-BAG & PINNED 5x8)
 // ============================================================================
 
 /**
- * Bốc mục tiêu ngữ pháp kế tiếp theo 2 chế độ:
- * - `grammarFocusId === 'auto'`: Shuffle-Bag phủ 100% chuyên đề của bậc mới lặp lại,
- *   có Boundary Anti-Repeat và luân phiên 4 dạng câu (cô lập EN/ZH).
- * - `grammarFocusId === '<topic_id>'`: Ghim cố định 1 chuyên đề và xoay vòng
- *   5 góc độ luyện tập (cô lập EN/ZH) x 8 bối cảnh đời sống (40 biến thể không trùng).
+ * Bốc mục tiêu ngữ pháp kế tiếp theo 2 chế độ (hỗ trợ cả `contentTiers[]` lẫn `contentTier`):
+ * - `grammarFocusId === 'auto'`: Stratified Deficit-Aware Interleaved Shuffle-Bag phủ
+ *   100% chuyên đề không lặp + khóa cứng Max-2 + Boundary Anti-Repeat + xoay 4 dạng câu.
+ * - `grammarFocusId === '<topic_id>'`: Ghim cố định 1 chuyên đề (qua `reconcileGrammarFocus`)
+ *   và xoay vòng 5 góc độ luyện tập (cô lập EN/ZH) x 8 bối cảnh đời sống.
  *
  * @param {{
  *   lang?: any,
  *   level?: any,
+ *   contentTiers?: any,
  *   contentTier?: any,
  *   grammarFocusId?: any,
  *   gameType?: SyllabusGameType,
@@ -541,47 +717,40 @@ export const getSyllabusTopics = (params = {}) => {
 export const pickNextSyllabusTarget = (params = {}) => {
   const safeParams = params && typeof params === 'object' ? params : {};
   const safeLang = normalizeLang(safeParams.lang, safeParams.level);
-  const safeTier = normalizeTier(safeParams.contentTier);
+  const activeTiers = normalizeContentTiers(
+    safeParams.contentTiers ?? safeParams.contentTier
+  );
+  const tierSignature = buildTierSignature(activeTiers);
   const safeGameType =
-    String(safeParams.gameType || 'fill_blank')
-      .trim()
-      .toLowerCase() || 'fill_blank';
-  const safeDifficulty = String(safeParams.difficulty || 'easy')
-    .trim()
-    .toLowerCase();
+    String(safeParams.gameType || 'fill_blank').trim().toLowerCase() || 'fill_blank';
+  const safeDifficulty = String(safeParams.difficulty || 'easy').trim().toLowerCase();
   const canonicalLevels = normalizeCanonicalLevels(safeParams.level, safeLang);
   const topics = getSyllabusTopics({
     lang: safeLang,
     level: canonicalLevels,
-    contentTier: safeTier,
+    contentTiers: activeTiers,
     gameType: safeGameType
   });
 
   if (topics.length === 0) return null;
 
-  const requestedFocus = String(safeParams.grammarFocusId || 'auto').trim();
-  const isPinnedRequest = Boolean(
-    requestedFocus && requestedFocus.toLowerCase() !== 'auto'
-  );
+  const resolvedFocusId = reconcileGrammarFocus(safeParams.grammarFocusId, topics);
   const langAngles = PINNED_MULTI_ANGLES_BY_LANG[safeLang];
   const langForms = AUTO_SENTENCE_FORMS_BY_LANG[safeLang];
 
   // --------------------------------------------------------------------------
   // NHÁNH 1: GHIM CHUYÊN ĐỀ CỐ ĐỊNH (PINNED MULTI-ANGLE 5 GÓC ĐỘ x 8 BỐI CẢNH)
   // --------------------------------------------------------------------------
-  if (isPinnedRequest) {
-    const pinnedTopic = topics.find((item) => item.id === requestedFocus) || null;
+  if (resolvedFocusId !== 'auto') {
+    const pinnedTopic = topics.find((item) => item.id === resolvedFocusId) || null;
     if (pinnedTopic) {
-      const pinBucketKey = `pin:${safeLang}:${pinnedTopic.levelKey}:${safeTier}:${pinnedTopic.id}:${safeGameType}`;
-      const prev = rotationBuckets.get(pinBucketKey) || {
-        angleCursor: 0,
-        scenarioCursor: 0
-      };
+      const pinTier = pinnedTopic.tierId;
+      const pinBucketKey = `pin:${safeLang}:${pinnedTopic.levelKey}:${pinTier}:${pinnedTopic.id}:${safeGameType}`;
+      const prev = rotationBuckets.get(pinBucketKey) || { angleCursor: 0, scenarioCursor: 0 };
       const angleIdx = Number(prev.angleCursor) || 0;
       const scenarioIdx = Number(prev.scenarioCursor) || 0;
       const angleLabel = langAngles[angleIdx % langAngles.length];
-      const scenarioHint =
-        PINNED_LIFE_SCENARIOS[scenarioIdx % PINNED_LIFE_SCENARIOS.length];
+      const scenarioHint = PINNED_LIFE_SCENARIOS[scenarioIdx % PINNED_LIFE_SCENARIOS.length];
 
       setBucketState(pinBucketKey, {
         angleCursor: angleIdx + 1,
@@ -595,8 +764,8 @@ export const pickNextSyllabusTarget = (params = {}) => {
         difficulty: safeDifficulty,
         levelKey: pinnedTopic.levelKey,
         levelLabel: pinnedTopic.levelLabel,
-        contentTier: safeTier,
-        contentTierLabel: `${TIER_LABELS[safeTier]} (${pinnedTopic.tierSubtitle})`,
+        contentTier: pinTier,
+        contentTierLabel: `${TIER_LABELS[pinTier]} (${pinnedTopic.tierSubtitle})`,
         tierSubtitle: pinnedTopic.tierSubtitle,
         unitRange: pinnedTopic.unitRange,
         idiomBudget: pinnedTopic.idiomBudget,
@@ -617,13 +786,14 @@ export const pickNextSyllabusTarget = (params = {}) => {
   }
 
   // --------------------------------------------------------------------------
-  // NHÁNH 2: TỰ ĐỘNG XOAY VÒNG PHỦ 100% (SHUFFLE-BAG + BOUNDARY ANTI-REPEAT)
+  // NHÁNH 2: TỰ ĐỘNG XOAY VÒNG PHỦ 100% (INTERLEAVED SHUFFLE-BAG + ANTI-REPEAT)
   // --------------------------------------------------------------------------
-  const autoBucketKey = `auto:${safeLang}:${canonicalLevels.join(',')}:${safeTier}:${safeGameType}`;
+  const autoBucketKey = `auto:${safeLang}:${canonicalLevels.join(',')}:${tierSignature}:${safeGameType}`;
   const topicById = new Map(topics.map((item) => [item.id, item]));
   const prevState = rotationBuckets.get(autoBucketKey) || {
     bag: [],
     lastTopicId: '',
+    lastTierId: '',
     round: 0,
     formCursor: 0
   };
@@ -634,26 +804,33 @@ export const pickNextSyllabusTarget = (params = {}) => {
     : [];
   let round = Number(prevState.round) || 0;
   const lastTopicId = String(prevState.lastTopicId || '');
+  const lastTierId = String(prevState.lastTierId || '');
 
   if (bag.length === 0) {
-    bag = fisherYatesShuffle(topics.map((item) => item.id));
-    if (bag.length > 1 && lastTopicId && bag[0] === lastTopicId) {
-      const swapIdx = 1 + Math.floor(Math.random() * (bag.length - 1));
-      const tmp = bag[0];
-      bag[0] = bag[swapIdx];
-      bag[swapIdx] = tmp;
+    if (activeTiers.length >= 2) {
+      bag = buildStratifiedInterleavedBag(topics, lastTopicId, lastTierId);
+    } else {
+      bag = fisherYatesShuffle(topics.map((item) => item.id));
+      if (bag.length > 1 && lastTopicId && bag[0] === lastTopicId) {
+        const swapIdx = 1 + Math.floor(Math.random() * (bag.length - 1));
+        const tmp = bag[0];
+        bag[0] = bag[swapIdx];
+        bag[swapIdx] = tmp;
+      }
     }
     round += 1;
   }
 
   const nextTopicId = bag.shift() || topics[0].id;
   const chosen = topicById.get(nextTopicId) || topics[0];
+  const chosenTier = chosen.tierId;
   const formCursor = Number(prevState.formCursor) || 0;
   const formObj = langForms[formCursor % langForms.length];
 
   setBucketState(autoBucketKey, {
     bag,
     lastTopicId: chosen.id,
+    lastTierId: chosenTier,
     round,
     formCursor: formCursor + 1
   });
@@ -665,8 +842,8 @@ export const pickNextSyllabusTarget = (params = {}) => {
     difficulty: safeDifficulty,
     levelKey: chosen.levelKey,
     levelLabel: chosen.levelLabel,
-    contentTier: safeTier,
-    contentTierLabel: `${TIER_LABELS[safeTier]} (${chosen.tierSubtitle})`,
+    contentTier: chosenTier,
+    contentTierLabel: `${TIER_LABELS[chosenTier]} (${chosen.tierSubtitle})`,
     tierSubtitle: chosen.tierSubtitle,
     unitRange: chosen.unitRange,
     idiomBudget: chosen.idiomBudget,
@@ -786,7 +963,6 @@ export const buildSyllabusPromptBlock = (target, opts = {}) => {
     block += `- DẠNG CÂU: ${target.sentenceFormInstruction} Sáng tạo tình huống mới, không chép nguyên văn mẫu.\n`;
   }
 
-  // Nhánh 1: Game Điền Từ (tách rạch ròi 2 đường ống EN_ONLY & ZH_ONLY)
   if (gameType.includes('fill_blank') || gameType.includes('fillblank')) {
     block += isZh
       ? buildZhFillBlankRules(target, isHellMode)
@@ -794,28 +970,24 @@ export const buildSyllabusPromptBlock = (target, opts = {}) => {
     return block;
   }
 
-  // Nhánh 2: Trắc nghiệm Ngữ pháp (grammar_mcq)
   if (gameType.includes('mcq') || gameType.includes('quiz')) {
     block +=
       '\n[CHỈ THỊ TRẮC NGHIỆM NGỮ PHÁP]: Tạo câu hỏi 4 phương án (duy nhất 1 đáp án đúng), tuân thủ Blind-Hint Self-Check, Luật Mỏ Neo Cực Tính, Hàng rào Cấm Vượt Cấp cho cả 3 nhiễu, cấm cặp đồng nghĩa và giải thích Tiếng Việt 3 bước.\n';
     return block;
   }
 
-  // Nhánh 3: Tìm lỗi sai (spot_mistake)
   if (gameType.includes('spot_mistake') || gameType.includes('spotmistake')) {
     block +=
       '\n[CHỈ THỊ TÌM LỖI SAI]: Viết 1 câu đúng chuyên đề trên rồi bẻ gãy DUY NHẤT 1 từ độc lập theo lỗi L1 (cấm lỗi chuỗi con trong từ ghép và không vượt cấp). Giải thích Tiếng Việt lỗi sai & cách sửa.\n';
     return block;
   }
 
-  // Nhánh 4: Ghép câu (scramble)
   if (gameType.includes('scramble')) {
     block +=
       '\n[CHỈ THỊ GHÉP CÂU]: Viết 1 câu đúng chuyên đề và khung độ dài mục tiêu, sinh từ rác đánh trúng lỗi L1 (không vượt cấp).\n';
     return block;
   }
 
-  // Nhánh 5: Nghe hiểu & Đọc hiểu (listening / reading_passage)
   block +=
     '\n[CHỈ THỊ NGHE / ĐỌC HIỂU]: Lồng ghép tự nhiên cấu trúc ngữ pháp trên vào kịch bản/đoạn văn, tuân thủ hàng rào cấm vượt cấp và giải thích bằng Tiếng Việt có dấu.\n';
   return block;

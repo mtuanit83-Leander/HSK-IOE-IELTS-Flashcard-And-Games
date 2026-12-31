@@ -1,33 +1,30 @@
 // ============================================================================
 // FILE: src/engines/exam/examAiHydrator.js
 // NGUỒN GỐC: Tầng 3 (Engines/Exam) — Đường ống nạp & đúc câu hỏi Khảo thí / AI Thuần
-// PHIÊN BẢN: Ver 1.4
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 00:12 (GMT+7)
+// PHIÊN BẢN: Ver 1.5
+// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 22:25 (GMT+7)
 // NHIỆM VỤ: Mô-đun điều phối đường ống nạp & đúc câu hỏi bất đồng bộ
 //           (`executeHydrateQuestion`): đọc Kho đề Lai Offline (`FcDB`),
 //           ủy thác Luồng Đọc Hiểu sang `examPassageBuilder.js` (`16/16`
 //           thuộc tính), điều phối 3 khối AI (Legacy 2-Shot, Fast 1-Shot,
 //           7 dạng bài đặc thù), kiểm định cấu trúc & 3 tín hiệu ngôn ngữ,
 //           xáo trộn sạch bias nguồn và chuẩn hóa đầu ra Mini-Games.
-//           Nâng cấp Ver 1.4 (Đấu nối Giáo trình 486 Chuyên đề & Mở cổng Đa Game):
-//           1. Kết nối trực tiếp `pickNextSyllabusTarget` & `buildSyllabusPromptBlock`
-//              từ `src/engines/pedagogy/grammarSyllabusEngine.js`:
-//              - Với `ioe_fill_blank`: ưu tiên `grammarId` legacy nếu Mock Test
-//                truyền tường minh mà không ghim `grammarFocusId`; ngược lại
-//                vận hành trọn vẹn Ma trận 54 bậc `Low / Middle / High` (Shuffle-Bag
-//                phủ 100% + Pinned Multi-Angle 5 góc độ + Tường lửa Sư phạm Lớp 1
-//                + Open-Cloze Unique riêng cho `difficulty === 'hell'`).
-//              - Mở cổng sẵn cho đa game (`grammar_mcq`, `spot_mistake`,
-//                `scramble`, `listening`, `reading_passage`) khi caller truyền
-//                tường minh `contentTier` hoặc `grammarFocusId`.
-//           2. Gắn đầy đủ metadata sư phạm (`grammarTopicId`, `grammarLabel`,
-//              `grammarCategory`, `contentTier`, `contentTierLabel`, `sentenceForm`)
-//              vào câu hỏi đầu ra (bảo toàn xuyên suốt qua `_normalizeForMinigame`)
-//              để UI hiển thị badge chuyên đề sau khi chốt đáp án & ghi vào cột
-//              `grammar_type` khi thu hoạch Excel 12 cột.
-//           3. Bảo toàn 100% hợp đồng Exports (`executeHydrateQuestion`), `hardMode`,
-//              tương thích ngược `114/114` Vitest, `< 650` dòng, `0` lỗi `tsc` /
-//              `Knip` / Radar & `0` `export default` thừa.
+//           Nâng cấp Ver 1.5 (Phase 0A — Multi-Select `contentTiers[]` & Vá F1
+//           Cách ly Sư phạm Multi-Level × Multi-Tier):
+//           1. Mở rộng `readSyllabusMetaFlags` nhận mảng `contentTiers[]` chuẩn
+//              hóa qua `normalizeContentTiers` (tương thích ngược 100% với chuỗi
+//              đơn `contentTier`) và chuyển tiếp vào `pickNextSyllabusTarget`.
+//           2. Vá lỗi F1 (Cách ly Sư phạm tuyệt đối khi trộn nhiều Level × Tier):
+//              tính `effectiveForgeLevel = activeSyllabusTarget?.levelKey || level`
+//              truyền đồng bộ xuống `forgeContext` / `forgeBaseCard` / `forgeMatrix`,
+//              `ensureFillBlankDistractors(..., effectiveForgeLevel, displaySentence)`
+//              (đủ 6 tham số cho Polarity & Casing Guard), `_sanitizeAiItem` và
+//              `_normalizeForMinigame` — bảo đảm câu thuộc `en_level_2 · low`
+//              trong phiên trộn `Level 2 + Level 5` không bao giờ bị pha tạp cấp.
+//           3. Gắn `targetObj.level = syllabusTarget.levelKey` trong
+//              `attachSyllabusMetadata` để thu hoạch Harvest & Kho Đề lưu đúng
+//              cấp độ thật của từng câu; bảo toàn 1/1 named export, `< 650` dòng,
+//              `0` `export default` thừa, sạch `tsc` / `Knip` / Radar.
 // ============================================================================
 
 import { FcDB } from '../../services/db.js';
@@ -35,6 +32,7 @@ import { safeJsonParse, shuffleArray } from '../../utils/helpers.js';
 import { IoeDataEngine } from '../pedagogyEngine.js';
 import { MICRO_PROMPTS } from '../microPrompts.js';
 import {
+  normalizeContentTiers,
   pickNextSyllabusTarget,
   buildSyllabusPromptBlock
 } from '../pedagogy/grammarSyllabusEngine.js';
@@ -63,19 +61,50 @@ import { hydratePassageFlow } from './examPassageBuilder.js';
 // ============================================================================
 
 /**
- * Kiểm tra xem metadata có truyền tường minh cài đặt Giáo trình (`contentTier`
- * hoặc ghim `grammarFocusId !== 'auto'`) hay không.
+ * Kiểm tra chuỗi hoặc mảng đầu vào có chứa ít nhất 1 mã bậc độ sâu tường minh
+ * (`low` / `middle` / `high`) hay không.
+ *
+ * @param {any} rawValue
+ * @returns {boolean}
+ */
+const hasValidTierToken = (rawValue) => {
+  if (rawValue === null || rawValue === undefined) return false;
+  const items = Array.isArray(rawValue) ? rawValue : [rawValue];
+  for (let i = 0; i < items.length; i += 1) {
+    if (items[i] === null || items[i] === undefined) continue;
+    const parts = String(items[i]).split(/[,+|]/);
+    for (let j = 0; j < parts.length; j += 1) {
+      const clean = parts[j].trim().toLowerCase();
+      if (clean === 'low' || clean === 'middle' || clean === 'high') {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+/**
+ * Kiểm tra xem metadata có truyền tường minh cài đặt Giáo trình (`contentTiers[]` /
+ * `contentTier` hoặc ghim `grammarFocusId !== 'auto'`) hay không, đồng thời chuẩn
+ * hóa về mảng chính tắc `contentTiers[]`.
  *
  * @param {Record<string, any>} safeMeta
- * @returns {{ hasExplicitTier: boolean, hasPinnedFocus: boolean, contentTier: string, grammarFocusId: string }}
+ * @returns {{
+ *   hasExplicitTier: boolean,
+ *   hasPinnedFocus: boolean,
+ *   contentTiers: Array<'low' | 'middle' | 'high'>,
+ *   contentTier: 'low' | 'middle' | 'high',
+ *   grammarFocusId: string
+ * }}
  */
 const readSyllabusMetaFlags = (safeMeta) => {
-  const rawTier = String(safeMeta?.contentTier || '')
-    .trim()
-    .toLowerCase();
-  const hasExplicitTier =
-    rawTier === 'low' || rawTier === 'middle' || rawTier === 'high';
-  const contentTier = hasExplicitTier ? rawTier : 'middle';
+  const rawTierInput =
+    safeMeta?.contentTiers !== undefined && safeMeta?.contentTiers !== null
+      ? safeMeta.contentTiers
+      : safeMeta?.contentTier;
+  const hasExplicitTier = hasValidTierToken(rawTierInput);
+  const contentTiers = normalizeContentTiers(rawTierInput);
+  const contentTier = contentTiers[0] || 'middle';
 
   const rawFocus = String(safeMeta?.grammarFocusId || '').trim();
   const hasPinnedFocus = Boolean(
@@ -86,6 +115,7 @@ const readSyllabusMetaFlags = (safeMeta) => {
   return {
     hasExplicitTier,
     hasPinnedFocus,
+    contentTiers,
     contentTier,
     grammarFocusId
   };
@@ -148,8 +178,8 @@ const buildLegacyFillBlankGuardInstruction = (
 };
 
 /**
- * Gắn toàn bộ metadata chuyên đề từ `GrammarSyllabusEngine` vào đối tượng câu hỏi
- * đầu ra (bảo toàn bất biến, không ghi đè dữ liệu khác).
+ * Gắn toàn bộ metadata chuyên đề từ `GrammarSyllabusEngine` (gồm cả `level` gốc
+ * của chuyên đề khi chơi Multi-Level) vào đối tượng câu hỏi đầu ra.
  *
  * @param {any} targetObj
  * @param {import('../pedagogy/grammarSyllabusEngine.js').SyllabusTarget | null} syllabusTarget
@@ -163,6 +193,9 @@ const attachSyllabusMetadata = (targetObj, syllabusTarget) => {
   targetObj.contentTier = syllabusTarget.contentTier;
   targetObj.contentTierLabel = syllabusTarget.contentTierLabel;
   targetObj.sentenceForm = syllabusTarget.sentenceForm;
+  if (syllabusTarget.levelKey) {
+    targetObj.level = syllabusTarget.levelKey;
+  }
 
   if (!Array.isArray(targetObj.grammar_type) || targetObj.grammar_type.length === 0) {
     targetObj.grammar_type = [syllabusTarget.grammarLabel];
@@ -175,8 +208,9 @@ const attachSyllabusMetadata = (targetObj, syllabusTarget) => {
 
 /**
  * Điều phối nạp câu hỏi từ Kho đề Offline hoặc Nhà máy AI cho cả Mock Test
- * lẫn 10 Mini-Games, kèm Động cơ Giáo trình 486 chuyên đề (`Low / Middle / High`),
- * kiểm định cấu trúc, chiều ngôn ngữ, độ khó `hardMode` / `hell` & chống trùng lặp.
+ * lẫn 10 Mini-Games, kèm Động cơ Giáo trình 486 chuyên đề (`contentTiers[]`
+ * Multi-Select `Low / Middle / High`), Cách ly Sư phạm từng ô gốc, kiểm định
+ * cấu trúc, chiều ngôn ngữ, độ khó `hardMode` / `hell` & chống trùng lặp.
  *
  * @param {Record<string, any>} engineCtx
  * @param {Record<string, any> | null | undefined} metadata
@@ -317,7 +351,7 @@ export const executeHydrateQuestion = async (
 
   // ==========================================================================
   // CHIẾN DỊCH ĐỌC HIỂU: ỦY THÁC THUẬT TOÁN "BẺ KÉN" SANG `examPassageBuilder.js`
-  // (Mở cổng sẵn nhận `contentTier` / `grammarFocusId` nếu caller truyền tường minh)
+  // (Hỗ trợ đầy đủ Multi-Select `contentTiers[]` & Cách ly Sư phạm theo levelKey)
   // ==========================================================================
   if (isReadingFlow) {
     let readingConstraint = userGrammarConstraint;
@@ -331,7 +365,7 @@ export const executeHydrateQuestion = async (
       readingSyllabusTarget = pickNextSyllabusTarget({
         lang: targetLang,
         level: levelList,
-        contentTier: syllabusFlags.contentTier,
+        contentTiers: syllabusFlags.contentTiers,
         grammarFocusId: syllabusFlags.grammarFocusId,
         gameType: 'reading_passage',
         difficulty: normalizedDifficulty || 'easy'
@@ -345,13 +379,15 @@ export const executeHydrateQuestion = async (
       }
     }
 
+    const effectiveReadingLevel = readingSyllabusTarget?.levelKey || level;
+
     const passageOutcome = await hydratePassageFlow({
       engineCtx: self,
       originalMetadata: metadata,
       safeMeta,
       targetLang,
       effectiveTrack,
-      level,
+      level: effectiveReadingLevel,
       type,
       tType,
       aiTopic,
@@ -454,11 +490,11 @@ export const executeHydrateQuestion = async (
           throw new Error('Missing API Key for Exam Hydration.');
         }
 
-        // Kích hoạt Động cơ Giáo trình 486 chuyên đề:
+        // Kích hoạt Động cơ Giáo trình 486 chuyên đề (Multi-Select Levels[] × ContentTiers[]):
         // - Luôn bật cho `ioe_fill_blank` (trừ khi Mock Test truyền `grammarId` legacy
         //   mà không ghim `grammarFocusId`).
         // - Mở cổng sẵn cho `grammar_mcq`, `spot_mistake`, `scramble`, `listening`
-        //   khi caller truyền tường minh `contentTier` hoặc `grammarFocusId`.
+        //   khi caller truyền tường minh `contentTiers`/`contentTier` hoặc `grammarFocusId`.
         const syllabusGameType = resolveSyllabusGameType(tType, {
           isSentenceMode,
           isReadingFlow: false
@@ -479,7 +515,7 @@ export const executeHydrateQuestion = async (
           activeSyllabusTarget = pickNextSyllabusTarget({
             lang: targetLang,
             level: levelList,
-            contentTier: syllabusFlags.contentTier,
+            contentTiers: syllabusFlags.contentTiers,
             grammarFocusId: syllabusFlags.grammarFocusId,
             gameType: syllabusGameType,
             difficulty: normalizedDifficulty || (isHardMode ? 'hard' : 'easy')
@@ -492,6 +528,11 @@ export const executeHydrateQuestion = async (
             });
           }
         }
+
+        // [Vá F1 — Cách ly Sư phạm Multi-Level]: Khóa chặt cấp độ đúc & kiểm định
+        // về đúng `levelKey` của chuyên đề vừa bốc (VD `en_level_2`), không để
+        // lây nhiễm cấp độ cao hơn khi người dùng chọn Multi-Level ở Header.
+        const effectiveForgeLevel = activeSyllabusTarget?.levelKey || level;
 
         let finalHistoryPrompt = '';
         if (safeFactory && mergedHistory.length > 0) {
@@ -533,7 +574,7 @@ export const executeHydrateQuestion = async (
           console.log('[ExamEngine] Running Legacy 2-Shot AI for: ' + type);
           const dataModeParam = isSentenceMode ? 'sentence' : 'vocab';
           tempGeneratedData = await safeFactory.forgeBaseCard(
-            level,
+            effectiveForgeLevel,
             targetLang,
             apiKey,
             aiTopic,
@@ -556,7 +597,7 @@ export const executeHydrateQuestion = async (
                 dataTypeArg,
                 apiKey,
                 3,
-                level,
+                effectiveForgeLevel,
                 aiTopic,
                 isReverse,
                 isHardMode
@@ -622,7 +663,7 @@ export const executeHydrateQuestion = async (
 
           tempGeneratedData = await safeFactory.forgeContext(
             forgeType,
-            level,
+            effectiveForgeLevel,
             targetLang,
             apiKey,
             aiTopic,
@@ -656,7 +697,7 @@ export const executeHydrateQuestion = async (
           ) {
             tempGeneratedData = await safeFactory.forgeContext(
               'spot_mistake',
-              level,
+              effectiveForgeLevel,
               targetLang,
               apiKey,
               aiTopic,
@@ -665,8 +706,6 @@ export const executeHydrateQuestion = async (
               false
             );
           } else if (isFillBlankType) {
-            // [Ver 1.4] Khi chạy `GrammarSyllabusEngine`, khối ưu tiên tuyệt đối đã nằm
-            // trong `finalHistoryPrompt`; chỉ nối thêm guard legacy khi có `grammarId` cũ.
             const legacyExtra = activeSyllabusTarget
               ? ''
               : buildLegacyFillBlankGuardInstruction(
@@ -677,7 +716,7 @@ export const executeHydrateQuestion = async (
 
             tempGeneratedData = await safeFactory.forgeContext(
               'fill_blank',
-              level,
+              effectiveForgeLevel,
               targetLang,
               apiKey,
               aiTopic,
@@ -699,7 +738,8 @@ export const executeHydrateQuestion = async (
                 tempGeneratedData.targetWord,
                 targetLang,
                 localDeckForOffline,
-                level
+                effectiveForgeLevel,
+                tempGeneratedData.displaySentence
               );
             }
           } else if (
@@ -709,7 +749,7 @@ export const executeHydrateQuestion = async (
           ) {
             const scrambleMode = safeMeta.dataMode === 'vocab' ? 'vocab' : 'sentence';
             tempGeneratedData = await safeFactory.forgeBaseCard(
-              level,
+              effectiveForgeLevel,
               targetLang,
               apiKey,
               aiTopic,
@@ -724,7 +764,7 @@ export const executeHydrateQuestion = async (
           ) {
             tempGeneratedData = await safeFactory.forgeMatrix(
               'odd_one_out',
-              level,
+              effectiveForgeLevel,
               targetLang,
               apiKey,
               aiTopic,
@@ -739,7 +779,7 @@ export const executeHydrateQuestion = async (
           ) {
             tempGeneratedData = await safeFactory.forgeMatrix(
               'pronunciation',
-              level,
+              effectiveForgeLevel,
               targetLang,
               apiKey,
               aiTopic,
@@ -754,7 +794,7 @@ export const executeHydrateQuestion = async (
           ) {
             tempGeneratedData = await safeFactory.forgeContext(
               'listening',
-              level,
+              effectiveForgeLevel,
               targetLang,
               apiKey,
               aiTopic,
@@ -769,7 +809,7 @@ export const executeHydrateQuestion = async (
             const subType = tType === 'match_hard' || isHardMode ? 'match_hard' : 'match';
             tempGeneratedData = await safeFactory.forgeMatrix(
               subType,
-              level,
+              effectiveForgeLevel,
               targetLang,
               apiKey,
               aiTopic,
@@ -779,7 +819,7 @@ export const executeHydrateQuestion = async (
             );
           } else {
             tempGeneratedData = await safeFactory.forgeBaseCard(
-              level,
+              effectiveForgeLevel,
               targetLang,
               apiKey,
               aiTopic,
@@ -794,7 +834,7 @@ export const executeHydrateQuestion = async (
           assertNotDuplicate(tempGeneratedData);
         }
 
-        // Gắn metadata chuyên đề ngữ pháp ngay sau khi AI đúc thành công
+        // Gắn metadata chuyên đề ngữ pháp (kèm levelKey thật) ngay sau khi AI đúc thành công
         if (activeSyllabusTarget) {
           attachSyllabusMetadata(tempGeneratedData, activeSyllabusTarget);
         }
@@ -812,7 +852,7 @@ export const executeHydrateQuestion = async (
 
         if (
           typeof self._sanitizeAiItem === 'function' &&
-          !self._sanitizeAiItem(tempGeneratedData, type, effectiveTrack, level)
+          !self._sanitizeAiItem(tempGeneratedData, type, effectiveTrack, effectiveForgeLevel)
         ) {
           throw new Error(
             'Dữ liệu vi phạm quy tắc Sư phạm (Ám sát sư phạm, thiếu đáp án hoặc sai cấu trúc).'
@@ -843,7 +883,7 @@ export const executeHydrateQuestion = async (
             normalizerType,
             safeMeta,
             targetLang,
-            level,
+            effectiveForgeLevel,
             safeTopicLabel,
             apiKey
           );
@@ -855,7 +895,7 @@ export const executeHydrateQuestion = async (
             }
           }
 
-          // Bảo toàn metadata chuyên đề ở tầng ngoài cho mọi Mini-Game sau khi normalize
+          // Bảo toàn metadata chuyên đề & levelKey ở tầng ngoài cho mọi Mini-Game sau khi normalize
           if (activeSyllabusTarget && tempGeneratedData && typeof tempGeneratedData === 'object') {
             attachSyllabusMetadata(tempGeneratedData, activeSyllabusTarget);
           }

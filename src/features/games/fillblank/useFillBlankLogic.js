@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/useFillBlankLogic.js
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Sub-Hook Điều phối Điền Từ
-// PHIÊN BẢN: Ver 1.4
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 11:31 (GMT+7)
+// PHIÊN BẢN: Ver 1.5
+// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 09:08 (GMT+7)
 // NHIỆM VỤ: Sub-Hook điều khiển toàn bộ vòng đời trò chơi Điền Từ (Fill in the
 //           Blank — 1/1 named export, 0 export default thừa, sạch Knip/tsc/Radar):
 //           1. Băng đạn AI 100% Tinh khiết (`strictAiOnly: sourceMode === 'ai_pure'`):
@@ -17,13 +17,13 @@
 //           4. Luật Số lượt thử 2 / 2 / 1 (`maxAttempts` từ `resolveFillBlankConfig`):
 //              - Dễ (`2` lượt), Khó (`2` lượt), Địa Ngục (`1` lượt Sudden Death),
 //                kẹp an toàn `savedFillBlank.attempts` trong `[0, maxAttempts - 1]`
-//                khi Resume phiên cũ và bảo toàn `contentTier` + `grammarFocusId`.
-//           5. Nâng cấp Ver 1.4 (Vá Lỗi #1 trong report2.md — Phản hồi dấu `'`):
-//              - Tiêu thụ cờ `evaluation.apostropheMismatch` từ `fillBlankUtils.js`
-//                (`Ver 1.3`) để hiện Toast gợi ý chính xác khi người chơi gõ đúng
-//                chữ cái nhưng thiếu/thừa/sai vị trí dấu nháy đơn `'` (`Tom's` vs
-//                `toms`, `isn't` vs `isnt`, `parents'` vs `parents`), đồng bộ cả
-//                nhánh còn lượt thử lẫn nhánh chốt sai (bao gồm Địa Ngục 1 lượt).
+//                khi Resume phiên cũ và phản hồi Toast `apostropheMismatch` cho dấu `'`.
+//           5. Nâng cấp Ver 1.5 (Phase 0B — Multi-Select `Low / Middle / High`):
+//              - Bổ sung `cardMaskTierCursorRef` (reset về `0` khi mở ván mới)
+//                và truyền vào `createFactoryContext` phục vụ xoay vòng đều trên
+//                `contentTiers[]` cho nhánh Card Mode + AI Đục lỗ (`ai_mask`).
+//              - Lưu & khôi phục trọn vẹn song song `contentTiers[]` + `contentTier`
+//                trong `buildSessionSnapshot` (tương thích ngược 100% phiên cũ).
 // ============================================================================
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -66,7 +66,8 @@ import {
 /**
  * Sub-Hook quản lý toàn bộ state, hàng đợi AI tinh khiết, phanh làm nguội Option A,
  * chấm điểm EN/ZH + Pinyin 1-1, luật số lượt thử 2/2/1 (Sudden Death cho Địa Ngục),
- * bậc kiến thức `contentTier`, chuyên đề `grammarFocusId` và tự lưu cho Điền Từ.
+ * Multi-Select bậc kiến thức `contentTiers[]`, chuyên đề `grammarFocusId` và tự lưu
+ * cho trò chơi Điền Từ.
  *
  * @param {Array<Record<string, any>>} [cards=[]]
  * @param {Record<string, any>} [config={}]
@@ -88,7 +89,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       : null;
 
   // Hợp nhất cấu hình ưu tiên `savedState.config` bảo toàn Hell Mode, maxAttempts (2/2/1),
-  // contentTier, grammarFocusId & Array Armor
+  // Multi-Select `contentTiers[]` + `contentTier`, `grammarFocusId` & Array Armor
   const resolved = resolveFillBlankConfig({
     savedState,
     config: cfg,
@@ -174,6 +175,8 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   const deckRef = useRef([]);
   /** @type {import('react').MutableRefObject<Record<string, any> | null>} */
   const globalRetryBagRef = useRef(globalRetryBag);
+  /** @type {import('react').MutableRefObject<number>} */
+  const cardMaskTierCursorRef = useRef(0);
   /** @type {import('react').MutableRefObject<string[]>} */
   const historyQueueRef = useRef(readFreshAiMemory());
   const isInitializingRef = useRef(false);
@@ -486,6 +489,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       enrichedCardsRef,
       deckRef,
       globalRetryBagRef,
+      cardMaskTierCursorRef,
       historyQueueRef,
       isInitializingRef,
       showToast: safeShowToast,
@@ -582,6 +586,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
           dataMode: curCfg.dataMode,
           sourceMode: curCfg.sourceMode,
           difficulty: curCfg.difficulty,
+          contentTiers: curCfg.contentTiers,
           contentTier: curCfg.contentTier,
           grammarFocusId: curCfg.grammarFocusId,
           aiChallenge: curCfg.aiChallenge,
@@ -843,6 +848,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       }
 
       // Trường hợp 2: Bắt đầu ván mới hoàn toàn
+      cardMaskTierCursorRef.current = 0;
       isGeneratingRef.current = true;
       setIsGenerating(true);
       setPlayedCount(0);
