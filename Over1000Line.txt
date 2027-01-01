@@ -1,6 +1,5 @@
 Total NonEmpty Blank% Status         File                                                     
 ----- -------- ------ ------         ----                                                     
- 1511     1389 8.1%   THUC_SU_>=1000 src\engines\bank\questionBankStore.js                    
  1495     1412 5.6%   THUC_SU_>=1000 src\features\games\SpotMistakeUI.jsx                     
  1490     1352 9.3%   THUC_SU_>=1000 src\hooks\useStudyProgress.js                            
  1471     1361 7.5%   THUC_SU_>=1000 src\features\games\ScrambleGame.jsx                      
@@ -10,7 +9,9 @@ Total NonEmpty Blank% Status         File
  1371     1252 8.7%   THUC_SU_>=1000 src\features\games\fillblank\useFillBlankLogic.js        
  1304     1223 6.2%   THUC_SU_>=1000 src\features\games\MatchUI.jsx                           
  1295     1205 6.9%   THUC_SU_>=1000 src\engines\bank\crossGameAdapter.js                     
+ 1285     1225 4.7%   THUC_SU_>=1000 src\components\modals\ExamPoolManagerModal.jsx           
  1280     1178 8%     THUC_SU_>=1000 src\features\games\quiz\quizQuestionFactory.js           
+ 1268     1156 8.8%   THUC_SU_>=1000 src\engines\bank\instantDedupLedger.js                   
  1256     1188 5.4%   THUC_SU_>=1000 src\components\layout\FlashcardDisplay.jsx               
  1255     1156 7.9%   THUC_SU_>=1000 src\features\games\GameView.jsx                          
  1254     1150 8.3%   THUC_SU_>=1000 src\hooks\useCoreState.js                                
@@ -28,14 +29,16 @@ Total NonEmpty Blank% Status         File
  1145     1054 7.9%   THUC_SU_>=1000 src\components\modals\AiChatModal.jsx                    
  1144     1046 8.6%   THUC_SU_>=1000 src\features\games\QuizGame.jsx                          
  1139     1005 11.8%  THUC_SU_>=1000 src\services\backgroundAudioEngine.js                    
+ 1126     1021 9.3%   THUC_SU_>=1000 src\hooks\useExamPoolLogic.js                            
  1111     1023 7.9%   THUC_SU_>=1000 src\features\games\fillblank\fillBlankUtils.js           
  1105     1055 4.5%   THUC_SU_>=1000 src\features\games\ScrambleUI.jsx                        
  1102     1004 8.9%   THUC_SU_>=1000 src\features\exam\renderers\AtomicQuestionRenderer.jsx   
  1099     1048 4.6%   THUC_SU_>=1000 src\features\games\ReadingUI.jsx                         
  1070     1004 6.2%   THUC_SU_>=1000 src\features\games\fillblank\FillBlankPlayScreen.jsx     
- 1033      936 9.4%   THUC_SU_>=1000 src\engines\bank\instantDedupLedger.js                   
- 1028      939 8.7%   THUC_SU_>=1000 src\components\modals\ApiKeyModal.jsx                    
+ 1047      970 7.4%   THUC_SU_>=1000 src\engines\bank\questionBankNormalizer.js               
  1028      939 8.7%   THUC_SU_>=1000 src\utils\helpers.js                                     
+ 1028      939 8.7%   THUC_SU_>=1000 src\components\modals\ApiKeyModal.jsx                    
+ 1028      948 7.8%   THUC_SU_>=1000 src\engines\bank\questionBankSchemas.js                  
  1026      922 10.1%  THUC_SU_>=1000 src\hooks\useExamLogic.js                                
  1015      938 7.6%   THUC_SU_>=1000 src\features\games\spotmistake\spotMistakeUtils.js       
  1007      920 8.6%   THUC_SU_>=1000 src\engines\pedagogy\grammarSyllabusEngine.js

@@ -3,13 +3,13 @@
 ============================================================
 🛡️  FLASHCARD-3D RADAR AUDIT HOÀN TẤT
 ============================================================
-📁 Tổng số tệp đã quét : 190 files (src/)
-⏱️  Thời gian quét      : 622 ms
+📁 Tổng số tệp đã quét : 194 files (src/)
+⏱️  Thời gian quét      : 434 ms
 🔴 CRITICAL            : 0
 🟠 HIGH                : 0
 🟡 MEDIUM              : 0
 ⚙️  Oxlint              : not_installed
-📄 Báo cáo chi tiết    : E:\Lap_Trinh\HocTot\audit_report.md
+📄 Báo cáo chi tiết    : D:\Lap_Trinh\HocTot\HSK-IOE-IELTS-Flashcard-And-Games\audit_report.md
 ============================================================
 
 
@@ -19,33 +19,8 @@
 
 === [3/5 VITEST] (npx vitest run) | EXIT: 0 ===
 
- RUN  v2.1.9 E:/Lap_Trinh/HocTot
+ RUN  v2.1.9 D:/Lap_Trinh/HocTot/HSK-IOE-IELTS-Flashcard-And-Games
 
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 1. Toàn vẹn 4 kho giáo trình (54 bậc / 486 chuyên đề) > 1.1. Phủ đủ 9 cấp EN x 3 bậc = 27 bậc / 270 chuyên đề & 9 cấp ZH x 3 bậc = 27 bậc / 216 chuyên đề, 0 trùng ID
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 1. Toàn vẹn 4 kho giáo trình (54 bậc / 486 chuyên đề) > 1.2. getContentTierOptions hỗ trợ cả đơn cấp lẫn Multi-select nhiều cấp độ
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 2. Động cơ grammarSyllabusEngine (Shuffle-Bag, Pinned Multi-Angle & Đa game) > 2.1. Chế độ Auto đi trọn 100% chuyên đề không lặp, kích hoạt Boundary Anti-Repeat và xoay đủ 4 dạng câu
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 2. Động cơ grammarSyllabusEngine (Shuffle-Bag, Pinned Multi-Angle & Đa game) > 2.2. Chế độ Pinned Multi-Angle giữ cố định 1 chuyên đề & xoay đủ 5 góc độ x 8 bối cảnh đời sống
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 2. Động cơ grammarSyllabusEngine (Shuffle-Bag, Pinned Multi-Angle & Đa game) > 2.3. buildSyllabusPromptBlock nhúng đủ Tường lửa Lớp 1, Open-Cloze Địa Ngục và hỗ trợ đa game
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 3. Tường lửa Sư phạm Lớp 1 (aiFactoryPrompts) & Lớp 3 (examLanguageGuard 0ms) > 3.1. aiFactoryPrompts (Ver 1.3) nhúng đầy đủ Blind-Hint Self-Check, Casing Parity & Giải thích 3 bước cho EN/ZH
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 3. Tường lửa Sư phạm Lớp 1 (aiFactoryPrompts) & Lớp 3 (examLanguageGuard 0ms) > 3.2. Casing Parity Auto-Sync đồng bộ viết hoa đầu câu & hạ thường giữa câu (bảo vệ danh từ riêng)
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 3. Tường lửa Sư phạm Lớp 1 (aiFactoryPrompts) & Lớp 3 (examLanguageGuard 0ms) > 3.3. Hard Synonym Collision Guard lọc và chặn tuyệt đối cặp đồng nghĩa EN/ZH
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 3. Tường lửa Sư phạm Lớp 1 (aiFactoryPrompts) & Lớp 3 (examLanguageGuard 0ms) > 3.4. Post-hoc Rationalization Detector & Typing Guard chặn giải thích bào chữa, Ø và dấu câu rìa
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 4. Tường lửa Sư phạm Lớp 4 trên aiMask (Mock 0 Token) > 4.1. aiMask gửi đủ Tường lửa Lớp 4 + Hell Mode, lọc đồng nghĩa & đồng bộ Casing Parity ở Gatekeeper 0ms
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 4. Tường lửa Sư phạm Lớp 4 trên aiMask (Mock 0 Token) > 4.2. aiMask Gatekeeper đánh rớt ngay (trả null) câu có giải thích bào chữa hoặc targetWord chứa Ø
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 5. Luật Số lượt thử maxAttempts (2 / 2 / 1) & Metadata Giáo trình (fillBlankUtils) > 5.1. resolveFillBlankConfig trả đúng maxAttempts (easy=2, hard=2, hell=1) & bảo toàn cấu hình khi Resume
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 5. Luật Số lượt thử maxAttempts (2 / 2 / 1) & Metadata Giáo trình (fillBlankUtils) > 5.2. Bảo toàn metadata chuyên đề & ghi grammarLabel + Tier vào cột grammar_type Excel và thẻ lỗi sai
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 6. Khóa cứng 3 lỗi thực tế report2.md (Chấm dấu ', Cực tính & Nhiễu vượt cấp) > 6.1. Lỗi #1: evaluateFillBlankAnswer phân biệt chặt dấu nháy đơn ('), hỗ trợ nháy cong iOS/Mac & trả cờ apostropheMismatch
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 6. Khóa cứng 3 lỗi thực tế report2.md (Chấm dấu ', Cực tính & Nhiễu vượt cấp) > 6.2. Lỗi #2: Polarity Collision Guard (0ms) chặn cặp khẳng–phủ định thiếu mỏ neo (He [___] a nurse.) nhưng cho PASS câu 2 vế tương phản
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 6. Khóa cứng 3 lỗi thực tế report2.md (Chấm dấu ', Cực tính & Nhiễu vượt cấp) > 6.3. Lỗi #3: Over-Level Distractor Morphology Guard (0ms) chặn opened/opens/swam/doesn't ở Lớp 1–3, bảo toàn en2_l_possessive_s & en1_l_how_many
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 7. Khóa cứng report2.md Đợt 2 (Zero Cross-Language Leakage, Valid-Phrase Guard & History Sanitizer) > 7.1. Cô lập đường ống ngôn ngữ tuyệt đối EN / ZH (0 chữ Hán trong prompt EN, 0 ví dụ EN trong prompt ZH) & diệt 3 xung đột nội bộ fill_blank
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 7. Khóa cứng report2.md Đợt 2 (Zero Cross-Language Leakage, Valid-Phrase Guard & History Sanitizer) > 7.2. Valid-Phrase Distractor Guard (0ms) & False Grammar Claim Detector chặn in here / different to / Will-Do
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 7. Khóa cứng report2.md Đợt 2 (Zero Cross-Language Leakage, Valid-Phrase Guard & History Sanitizer) > 7.3. History Sanitizer (buildHistoryPrompt): bảo toàn dấu ', diệt rác aren/don, khử trùng 3 bản sao & kẹp trần 20 mục
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 8. Phase 0A — Multi-Select Low / Middle / High (Array Armor, Interleaving Max-2, Cách ly Sư phạm & Pinned Guard) > 8.1. Array Armor chính tắc (normalizeContentTiers & buildTierSignature): đủ 7 trạng thái xác định, khử trùng & fallback an toàn
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 8. Phase 0A — Multi-Select Low / Middle / High (Array Armor, Interleaving Max-2, Cách ly Sư phạm & Pinned Guard) > 8.2. Tích Đề-các Levels[] × ContentTiers[] & nhãn optgroup 4 trạng thái (EN & ZH)
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 8. Phase 0A — Multi-Select Low / Middle / High (Array Armor, Interleaving Max-2, Cách ly Sư phạm & Pinned Guard) > 8.3. Stratified Deficit-Aware Interleaved Shuffle-Bag: phủ 100% không lặp, khóa cứng Max-2, Boundary Anti-Repeat & bucket đối xứng
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 8. Phase 0A — Multi-Select Low / Middle / High (Array Armor, Interleaving Max-2, Cách ly Sư phạm & Pinned Guard) > 8.4. Cách ly Sư phạm tuyệt đối trên từng ô gốc khi trộn Multi-Level × Multi-Tier (en_level_2 Low + en_level_5 High)
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 8. Phase 0A — Multi-Select Low / Middle / High (Array Armor, Interleaving Max-2, Cách ly Sư phạm & Pinned Guard) > 8.5. Pinned Guard (reconcileGrammarFocus): giữ ghim khi tích thêm bậc, tự trả 'auto' khi bỏ tích bậc chứa chuyên đề ghim
- ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 8. Phase 0A — Multi-Select Low / Middle / High (Array Armor, Interleaving Max-2, Cách ly Sư phạm & Pinned Guard) > 8.6. Tương thích ngược Resume contentTier -> contentTiers[], ưu tiên question.level khi Harvest & formatFillBlankTierBadge HUD 1 dòng
  ✓ tests/unit/aiEnrichWorker.test.js > Suite A — src/services/geminiApi.js (Ver 1.3): Hàng đợi Ưu tiên, Trần 20s & Xoay 2 Key AQ.* > A1. withApiLock thực thi nghiêm ngặt priority "high" chen lên trước "background" & đảm bảo đơn luồng (maxConcurrent === 1)
  ✓ tests/unit/aiEnrichWorker.test.js > Suite A — src/services/geminiApi.js (Ver 1.3): Hàng đợi Ưu tiên, Trần 20s & Xoay 2 Key AQ.* > A2. withApiLock rút hàng ngay 0ms theo AbortSignal mà không chặn tác vụ khác
  ✓ tests/unit/aiEnrichWorker.test.js > Suite A — src/services/geminiApi.js (Ver 1.3): Hàng đợi Ưu tiên, Trần 20s & Xoay 2 Key AQ.* > A3. fillCardWithAi áp trần tổng 20s (KHÔNG cắt ở 15s), cắt cứng đúng 20s với 0 retry & hỗ trợ skipPostDelay
@@ -55,29 +30,6 @@
  ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB2. Công tắc 2 chạy ngầm độc lập với Next/Prev/Flip/Shuffle, đơn luồng 1 thẻ/lượt & nghỉ làm nguội >= 1.5s
  ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB3. Trần hủy cứng 20s (không cắt ở 15s), bỏ qua thẻ nghẽn ở V1 sang thẻ tiếp theo, hết vòng tự sang V2 thử lại thành công
  ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB4. Đủ 100% trường -> vào Standby (giữ Công tắc 2 BẬT, 0 request suốt 5 phút) & tự thức dậy khi thêm/sửa thẻ thiếu trường
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 1. Toàn vẹn Nạp Module (Zero Load/Import Errors) > phát hiện được toàn bộ tệp trong src/engines/** (kể cả offline/, ai/, factory/) và nạp 100% không lỗi
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 2. IoeDataEngine / Pedagogy Matrix (Multi-select Array Armor) > xử lý an toàn Mảng nhiều cấp độ, Mảng rỗng, Chuỗi đơn và null/undefined
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 3. ExamProfiles — Sinh Blueprint cho toàn bộ bộ đề chuẩn > sinh Blueprint hợp lệ cho mọi profile (IOE, HSK, IELTS — Std & Mini) với cả chuỗi và mảng Level
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 4. GameAlgoEngine & FallbackDataEngine (Offline Resilience) > FallbackDataEngine có dữ liệu dự phòng hợp lệ nếu được khai báo
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 4. GameAlgoEngine & FallbackDataEngine (Offline Resilience) > GameAlgoEngine / GameOfflineEngine vận hành ổn định không crash trên bộ thẻ EN & ZH
- ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB5. Vòng trắng tay (rớt mạng) tự giãn nhịp 5s -> 15s -> 30s -> 60s và tự hồi về 1.5s ngay khi mạng thông
- ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB6. Bấm "AI Giải thích ngữ pháp" chen lên trước thẻ ngầm kế tiếp & Field-Level Merge bảo toàn 100% trường analysis
- ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB7. Mở Sổ tay (showNotebook) -> Công tắc 2 Soft-Pause nhường 100% API; đóng Sổ tay -> Auto-Resume chạy tiếp
- ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB8. Tự động tắt Công tắc 2 & hủy request 0ms khi đổi lang, dataMode, currentLevel, viewMode hoặc xóa sạch API Key
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 5. QueueEngine — Khởi tạo & Hủy sạch không rò rỉ > createQueueCoordinator khởi tạo, nạp thử và destroy() an toàn 1214ms
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity > 6.1 xử lý chuẩn xác trọn bộ 7 ca biên ngôn ngữ Việt/CJK trong splitVocabMeanings
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity > 6.2 phân tầng Two-Tier Same-Arity (1-vs-1 & 2-vs-2) và giữ nguyên c.definition gốc
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity > 6.3 Trạm gác Meaning-Atom cấm trùng nghĩa đơn với đáp án đúng & ưu tiên lọc mềm giữa các nhiễu
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity > 6.4 xử lý an toàn Mixed-Arity Fallback & bảo vệ nguyên vẹn nhánh Câu Văn
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity > 6.5 Vỏ Facade gameOfflineEngine.js (Ver 2.0) bảo toàn 100% 9 exports gốc
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 7. Kiến trúc Deck-First Fallback & Cầu nối RAM Mirror 0ms (Ver 2.0) > 7.1 cách ly Deck-First 100% trên bộ thẻ đủ dùng & hóa giải bẫy needed + 4
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 7. Kiến trúc Deck-First Fallback & Cầu nối RAM Mirror 0ms (Ver 2.0) > 7.2 cứu hộ RAM Mirror cho Sổ tay siêu nhỏ (2 thẻ) theo Chốt 2.1 & chống Homograph Self-Distraction
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 7. Kiến trúc Deck-First Fallback & Cầu nối RAM Mirror 0ms (Ver 2.0) > 7.3 resolveEnrichedAnchorCard bù metadata Sổ tay bất biến, inferDeckLevelSet & OddOneOut Deck-First
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 7. Kiến trúc Deck-First Fallback & Cầu nối RAM Mirror 0ms (Ver 2.0) > 7.4 Dual-Signature O(9) phát hiện cả mutate tại chỗ & giữ Pure Read-Only (0 ghi ngược RAM Mirror)
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 8. Giải phẫu GameAiEngine & AiFactoryEngine (Ver 2.0) + Same-Arity / hardMode / args[8] > 8.1 bảo toàn 100% hợp đồng Facade của GameAiEngine (Ver 2.0) & AiFactoryEngine (Ver 2.0)
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 8. Giải phẫu GameAiEngine & AiFactoryEngine (Ver 2.0) + Same-Arity / hardMode / args[8] > 8.2 aiLanguageGuard.js: nhận diện 4 tầng, tường lửa 2 chiều EN/ZH/VI & đo hình thái/dấu câu
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 8. Giải phẫu GameAiEngine & AiFactoryEngine (Ver 2.0) + Same-Arity / hardMode / args[8] > 8.3 aiFactoryPrompts & aiFactorySchemas: khóa Same-Arity, chống đồng nghĩa 2 chiều, ±25% & hardMode
- ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 8. Giải phẫu GameAiEngine & AiFactoryEngine (Ver 2.0) + Same-Arity / hardMode / args[8] > 8.4 vá trọn bẫy args[8] trên named export forgeContext & truyền hardMode xuống _executeForgeCall
 stdout | tests/unit/questionBankPhase1.test.js > Suite 1 — InstantDedupLedger: FNV-1a 64-bit & Adaptive Shingling EN/ZH > 1.1 Chặn trùng tuyệt đối (FNV-1a 64-bit) & miễn Jaccard cho câu siêu ngắn Lớp 1 / HSK 1 (E1)
 [ExamEngine] Volatile memory cleared for new phase.
 
@@ -152,6 +104,61 @@ stdout | tests/unit/questionBankPhase1.test.js > Suite 6 — Tích hợp End-to-
  ✓ tests/unit/questionBankPhase1.test.js > Suite 6 — Tích hợp End-to-End 0 Token: executeHydrateQuestion & hydratePassageFlow > 6.1 executeHydrateQuestion (fill_blank) tự Commit 0ms, Auto-Vault vào Kho sentence & chặn lần 2 trùng lặp
  ✓ tests/unit/questionBankPhase1.test.js > Suite 6 — Tích hợp End-to-End 0 Token: executeHydrateQuestion & hydratePassageFlow > 6.2 hydratePassageFlow (Mock Test 2 câu con cùng passageGroup) chỉ Auto-Vault đúng 1 lần (D5)
  ✓ tests/unit/questionBankPhase1.test.js > Suite 6 — Tích hợp End-to-End 0 Token: executeHydrateQuestion & hydratePassageFlow > 6.3 hydratePassageFlow khi gặp Tổ Kén trùng lặp sẽ ném [Duplicate Detected] & tự xóa _passageLocks chống Poisoned Cache (E10)
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB5. Vòng trắng tay (rớt mạng) tự giãn nhịp 5s -> 15s -> 30s -> 60s và tự hồi về 1.5s ngay khi mạng thông
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB6. Bấm "AI Giải thích ngữ pháp" chen lên trước thẻ ngầm kế tiếp & Field-Level Merge bảo toàn 100% trường analysis
+ ✓ tests/unit/questionBankExcel.test.js > Suite 1 — Tròn vòng Vocab Excel & Smart Multi-Tab (5 ca) > 1.1 Export -> Import tròn vòng vocab_mcq đủ 2 chiều askMode term & def (bảo toàn optionsLang)
+ ✓ tests/unit/questionBankExcel.test.js > Suite 1 — Tròn vòng Vocab Excel & Smart Multi-Tab (5 ca) > 1.2 Tự suy luận chính xác ask_mode & options_lang khi file Excel tay bỏ trống cột ask_mode (EN & ZH)
+ ✓ tests/unit/questionBankExcel.test.js > Suite 1 — Tròn vòng Vocab Excel & Smart Multi-Tab (5 ca) > 1.3 Lossless Round-Trip cho odd_one_out (words[4]) & pronunciation (words[4] + phonetics[4] qua |)
+ ✓ tests/unit/questionBankExcel.test.js > Suite 1 — Tròn vòng Vocab Excel & Smart Multi-Tab (5 ca) > 1.4 Smart Multi-Tab Parser đọc file nhiều Tab (Level 2, HSK 3) tự suy level từ tên Tab khi ô trống
+ ✓ tests/unit/questionBankExcel.test.js > Suite 1 — Tròn vòng Vocab Excel & Smart Multi-Tab (5 ca) > 1.5 Authoritative Override Merge (P3-8): bản sửa tay từ Excel ghi đè nội dung nhưng giữ nguyên playCount/lastPlayedAt
+ ✓ tests/unit/questionBankExcel.test.js > Suite 2 — Tròn vòng Sentence Excel & Template Offline (4 ca) > 2.1 Export -> Import tròn vòng fill_blank, tự quy đổi _____ -> [__________] & bật pedagogyVerified/openClozeSafe
+ ✓ tests/unit/questionBankExcel.test.js > Suite 2 — Tròn vòng Sentence Excel & Template Offline (4 ca) > 2.2 Tự tái tạo full_sentence khi bỏ trống và tự đục lỗ blank_sentence khi chỉ có full_sentence + target_word
+ ✓ tests/unit/questionBankExcel.test.js > Suite 2 — Tròn vòng Sentence Excel & Template Offline (4 ca) > 2.3 Lossless Round-Trip spot_mistake (wrongSentence/wrongWord) & tự sắp xếp Export theo level (1->9) -> tier (low->high)
+ ✓ tests/unit/questionBankExcel.test.js > Suite 2 — Tròn vòng Sentence Excel & Template Offline (4 ca) > 2.4 buildTemplateWorkbook sinh đủ 6 biến thể mẫu Offline (EN/ZH x 3 Kho) có AutoFilter hợp lệ & parse ngược sạch
+ ✓ tests/unit/questionBankExcel.test.js > Suite 3 — Tròn vòng Cocoon Excel 1 - N & Seed Excel (4 ca) > 3.1 Gom nhóm 1 - N theo cocoon_id, kế thừa passage_text/level/topic từ dòng đầu cho dòng con để trống
+ ✓ tests/unit/questionBankExcel.test.js > Suite 3 — Tròn vòng Cocoon Excel 1 - N & Seed Excel (4 ca) > 3.2 Tự tính wordCount, mcqCount và cờ listeningEligible (đoạn ngắn true vs bài đọc dài false)
+ ✓ tests/unit/questionBankExcel.test.js > Suite 3 — Tròn vòng Cocoon Excel 1 - N & Seed Excel (4 ca) > 3.3 Chuẩn hóa ô boolean Excel true/false cho tfng sang True/False và bảo toàn đủ 3 dạng mcq, tfng, fill_blank
+ ✓ tests/unit/questionBankExcel.test.js > Suite 3 — Tròn vòng Cocoon Excel 1 - N & Seed Excel (4 ca) > 3.4 Seed đề Excel có isAiGenerated: false vào InstantDedupLedger thành công (P3-10) khiến checkCandidate bắt trùng ngay
+ ✓ tests/unit/questionBankExcel.test.js > Suite 4 — Tải Link Google Sheets, Google Drive & GitHub Static (5 ca) > 4.1 resolveRemoteBankUrl chuẩn hóa chính xác đủ 5 biến thể URL + chặn link không hợp lệ
+ ✓ tests/unit/questionBankExcel.test.js > Suite 4 — Tải Link Google Sheets, Google Drive & GitHub Static (5 ca) > 4.2 Tải Google Sheets XLSX (chữ ký ZIP PK) thành công và gắn nguồn bảo vệ source: sheet
+ ✓ tests/unit/questionBankExcel.test.js > Suite 4 — Tải Link Google Sheets, Google Drive & GitHub Static (5 ca) > 4.3 Hạ cấp mượt từ XLSX lỗi sang GViz CSV và nạp sạch vào Kho Đề
+ ✓ tests/unit/questionBankExcel.test.js > Suite 4 — Tải Link Google Sheets, Google Drive & GitHub Static (5 ca) > 4.4 HTML Login Wall Detector (P3-6): Google trả trang <!DOCTYPE html> báo lỗi rõ quyền chia sẻ & không nạp rác
+ ✓ tests/unit/questionBankExcel.test.js > Suite 4 — Tải Link Google Sheets, Google Drive & GitHub Static (5 ca) > 4.5 Tải GitHub Static .json trực tiếp và tự Seed sang InstantDedupLedger
+ ✓ tests/unit/questionBankExcel.test.js > Suite 5 — Quản trị Kho Đề, Sổ Đen Race-Safe & Di cư Kho cũ (5 ca) > 5.1 getMatrixStats thống kê chính xác Ma trận 9x3 & clearBank xóa đúng 1 kho chống ma đĩa (P3-11)
+ ✓ tests/unit/questionBankExcel.test.js > Suite 5 — Quản trị Kho Đề, Sổ Đen Race-Safe & Di cư Kho cũ (5 ca) > 5.2 Sổ Đen Blacklist CRUD: cấm -> chặn nhập lại -> khôi phục -> nhập lại thành công & chống hồi sinh khi Hydrate (P3-9)
+ ✓ tests/unit/questionBankExcel.test.js > Suite 5 — Quản trị Kho Đề, Sổ Đen Race-Safe & Di cư Kho cũ (5 ca) > 5.3 removeItemOnly xóa khỏi Kho Đề nhưng không đưa vào Sổ Đen Blacklist
+ ✓ tests/unit/questionBankExcel.test.js > Suite 5 — Quản trị Kho Đề, Sổ Đen Race-Safe & Di cư Kho cũ (5 ca) > 5.4 migrateLegacyExamPoolData gom ielts_reading_passage + câu con theo passageGroup thành cocoon & bỏ khóa _vi
+ ✓ tests/unit/questionBankExcel.test.js > Suite 5 — Quản trị Kho Đề, Sổ Đen Race-Safe & Di cư Kho cũ (5 ca) > 5.5 Bấm di cư migrateLegacyExamPoolData lần 2 đạt Idempotent 100% (added: 0)
+ ✓ tests/unit/questionBankExcel.test.js > Suite 6 — Full Backup & Restore 25 Khóa IndexedDB + Chốt [S17] (3 ca) > 6.1 exportFullBackupFile xả flushNow() trước khi đọc, đóng gói đủ 6 Kho Đề + 2 Sổ Tay + fc_qbank_url_*
+ ✓ tests/unit/questionBankExcel.test.js > Suite 6 — Full Backup & Restore 25 Khóa IndexedDB + Chốt [S17] (3 ca) > 6.2 restoreFullBackupFile xóa sạch RAM cũ và phục hồi trọn 6 Kho Đề & 2 Sổ Tay lên RAM Mirror (P3-3/P3-13)
+ ✓ tests/unit/questionBankExcel.test.js > Suite 6 — Full Backup & Restore 25 Khóa IndexedDB + Chốt [S17] (3 ca) > 6.3 Chốt bảo vệ [S17]: chặn tái sinh fc_lang = vi và loại bỏ tuyệt đối mọi khóa _vi khi Restore
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB7. Mở Sổ tay (showNotebook) -> Công tắc 2 Soft-Pause nhường 100% API; đóng Sổ tay -> Auto-Resume chạy tiếp
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 1. Toàn vẹn 4 kho giáo trình (54 bậc / 486 chuyên đề) > 1.1. Phủ đủ 9 cấp EN x 3 bậc = 27 bậc / 270 chuyên đề & 9 cấp ZH x 3 bậc = 27 bậc / 216 chuyên đề, 0 trùng ID
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 1. Toàn vẹn 4 kho giáo trình (54 bậc / 486 chuyên đề) > 1.2. getContentTierOptions hỗ trợ cả đơn cấp lẫn Multi-select nhiều cấp độ
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 2. Động cơ grammarSyllabusEngine (Shuffle-Bag, Pinned Multi-Angle & Đa game) > 2.1. Chế độ Auto đi trọn 100% chuyên đề không lặp, kích hoạt Boundary Anti-Repeat và xoay đủ 4 dạng câu
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 2. Động cơ grammarSyllabusEngine (Shuffle-Bag, Pinned Multi-Angle & Đa game) > 2.2. Chế độ Pinned Multi-Angle giữ cố định 1 chuyên đề & xoay đủ 5 góc độ x 8 bối cảnh đời sống
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 2. Động cơ grammarSyllabusEngine (Shuffle-Bag, Pinned Multi-Angle & Đa game) > 2.3. buildSyllabusPromptBlock nhúng đủ Tường lửa Lớp 1, Open-Cloze Địa Ngục và hỗ trợ đa game
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 3. Tường lửa Sư phạm Lớp 1 (aiFactoryPrompts) & Lớp 3 (examLanguageGuard 0ms) > 3.1. aiFactoryPrompts (Ver 1.3) nhúng đầy đủ Blind-Hint Self-Check, Casing Parity & Giải thích 3 bước cho EN/ZH
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 3. Tường lửa Sư phạm Lớp 1 (aiFactoryPrompts) & Lớp 3 (examLanguageGuard 0ms) > 3.2. Casing Parity Auto-Sync đồng bộ viết hoa đầu câu & hạ thường giữa câu (bảo vệ danh từ riêng)
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 3. Tường lửa Sư phạm Lớp 1 (aiFactoryPrompts) & Lớp 3 (examLanguageGuard 0ms) > 3.3. Hard Synonym Collision Guard lọc và chặn tuyệt đối cặp đồng nghĩa EN/ZH
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 3. Tường lửa Sư phạm Lớp 1 (aiFactoryPrompts) & Lớp 3 (examLanguageGuard 0ms) > 3.4. Post-hoc Rationalization Detector & Typing Guard chặn giải thích bào chữa, Ø và dấu câu rìa
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 4. Tường lửa Sư phạm Lớp 4 trên aiMask (Mock 0 Token) > 4.1. aiMask gửi đủ Tường lửa Lớp 4 + Hell Mode, lọc đồng nghĩa & đồng bộ Casing Parity ở Gatekeeper 0ms
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 4. Tường lửa Sư phạm Lớp 4 trên aiMask (Mock 0 Token) > 4.2. aiMask Gatekeeper đánh rớt ngay (trả null) câu có giải thích bào chữa hoặc targetWord chứa Ø
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 5. Luật Số lượt thử maxAttempts (2 / 2 / 1) & Metadata Giáo trình (fillBlankUtils) > 5.1. resolveFillBlankConfig trả đúng maxAttempts (easy=2, hard=2, hell=1) & bảo toàn cấu hình khi Resume
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 5. Luật Số lượt thử maxAttempts (2 / 2 / 1) & Metadata Giáo trình (fillBlankUtils) > 5.2. Bảo toàn metadata chuyên đề & ghi grammarLabel + Tier vào cột grammar_type Excel và thẻ lỗi sai
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 6. Khóa cứng 3 lỗi thực tế report2.md (Chấm dấu ', Cực tính & Nhiễu vượt cấp) > 6.1. Lỗi #1: evaluateFillBlankAnswer phân biệt chặt dấu nháy đơn ('), hỗ trợ nháy cong iOS/Mac & trả cờ apostropheMismatch
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 6. Khóa cứng 3 lỗi thực tế report2.md (Chấm dấu ', Cực tính & Nhiễu vượt cấp) > 6.2. Lỗi #2: Polarity Collision Guard (0ms) chặn cặp khẳng–phủ định thiếu mỏ neo (He [___] a nurse.) nhưng cho PASS câu 2 vế tương phản
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 6. Khóa cứng 3 lỗi thực tế report2.md (Chấm dấu ', Cực tính & Nhiễu vượt cấp) > 6.3. Lỗi #3: Over-Level Distractor Morphology Guard (0ms) chặn opened/opens/swam/doesn't ở Lớp 1–3, bảo toàn en2_l_possessive_s & en1_l_how_many
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 7. Khóa cứng report2.md Đợt 2 (Zero Cross-Language Leakage, Valid-Phrase Guard & History Sanitizer) > 7.1. Cô lập đường ống ngôn ngữ tuyệt đối EN / ZH (0 chữ Hán trong prompt EN, 0 ví dụ EN trong prompt ZH) & diệt 3 xung đột nội bộ fill_blank
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 7. Khóa cứng report2.md Đợt 2 (Zero Cross-Language Leakage, Valid-Phrase Guard & History Sanitizer) > 7.2. Valid-Phrase Distractor Guard (0ms) & False Grammar Claim Detector chặn in here / different to / Will-Do
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 7. Khóa cứng report2.md Đợt 2 (Zero Cross-Language Leakage, Valid-Phrase Guard & History Sanitizer) > 7.3. History Sanitizer (buildHistoryPrompt): bảo toàn dấu ', diệt rác aren/don, khử trùng 3 bản sao & kẹp trần 20 mục
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 8. Phase 0A — Multi-Select Low / Middle / High (Array Armor, Interleaving Max-2, Cách ly Sư phạm & Pinned Guard) > 8.1. Array Armor chính tắc (normalizeContentTiers & buildTierSignature): đủ 7 trạng thái xác định, khử trùng & fallback an toàn
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 8. Phase 0A — Multi-Select Low / Middle / High (Array Armor, Interleaving Max-2, Cách ly Sư phạm & Pinned Guard) > 8.2. Tích Đề-các Levels[] × ContentTiers[] & nhãn optgroup 4 trạng thái (EN & ZH)
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 8. Phase 0A — Multi-Select Low / Middle / High (Array Armor, Interleaving Max-2, Cách ly Sư phạm & Pinned Guard) > 8.3. Stratified Deficit-Aware Interleaved Shuffle-Bag: phủ 100% không lặp, khóa cứng Max-2, Boundary Anti-Repeat & bucket đối xứng
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 8. Phase 0A — Multi-Select Low / Middle / High (Array Armor, Interleaving Max-2, Cách ly Sư phạm & Pinned Guard) > 8.4. Cách ly Sư phạm tuyệt đối trên từng ô gốc khi trộn Multi-Level × Multi-Tier (en_level_2 Low + en_level_5 High)
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 8. Phase 0A — Multi-Select Low / Middle / High (Array Armor, Interleaving Max-2, Cách ly Sư phạm & Pinned Guard) > 8.5. Pinned Guard (reconcileGrammarFocus): giữ ghim khi tích thêm bậc, tự trả 'auto' khi bỏ tích bậc chứa chuyên đề ghim
+ ✓ tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 8. Phase 0A — Multi-Select Low / Middle / High (Array Armor, Interleaving Max-2, Cách ly Sư phạm & Pinned Guard) > 8.6. Tương thích ngược Resume contentTier -> contentTiers[], ưu tiên question.level khi Harvest & formatFillBlankTierBadge HUD 1 dòng
+ ✓ tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB8. Tự động tắt Công tắc 2 & hủy request 0ms khi đổi lang, dataMode, currentLevel, viewMode hoặc xóa sạch API Key
  ✓ tests/unit/crossGameAdapter.test.js > Suite 1: CrossGameAdapter — Biến hình Kho sentence (FillBlank, SpotMistake, Scramble, Quiz Câu) > 1.1 FillBlank chuẩn & Địa Ngục (openClozeSafeOnly) đồng bộ 1:1 countAvailable <-> adaptFromBank
  ✓ tests/unit/crossGameAdapter.test.js > Suite 1: CrossGameAdapter — Biến hình Kho sentence (FillBlank, SpotMistake, Scramble, Quiz Câu) > 1.2 SpotMistake biến hình từ FillBlank: bóc ngoặc Open-Cloze (E1) & Casing Parity đầu câu (E3)
  ✓ tests/unit/crossGameAdapter.test.js > Suite 1: CrossGameAdapter — Biến hình Kho sentence (FillBlank, SpotMistake, Scramble, Quiz Câu) > 1.3 Scramble biến hình từ câu Địa Ngục: bóc ngoặc "went (go)" (D4/E2) & xuất parts[] + noiseWords (N1)
@@ -201,6 +208,40 @@ stdout | tests/unit/questionBankPhase1.test.js > Suite 6 — Tích hợp End-to-
  ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 6. useDeckCycleTracker.js & quizPayloadNormalizer.js (Deck Cycle & Anti-Cheat) > advanceDeckCycleState chặn tuyệt đối 3 lớp (RetryBag 30% · _isRescued · ai_pure) và hỗ trợ đa cặp Match
  ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 6. useDeckCycleTracker.js & quizPayloadNormalizer.js (Deck Cycle & Anti-Cheat) > createInitialCycleProgress khôi phục an toàn savedCycle và tự mở vòng mới khi bộ thẻ bị thu gọn
  ✓ tests/unit/wave4Pure.test.js > Sóng 4A + 4B + Quiz Deck Cycle — Bộ Kiểm định Pure JS (0ms · 0 Token) > 6. useDeckCycleTracker.js & quizPayloadNormalizer.js (Deck Cycle & Anti-Cheat) > normalizeExamQuizPayload bảo toàn _fromRetryBag và appendCardToDeckEndSafe đẩy thẻ thoát ngang về cuối deck an toàn
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 1. Toàn vẹn Nạp Module (Zero Load/Import Errors) > phát hiện được toàn bộ tệp trong src/engines/** (kể cả offline/, ai/, factory/) và nạp 100% không lỗi
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 2. IoeDataEngine / Pedagogy Matrix (Multi-select Array Armor) > xử lý an toàn Mảng nhiều cấp độ, Mảng rỗng, Chuỗi đơn và null/undefined
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 3. ExamProfiles — Sinh Blueprint cho toàn bộ bộ đề chuẩn > sinh Blueprint hợp lệ cho mọi profile (IOE, HSK, IELTS — Std & Mini) với cả chuỗi và mảng Level
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 4. GameAlgoEngine & FallbackDataEngine (Offline Resilience) > FallbackDataEngine có dữ liệu dự phòng hợp lệ nếu được khai báo
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 4. GameAlgoEngine & FallbackDataEngine (Offline Resilience) > GameAlgoEngine / GameOfflineEngine vận hành ổn định không crash trên bộ thẻ EN & ZH
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 5. QueueEngine — Khởi tạo & Hủy sạch không rò rỉ > createQueueCoordinator khởi tạo, nạp thử và destroy() an toàn 1218ms
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity > 6.1 xử lý chuẩn xác trọn bộ 7 ca biên ngôn ngữ Việt/CJK trong splitVocabMeanings
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity > 6.2 phân tầng Two-Tier Same-Arity (1-vs-1 & 2-vs-2) và giữ nguyên c.definition gốc
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity > 6.3 Trạm gác Meaning-Atom cấm trùng nghĩa đơn với đáp án đúng & ưu tiên lọc mềm giữa các nhiễu
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity > 6.4 xử lý an toàn Mixed-Arity Fallback & bảo vệ nguyên vẹn nhánh Câu Văn
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 6. splitVocabMeanings (7 Ca Biên) & OptionsEngine Two-Tier Same-Arity > 6.5 Vỏ Facade gameOfflineEngine.js (Ver 2.0) bảo toàn 100% 9 exports gốc
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 7. Kiến trúc Deck-First Fallback & Cầu nối RAM Mirror 0ms (Ver 2.0) > 7.1 cách ly Deck-First 100% trên bộ thẻ đủ dùng & hóa giải bẫy needed + 4
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 7. Kiến trúc Deck-First Fallback & Cầu nối RAM Mirror 0ms (Ver 2.0) > 7.2 cứu hộ RAM Mirror cho Sổ tay siêu nhỏ (2 thẻ) theo Chốt 2.1 & chống Homograph Self-Distraction
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 7. Kiến trúc Deck-First Fallback & Cầu nối RAM Mirror 0ms (Ver 2.0) > 7.3 resolveEnrichedAnchorCard bù metadata Sổ tay bất biến, inferDeckLevelSet & OddOneOut Deck-First
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 7. Kiến trúc Deck-First Fallback & Cầu nối RAM Mirror 0ms (Ver 2.0) > 7.4 Dual-Signature O(9) phát hiện cả mutate tại chỗ & giữ Pure Read-Only (0 ghi ngược RAM Mirror)
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 8. Giải phẫu GameAiEngine & AiFactoryEngine (Ver 2.0) + Same-Arity / hardMode / args[8] > 8.1 bảo toàn 100% hợp đồng Facade của GameAiEngine (Ver 2.0) & AiFactoryEngine (Ver 2.0)
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 8. Giải phẫu GameAiEngine & AiFactoryEngine (Ver 2.0) + Same-Arity / hardMode / args[8] > 8.2 aiLanguageGuard.js: nhận diện 4 tầng, tường lửa 2 chiều EN/ZH/VI & đo hình thái/dấu câu
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 8. Giải phẫu GameAiEngine & AiFactoryEngine (Ver 2.0) + Same-Arity / hardMode / args[8] > 8.3 aiFactoryPrompts & aiFactorySchemas: khóa Same-Arity, chống đồng nghĩa 2 chiều, ±25% & hardMode
+ ✓ tests/unit/engines.test.js > Tầng Engines — Kiểm định Toàn diện src/engines/** > 8. Giải phẫu GameAiEngine & AiFactoryEngine (Ver 2.0) + Same-Arity / hardMode / args[8] > 8.4 vá trọn bẫy args[8] trên named export forgeContext & truyền hardMode xuống _executeForgeCall
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > phân loại compact_vocab và bảo vệ nét chữ Hán ngắn (顾客) trên Mobile & Desktop
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > bảo vệ cỡ chữ Hán ở đáp án khi bật Chế độ Đảo ngược (isReverse = true)
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > nhận diện đúng vocab_extended cho từ vựng 2 nghĩa dài (29–55 ký tự)
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > nhận diện sentence_medium và bật isLandscapeSingleCol khi đáp án vượt 48 ký tự
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > chuyển lưới 1 cột trên Tablet dọc (lg:grid-cols-2) cho sentence_long 81–125 ký tự
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > ép 1 cột xuyên suốt mọi thiết bị (grid-cols-1) cho câu siêu dài > 125 ký tự
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > khóa sàn đọc tối thiểu >= 13px (0.8125rem) ngay cả khi settings cực nhỏ
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > căn trên (items-start) khi isChecking=true và căn giữa câu hỏi khi gameMode=listen
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > trả về bảng màu Tailwind tĩnh hợp lệ và fallback an toàn về blue
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > chuẩn hóa khóa Sổ tay đồng nhất giữa Unicode NFD và NFC
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > định dạng mượt bộ đếm ngược thập phân và kẹp số âm về 0.0s
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > kiểm tra hasWrongIndex tương thích cả Set, Array lẫn null/undefined
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > chuẩn hóa timeLimit theo danh sách VALID_TIME_LIMITS
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > định dạng nhãn Level chuẩn hóa cả chuỗi đơn lẫn Multi-Select Array Armor
+ ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > lưu và đọc lại cấu hình Quiz an toàn qua safeLocalStorageSet / safeJsonParse
  ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 1. Kho Master Lai (safeLocalStorageSet & safeJsonParse) > định tuyến khóa fc_master_data_* vào RAM Mirror 0ms và KHÔNG ghi rác vào localStorage
  ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 1. Kho Master Lai (safeLocalStorageSet & safeJsonParse) > tự động parse chuỗi JSON hợp lệ cho fc_master_data_* và từ chối dữ liệu lỗi (Array, JSON gãy, Date, số)
  ✓ tests/unit/helpers.test.js > Tầng 2 — src/utils/helpers.js (Ver 1.3) & db.js (Ver 1.1) Unit Test Suite > 1. Kho Master Lai (safeLocalStorageSet & safeJsonParse) > dọn sạch khóa thừa cũ trên localStorage khi cập nhật kho Master Data mới
@@ -309,33 +350,14 @@ stdout | tests/unit/fallbackAndAiPipeline.test.js > Nhóm 5: Băng đạn AI Tin
  ✓ tests/unit/fallbackAndAiPipeline.test.js > Nhóm 5: Băng đạn AI Tinh khiết, Cứu hộ 2 Tầng FillBlank & Facade GameAlgoEngine > 5.2. fetchFillBlankTask (ai_pure) chặn RetryBag _isRescued và ném lỗi khi thiếu Key (không nhét Fallback)
  ✓ tests/unit/fallbackAndAiPipeline.test.js > Nhóm 5: Băng đạn AI Tinh khiết, Cứu hộ 2 Tầng FillBlank & Facade GameAlgoEngine > 5.3. getJitFallbackFillQuestion ưu tiên Bộ thẻ người dùng (_rescueSource="deck") trước Kho cứu hộ ("fallback_bank")
  ✓ tests/unit/fallbackAndAiPipeline.test.js > Nhóm 5: Băng đạn AI Tinh khiết, Cứu hộ 2 Tầng FillBlank & Facade GameAlgoEngine > 5.4. GameAlgoEngine (Ver 2.1) chuyển tiếp đủ 7 tham số ai_mask (card) & 9 tham số ai_generateOptions (hardMode)
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > phân loại compact_vocab và bảo vệ nét chữ Hán ngắn (顾客) trên Mobile & Desktop
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > bảo vệ cỡ chữ Hán ở đáp án khi bật Chế độ Đảo ngược (isReverse = true)
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > nhận diện đúng vocab_extended cho từ vựng 2 nghĩa dài (29–55 ký tự)
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > nhận diện sentence_medium và bật isLandscapeSingleCol khi đáp án vượt 48 ký tự
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > chuyển lưới 1 cột trên Tablet dọc (lg:grid-cols-2) cho sentence_long 81–125 ký tự
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > ép 1 cột xuyên suốt mọi thiết bị (grid-cols-1) cho câu siêu dài > 125 ký tự
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > khóa sàn đọc tối thiểu >= 13px (0.8125rem) ngay cả khi settings cực nhỏ
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Động cơ bố cục đa thiết bị computeQuizLayoutDensity > căn trên (items-start) khi isChecking=true và căn giữa câu hỏi khi gameMode=listen
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > trả về bảng màu Tailwind tĩnh hợp lệ và fallback an toàn về blue
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > chuẩn hóa khóa Sổ tay đồng nhất giữa Unicode NFD và NFC
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > định dạng mượt bộ đếm ngược thập phân và kẹp số âm về 0.0s
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > kiểm tra hasWrongIndex tương thích cả Set, Array lẫn null/undefined
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > chuẩn hóa timeLimit theo danh sách VALID_TIME_LIMITS
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > định dạng nhãn Level chuẩn hóa cả chuỗi đơn lẫn Multi-Select Array Armor
- ✓ tests/unit/quizUiLayout.test.js > quizUiHelpers — Tiện ích Pure JS, Unicode NFC & Cấu hình > lưu và đọc lại cấu hình Quiz an toàn qua safeLocalStorageSet / safeJsonParse
 
- Test Files  9 passed (9)
-      Tests  179 passed (179)
-   Start at  23:13:28
-   Duration  22.76s (transform 1.81s, setup 0ms, collect 5.05s, tests 2.46s, environment 46.80s, prepare 3.78s)
+ Test Files  10 passed (10)
+      Tests  205 passed (205)
+   Start at  16:37:42
+   Duration  8.95s (transform 3.36s, setup 0ms, collect 11.01s, tests 3.63s, environment 21.16s, prepare 2.70s)
 
 
 [STDERR]
-stderr | tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 4. Tường lửa Sư phạm Lớp 4 trên aiMask (Mock 0 Token) > 4.2. aiMask Gatekeeper đánh rớt ngay (trả null) câu có giải thích bào chữa hoặc targetWord chứa Ø
-[Gatekeeper:ai_mask] Loại bỏ câu đa nghiệm có lời giải thích bào chữa.
-[Gatekeeper:ai_mask] Câu đục lỗ thiếu [__________] hoặc targetWord không hợp lệ: We must discuss [__________] the issue. Ø
-
 stderr | tests/unit/aiEnrichWorker.test.js > Suite B — src/hooks/useAiLogic.js (Ver 1.5): Kiểm thử Tự động Kịch bản 1 ➔ 8 (V6.0) > KB3. Trần hủy cứng 20s (không cắt ở 15s), bỏ qua thẻ nghẽn ở V1 sang thẻ tiếp theo, hết vòng tự sang V2 thử lại thành công
 [Enrich All V1] Bỏ qua tạm thẻ "hang2" (Timeout > 20s) — sẽ thử lại ở vòng sau.
 
@@ -357,6 +379,10 @@ stderr | tests/unit/questionBankPhase1.test.js > Suite 6 — Tích hợp End-to-
 stderr | tests/unit/questionBankPhase1.test.js > Suite 6 — Tích hợp End-to-End 0 Token: executeHydrateQuestion & hydratePassageFlow > 6.3 hydratePassageFlow khi gặp Tổ Kén trùng lặp sẽ ném [Duplicate Detected] & tự xóa _passageLocks chống Poisoned Cache (E10)
 [ExamEngine] Passage Cocoon break failed for grp_poison: [Duplicate Detected] Tổ kén Đọc Hiểu trùng lặp (exact). Ép AI đúc lại.
 
+stderr | tests/unit/grammarSyllabus.test.js > Bộ Kiểm định Giáo trình 486 Chuyên đề, Tường lửa Sư phạm 4 Lớp, Luật 2/2/1 & Multi-Select > 4. Tường lửa Sư phạm Lớp 4 trên aiMask (Mock 0 Token) > 4.2. aiMask Gatekeeper đánh rớt ngay (trả null) câu có giải thích bào chữa hoặc targetWord chứa Ø
+[Gatekeeper:ai_mask] Loại bỏ câu đa nghiệm có lời giải thích bào chữa.
+[Gatekeeper:ai_mask] Câu đục lỗ thiếu [__________] hoặc targetWord không hợp lệ: We must discuss [__________] the issue. Ø
+
 stderr | tests/unit/crossGameAdapter.test.js > Suite 6: fetchFillBlankTask — Hybrid Waterfall 3 Tầng (bank_hybrid) & Chống dội D1 > 6.4 Tầng 3 Graceful Degradation (lỗi mạng/thiếu Key -> hạ cấp mượt sang LRP) & removeAndBlacklist xóa vĩnh viễn
 [fillBlankTaskFactory] bank_hybrid Tầng 2 AI lỗi -> hạ cấp mượt Tầng 3 LRP: 429 Rate Limit / Network Offline
 
@@ -365,61 +391,23 @@ stderr | tests/unit/fallbackAndAiPipeline.test.js > Nhóm 5: Băng đạn AI Tin
 
 
 
-=== [4/5 PLAYWRIGHT E2E] (npx playwright test) | EXIT: 1 ===
+=== [4/5 PLAYWRIGHT E2E] (npx playwright test) | EXIT: 0 ===
 
 Running 8 tests using 1 worker
 
-  ✘  1 [chromium] › tests\e2e\ai_enrich.spec.js:452:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 1: Hiển thị 2 công tắc AI gọn đẹp trên Desktop & Mobile, không tràn viền, click không lật thẻ & 0 lỗi Runtime (1.0m)
-  ✓  2 [chromium] › tests\e2e\ai_enrich.spec.js:507:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 2: Công tắc 2 chạy ngầm độc lập khi chuyển Thẻ 1 -> Thẻ 5, đơn luồng, làm nguội >= 1.4s & Standby 0% CPU (21.6s)
-  ✓  3 [chromium] › tests\e2e\ai_enrich.spec.js:559:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 3: Mở Sổ tay (NotebookModal) -> Công tắc 2 Soft-Pause (0 request mới); đóng Sổ tay -> Auto-Resume hoàn tất 4/4 (17.6s)
-  ✓  4 [chromium] › tests\e2e\ai_enrich.spec.js:609:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 4: Vòng lặp Vô hạn (V1 -> V2) bỏ qua thẻ lỗi 500 ở V1, sang V2 thử lại đạt Đủ 3/3 & Auto-Stop 0ms khi rời tab Learn (16.4s)
-  ✓  5 [chromium] › tests\e2e\smoke.spec.js:579:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 1. Khởi động App, hiển thị thẻ học 3D, lật thẻ, chuyển thẻ và giữ 0 lỗi Runtime (12.6s)
-  ✓  6 [chromium] › tests\e2e\smoke.spec.js:633:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 2. Chuyển đổi Từ Vựng <-> Câu Văn và EN <-> ZH tách bạch 100%, giữ nguyên sau F5 & localStorage < 2MB (19.2s)
-  ✓  7 [chromium] › tests\e2e\smoke.spec.js:726:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 3. Quét mở/đóng các Modals chính (Settings, API Key, AI Chat, Link Manager, Notebook) không crash (15.4s)
-  ✓  8 [chromium] › tests\e2e\smoke.spec.js:774:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 4. Chuyển sang tab Game, kiểm tra sảnh Mini-Games & mở thử ván chơi Offline không vỡ Props (12.9s)
+  ✓  1 [chromium] › tests\e2e\ai_enrich.spec.js:452:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 1: Hiển thị 2 công tắc AI gọn đẹp trên Desktop & Mobile, không tràn viền, click không lật thẻ & 0 lỗi Runtime (37.8s)
+  ✓  2 [chromium] › tests\e2e\ai_enrich.spec.js:507:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 2: Công tắc 2 chạy ngầm độc lập khi chuyển Thẻ 1 -> Thẻ 5, đơn luồng, làm nguội >= 1.4s & Standby 0% CPU (16.5s)
+  ✓  3 [chromium] › tests\e2e\ai_enrich.spec.js:559:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 3: Mở Sổ tay (NotebookModal) -> Công tắc 2 Soft-Pause (0 request mới); đóng Sổ tay -> Auto-Resume hoàn tất 4/4 (16.2s)
+  ✓  4 [chromium] › tests\e2e\ai_enrich.spec.js:609:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 4: Vòng lặp Vô hạn (V1 -> V2) bỏ qua thẻ lỗi 500 ở V1, sang V2 thử lại đạt Đủ 3/3 & Auto-Stop 0ms khi rời tab Learn (15.2s)
+  ✓  5 [chromium] › tests\e2e\smoke.spec.js:579:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 1. Khởi động App, hiển thị thẻ học 3D, lật thẻ, chuyển thẻ và giữ 0 lỗi Runtime (8.1s)
+  ✓  6 [chromium] › tests\e2e\smoke.spec.js:633:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 2. Chuyển đổi Từ Vựng <-> Câu Văn và EN <-> ZH tách bạch 100%, giữ nguyên sau F5 & localStorage < 2MB (15.2s)
+  ✓  7 [chromium] › tests\e2e\smoke.spec.js:726:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 3. Quét mở/đóng các Modals chính (Settings, API Key, AI Chat, Link Manager, Notebook) không crash (12.2s)
+  ✓  8 [chromium] › tests\e2e\smoke.spec.js:774:3 › Flashcard 3D — E2E Smoke Test Suite (Zero-Crash Verification) › 4. Chuyển sang tab Game, kiểm tra sảnh Mini-Games & mở thử ván chơi Offline không vỡ Props (9.8s)
 
-
-  1) [chromium] › tests\e2e\ai_enrich.spec.js:452:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 1: Hiển thị 2 công tắc AI gọn đẹp trên Desktop & Mobile, không tràn viền, click không lật thẻ & 0 lỗi Runtime 
-
-    Test timeout of 60000ms exceeded.
-
-    TimeoutError: page.goto: Timeout 60000ms exceeded.
-    Call log:
-      - navigating to "http://localhost:3000/", waiting until "domcontentloaded"
-
-
-      370 |  */
-      371 | async function openAppAndWaitReady(page, firstTerm) {
-    > 372 |   await page.goto('/', { waitUntil: 'domcontentloaded', timeout: 60000 });
-          |              ^
-      373 |   await expect(page.getByText(firstTerm, { exact: false }).first()).toBeVisible({
-      374 |     timeout: 25000
-      375 |   });
-        at openAppAndWaitReady (E:\Lap_Trinh\HocTot\tests\e2e\ai_enrich.spec.js:372:14)
-        at E:\Lap_Trinh\HocTot\tests\e2e\ai_enrich.spec.js:463:11
-
-    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
-    test-results\ai_enrich-E2E-—-Chế-độ-Làm-80596-không-lật-thẻ-0-lỗi-Runtime-chromium\test-failed-1.png
-    ────────────────────────────────────────────────────────────────────────────────────────────────
-
-    Error Context: test-results\ai_enrich-E2E-—-Chế-độ-Làm-80596-không-lật-thẻ-0-lỗi-Runtime-chromium\error-context.md
-
-    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
-    test-results\ai_enrich-E2E-—-Chế-độ-Làm-80596-không-lật-thẻ-0-lỗi-Runtime-chromium\trace.zip
-    Usage:
-
-        npx playwright show-trace test-results\ai_enrich-E2E-—-Chế-độ-Làm-80596-không-lật-thẻ-0-lỗi-Runtime-chromium\trace.zip
-
-    ────────────────────────────────────────────────────────────────────────────────────────────────
-
-  1 failed
-    [chromium] › tests\e2e\ai_enrich.spec.js:452:3 › E2E — Chế độ Làm giàu Ngầm Vòng lặp Vô hạn (V6.0 — 0 Token thật) › Test 1: Hiển thị 2 công tắc AI gọn đẹp trên Desktop & Mobile, không tràn viền, click không lật thẻ & 0 lỗi Runtime 
-  7 passed (3.6m)
+  8 passed (2.4m)
 
 [STDERR]
-(node:16844) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
-(Use `node --trace-warnings ...` to show where the warning was created)
-(node:14696) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(node:4116) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
 (Use `node --trace-warnings ...` to show where the warning was created)
 
 
@@ -445,11 +433,11 @@ default                                            variable  src/components/layo
 default                                            variable  src/components/modals/AiChatModal.jsx:1145:16              
 default                                            variable  src/components/modals/AiConfigModal.jsx:238:16             
 default                                            variable  src/components/modals/ApiKeyModal.jsx:1028:16              
-default                                            variable  src/components/modals/ExamPoolManagerModal.jsx:397:16      
+default                                            variable  src/components/modals/ExamPoolManagerModal.jsx:1285:16     
 default                                            variable  src/components/modals/HanziWriterModal.jsx:330:16          
 default                                                      src/components/modals/HelperModals.jsx:279:16              
 default                                            variable  src/components/modals/HelpModal.jsx:287:16                 
-default                                            variable  src/components/modals/LinkManagerModal.jsx:719:16          
+default                                            variable  src/components/modals/LinkManagerModal.jsx:798:16          
 default                                            variable  src/components/modals/ManualInputModal.jsx:814:16          
 default                                            variable  src/components/modals/NotebookModal.jsx:574:16             
 default                                                      src/components/modals/ProgressModals.jsx:240:16            
@@ -536,8 +524,8 @@ Block6_3_useDataIO                                           src/hooks/useDataIO
 default                                            variable  src/hooks/useDataIO.js:891:16                              
 Block6_7_useExamLogic                                        src/hooks/useExamLogic.js:1018:14                          
 default                                            variable  src/hooks/useExamLogic.js:1026:16                          
-Block6_8_useExamPoolLogic                                    src/hooks/useExamPoolLogic.js:735:14                       
-default                                            variable  src/hooks/useExamPoolLogic.js:742:16                       
+Block6_8_useExamPoolLogic                                    src/hooks/useExamPoolLogic.js:1119:14                      
+default                                            variable  src/hooks/useExamPoolLogic.js:1126:16                      
 Block6_5_useStudyProgress                                    src/hooks/useStudyProgress.js:1482:14                      
 default                                            variable  src/hooks/useStudyProgress.js:1490:16                      
 resolveBgVoicePreset                                         src/services/backgroundAudioEngine.js:59:3                 

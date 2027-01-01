@@ -1,8 +1,8 @@
 # BÁO CÁO RADAR RÀ SOÁT TOÀN ỨNG DỤNG FLASHCARD-3D
 
-* **Thời điểm quét:** 31/12/2026 - 23:13:13
-* **Phạm vi quét:** `190` tệp mã nguồn trong `src/`
-* **Thời gian thực thi:** `622 ms`
+* **Thời điểm quét:** 01/01/2027 - 16:37:37
+* **Phạm vi quét:** `194` tệp mã nguồn trong `src/`
+* **Thời gian thực thi:** `434 ms`
 
 ---
 
@@ -29,7 +29,7 @@ Các khóa dưới đây chưa có trong danh mục chuẩn `CANONICAL_FC_KEYS` 
 | `fc_ai_memory_vi` | 1 | `src/hooks/useCoreState.js:657` |
 | `fc_aichat_size` | 2 | `src/components/modals/AiChatModal.jsx:387`, `src/components/modals/AiChatModal.jsx:541` |
 | `fc_api_cooldowns` | 4 | `src/components/modals/ApiKeyModal.jsx:102`, `src/services/gemini/apiLockQueue.js:267`, `src/services/gemini/apiLockQueue.js:285` |
-| `fc_apikey_sheet_url` | 4 | `src/components/modals/LinkManagerModal.jsx:381`, `src/config/constants.js:16`, `src/hooks/useCoreState.js:448` |
+| `fc_apikey_sheet_url` | 4 | `src/components/modals/LinkManagerModal.jsx:467`, `src/config/constants.js:16`, `src/hooks/useCoreState.js:448` |
 | `fc_cards` | 1 | `src/config/constants.js:10` |
 | `fc_current_lang` | 1 | `src/config/constants.js:18` |
 | `fc_current_level_vi` | 1 | `src/hooks/useCoreState.js:653` |
@@ -43,8 +43,8 @@ Các khóa dưới đây chưa có trong danh mục chuẩn `CANONICAL_FC_KEYS` 
 | `fc_global_retry_bag_vi` | 1 | `src/hooks/useCoreState.js:675` |
 | `fc_imagequiz_config` | 2 | `src/features/games/ImageQuizUI.jsx:247`, `src/features/games/ImageQuizUI.jsx:285` |
 | `fc_incorrect_list_vi` | 1 | `src/hooks/useCoreState.js:673` |
-| `fc_instant_dedup_en` | 1 | `src/engines/bank/instantDedupLedger.js:31` |
-| `fc_instant_dedup_zh` | 1 | `src/engines/bank/instantDedupLedger.js:32` |
+| `fc_instant_dedup_en` | 1 | `src/engines/bank/instantDedupLedger.js:33` |
+| `fc_instant_dedup_zh` | 1 | `src/engines/bank/instantDedupLedger.js:34` |
 | `fc_is_auto_cascade` | 3 | `src/components/modals/ApiKeyModal.jsx:323`, `src/components/modals/ApiKeyModal.jsx:497`, `src/services/geminiApi.js:156` |
 | `fc_is_premium_key` | 3 | `src/components/modals/ApiKeyModal.jsx:322`, `src/components/modals/ApiKeyModal.jsx:485`, `src/services/geminiApi.js:157` |
 | `fc_key_pointer` | 2 | `src/services/geminiApi.js:150`, `src/services/geminiApi.js:428` |

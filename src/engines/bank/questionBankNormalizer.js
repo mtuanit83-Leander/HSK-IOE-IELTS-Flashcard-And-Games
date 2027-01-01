@@ -1,16 +1,19 @@
 // ============================================================================
 // FILE: src/engines/bank/questionBankNormalizer.js
 // NGUỒN GỐC: Tầng 4 (Engines/Bank) — Phase 3 (Tách từ questionBankStore.js)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 01/01/2027 - 08:56 (GMT+7)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 01/01/2027 - 16:31 (GMT+7)
 // NHIỆM VỤ: Mô-đun Pure JS (0 State, 0 React, 0 DOM, 0 export default thừa ->
 //           Knip = 0) chuẩn hóa 3 Schema Kho Đề (`vocab`, `sentence`, `cocoon`)
 //           và hợp nhất bản ghi cho Thin Store `questionBankStore.js (Ver 1.2)`:
 //           1. Chuẩn hóa ngôn ngữ EN/ZH (`R06A = 0`), khóa lưu trữ 6 Kho Đề,
 //              bất biến cấp độ đơn `Item.single` & mảng truy vấn `levels[]`.
-//           2. Lossless Round-Trip (`P3-4`): tự dựng `words[4]` từ `[target,
-//              ...distractors]` cho `odd_one_out`/`pronunciation` và tách chuẩn
-//              `phonetics[4]` từ chuỗi `p0 | p1 | p2 | p3` khi nhập Excel.
+//           2. Lossless Round-Trip (`P3-4`) + Chốt D5/E5 (`Ver 1.1`):
+//              - Tự dựng `words[4]` từ `[target, ...distractors]` cho
+//                `odd_one_out`, và cho `pronunciation` CHỈ KHI không có
+//                `raw.options` & `phonetics.length < 4` (bản nhập Excel/Sheet
+//                kèm chuỗi `p0 | p1 | p2 | p3`), bảo toàn tuyệt đối nhánh
+//                `autoVault` (`words: []`) tránh lệch pha `words`/`phonetics`.
 //           3. Authoritative Override Merge (`P3-8`): cho phép nguồn quản trị
 //              (`sheet`/`excel` hoặc sửa cùng `id` phi-AI) ghi đè cập nhật nội
 //              dung lên bản ghi trùng `exactHash` mà vẫn bảo toàn `playCount`,
@@ -447,7 +450,8 @@ export const resolveTargetBankType = (rawItem, ctx) => {
 
 /**
  * Dựng bản ghi chuẩn cho Kho `vocab` (`fc_qbank_{en|zh}_vocab`) có hỗ trợ Lossless
- * Round-Trip cho `odd_one_out` & `pronunciation` (tự dựng `words[4]` & tách `phonetics[4]` qua `|`).
+ * Round-Trip cho `odd_one_out` & `pronunciation` (Excel/Sheet) đồng thời bảo toàn
+ * tuyệt đối nhánh `autoVault` (`words: []`) khi `raw.options` có sẵn `phonetics[4]` (D5/E5).
  * @param {Record<string, any>} raw
  * @param {Record<string, any>} ctx
  * @param {'en' | 'zh'} lang
@@ -483,13 +487,14 @@ export const buildVocabRecord = (raw, ctx, lang) => {
           ? lang
           : 'vi';
 
+  const hasRawOptions = Array.isArray(raw.options) && raw.options.length > 0;
   const { correctText, distractors: optDistractors } = splitMcqOptions(raw.options);
   let words = Array.isArray(raw.words)
     ? raw.words.map((w) => String(w || '').trim()).filter(Boolean)
     : [];
   let phonetics = Array.isArray(raw.phonetics)
     ? raw.phonetics.map((p) => String(p || '').trim())
-    : Array.isArray(raw.options) && subType === 'pronunciation'
+    : hasRawOptions && subType === 'pronunciation'
       ? raw.options.map((o) => String(o?.phonetic || o?.ipa || o?.pinyin || '').trim())
       : [];
 
@@ -513,10 +518,19 @@ export const buildVocabRecord = (raw, ctx, lang) => {
     3
   );
 
-  // Lossless Round-Trip P3-4: tự dựng words[4] cho odd_one_out / pronunciation khi nhập từ Excel
-  if (
-    (subType === 'odd_one_out' || subType === 'pronunciation') &&
+  // Lossless Round-Trip P3-4 + Chốt D5/E5:
+  // - `odd_one_out`: luôn tự dựng words[4] từ [target, ...distractors] khi nhập Excel.
+  // - `pronunciation`: CHỈ tự dựng words[4] khi không đến từ `raw.options` & chưa có
+  //   phonetics[4] (tức luồng Excel/Sheet có chuỗi `p0 | p1 | p2 | p3` căn theo [target, d1..d3]);
+  //   luồng `autoVault` từ AI (có `raw.options` nhưng không có `raw.words`) giữ nguyên `words: []`
+  //   để `CrossGameAdapter` đi vào nhánh an toàn tránh lệch pha phiên âm.
+  if (subType === 'odd_one_out' && words.length < 4 && distractors.length === 3) {
+    words = [target, ...distractors];
+  } else if (
+    subType === 'pronunciation' &&
+    !hasRawOptions &&
     words.length < 4 &&
+    phonetics.length < 4 &&
     distractors.length === 3
   ) {
     words = [target, ...distractors];
@@ -539,7 +553,7 @@ export const buildVocabRecord = (raw, ctx, lang) => {
   if (subType === 'odd_one_out' && words.length > 0) {
     canonicalForHash = [...words].map((w) => normalizeHashText(w)).filter(Boolean).sort().join('|');
   } else if (subType === 'pronunciation') {
-    if (Array.isArray(raw.options) && raw.options.length > 0) {
+    if (hasRawOptions) {
       canonicalForHash = raw.options
         .map((o) => normalizeHashText(typeof o === 'string' ? o : o?.text || ''))
         .filter(Boolean)

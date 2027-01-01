@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/engines/bank/questionBankExcelUtils.js
 // NGUỒN GỐC: Tầng 4 (Engines/Bank) — Phase 3 (Excel, Google Sheets/Drive & GitHub)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 01/01/2027 - 09:13 (GMT+7)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 01/01/2027 - 16:33 (GMT+7)
 // NHIỆM VỤ: Động cơ I/O cho 6 Kho Đề Chuẩn (`QuestionBankExcelUtils` — 1 named
 //           export duy nhất, 0 export default thừa -> Knip = 0, Cycle-free DAG
 //           Tầng 4 không import ngược Tầng 5 `hooks/dataio` P3-1):
@@ -10,9 +10,11 @@
 //              `!cols`) cho đủ 6 biến thể (EN/ZH x Vocab/Sentence/Cocoon) bằng
 //              helper tải Blob nội bộ trì hoãn `URL.revokeObjectURL` 1000ms.
 //           2. Smart Multi-Tab Parser: đọc mọi Tab `.xlsx`/`.xls`, CSV & JSON
-//              (GitHub Static `/banks/*.json`), kiểm định Magic Bytes ZIP `PK`
-//              và tích hợp **HTML Login Wall Detector (`P3-6`)** bắt trang đăng
-//              nhập Google Sheets/Drive chưa bật quyền xem công khai.
+//              (GitHub Static `/banks/*.json`), kiểm định Magic Bytes ZIP `PK`,
+//              hỗ trợ **Cross-Realm `ArrayBuffer` / `ArrayBufferView`** qua
+//              `toUint8ArraySafe` (`Ver 1.1` — an toàn tuyệt đối trên Browser,
+//              Iframe, Web Worker & Vitest/jsdom) và **HTML Login Wall Detector
+//              (`P3-6`)** bắt trang đăng nhập Google Sheets/Drive.
 //           3. Bộ chuẩn hóa 5 biến thể URL (`resolveRemoteBankUrl`): Google
 //              Sheets (`edit#gid` -> XLSX + hạ cấp GViz CSV), Google Sheets Pub
 //              (`2PACX`), Google Drive (`/file/d/` & `open?id=`), GitHub `/blob/`
@@ -35,7 +37,7 @@ import { InstantDedupLedger } from './instantDedupLedger.js';
 import { QuestionBankStore } from './questionBankStore.js';
 
 // ============================================================================
-// 1. HẰNG SỐ, HELPER LẤY XLSX & TẢI BLOB ĐỘC LẬP TẦNG 4 (SAFARI / IOS 1000ms)
+// 1. HẰNG SỐ, HELPER LẤY XLSX, CROSS-REALM BYTES & TẢI BLOB TẦNG 4 (1000ms)
 // ============================================================================
 
 const REMOTE_FETCH_TIMEOUT_MS = 15000;
@@ -58,6 +60,39 @@ const getXlsxLib = () => {
     return /** @type {any} */ (window).XLSX;
   }
   return null;
+};
+
+/**
+ * Nhận diện và chuyển đổi dữ liệu nhị phân (`ArrayBuffer` / `SharedArrayBuffer` /
+ * mọi `ArrayBufferView` như `Uint8Array`, `DataView`) an toàn xuyên Realm (Ver 1.1).
+ * - Trình duyệt bình thường (cùng realm): zero-copy O(1).
+ * - Cross-realm (Vitest/jsdom, Iframe, Web Worker): sao chép về `Uint8Array` chuẩn
+ *   của realm hiện tại để `TextDecoder`, `XLSX.read` và `Blob` không bao giờ lỗi.
+ * @param {any} input
+ * @returns {Uint8Array | null}
+ */
+const toUint8ArraySafe = (input) => {
+  if (!input || typeof input !== 'object') return null;
+
+  /** @type {Uint8Array | null} */
+  let view = null;
+  if (ArrayBuffer.isView(input)) {
+    view = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  } else {
+    const tag = Object.prototype.toString.call(input);
+    if (tag === '[object ArrayBuffer]' || tag === '[object SharedArrayBuffer]') {
+      view = new Uint8Array(input);
+    }
+  }
+
+  if (!view) return null;
+
+  if (!(view.buffer instanceof ArrayBuffer)) {
+    const localCopy = new Uint8Array(view.byteLength);
+    localCopy.set(view);
+    return localCopy;
+  }
+  return view;
 };
 
 /**
@@ -303,7 +338,11 @@ const isHtmlLoginOrErrorPage = (text) => {
  */
 const decodeUtf8Bytes = (bytes) => {
   if (typeof TextDecoder !== 'undefined') {
-    return new TextDecoder('utf-8').decode(bytes);
+    try {
+      return new TextDecoder('utf-8').decode(bytes);
+    } catch {
+      // Dự phòng nếu môi trường giới hạn cross-realm TextDecoder
+    }
   }
   let str = '';
   for (let i = 0; i < bytes.length; i += 1) {
@@ -346,7 +385,7 @@ const extractItemsFromWorkbook = (workbook, bankType, lang) => {
 /**
  * Phân tích dữ liệu thô (`ArrayBuffer` / `Uint8Array` / `string`) từ file nội bộ
  * hoặc URL từ xa (XLSX, XLS, CSV, JSON) thành danh sách bản ghi Kho Đề chuẩn.
- * Tự động phát hiện và báo lỗi tiếng Việt rõ ràng nếu gặp HTML Login Wall (P3-6).
+ * Hỗ trợ Cross-Realm qua `toUint8ArraySafe` (Ver 1.1) & HTML Login Wall Detector (P3-6).
  *
  * @param {ArrayBuffer | Uint8Array | string} input
  * @param {any} bankType
@@ -358,9 +397,9 @@ const parseBankBufferOrText = (input, bankType, lang) => {
   const safeLang = normalizeLang(lang);
   const xlsxLib = getXlsxLib();
 
-  // 1. Nhánh dữ liệu nhị phân (ArrayBuffer / Uint8Array)
-  if (input instanceof ArrayBuffer || input instanceof Uint8Array) {
-    const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  // 1. Nhánh dữ liệu nhị phân xuyên Realm (ArrayBuffer / Uint8Array / DataView)
+  const bytes = toUint8ArraySafe(input);
+  if (bytes) {
     if (bytes.length === 0) return [];
 
     if (isBinaryExcelBytes(bytes)) {
@@ -447,13 +486,15 @@ const buildStyledWorkbook = (columns, rows, colWidths, sheetName) => {
 };
 
 /**
- * Đọc nội dung nhị phân của đối tượng `File` / `Blob` (hỗ trợ cả jsdom & trình duyệt cũ).
+ * Đọc nội dung nhị phân của đối tượng `File` / `Blob` (an toàn Cross-Realm trên jsdom).
  * @param {File | Blob} file
- * @returns {Promise<ArrayBuffer>}
+ * @returns {Promise<Uint8Array>}
  */
-const readFileAsArrayBuffer = async (file) => {
+const readFileAsBytes = async (file) => {
   if (file && typeof file.arrayBuffer === 'function') {
-    return file.arrayBuffer();
+    const rawBuf = await file.arrayBuffer();
+    const bytes = toUint8ArraySafe(rawBuf);
+    if (bytes) return bytes;
   }
   return new Promise((resolve, reject) => {
     if (typeof FileReader === 'undefined') {
@@ -462,8 +503,9 @@ const readFileAsArrayBuffer = async (file) => {
     }
     const reader = new FileReader();
     reader.onload = () => {
-      if (reader.result instanceof ArrayBuffer) {
-        resolve(reader.result);
+      const bytes = toUint8ArraySafe(reader.result);
+      if (bytes) {
+        resolve(bytes);
       } else {
         reject(new Error('Không thể đọc dữ liệu nhị phân từ tệp.'));
       }
@@ -588,7 +630,7 @@ export const QuestionBankExcelUtils = {
     const xlsxLib = getXlsxLib();
     if (!xlsxLib) throw new Error('Thư viện xuất Excel (XLSX) chưa sẵn sàng.');
     const out = xlsxLib.write(workbook, { bookType: 'xlsx', type: 'array' });
-    return out instanceof Uint8Array ? out : new Uint8Array(out);
+    return toUint8ArraySafe(out) || new Uint8Array(out);
   },
 
   /**
@@ -670,8 +712,8 @@ export const QuestionBankExcelUtils = {
       InstantDedupLedger.ensureHydrated(safeLang)
     ]);
 
-    const buffer = await readFileAsArrayBuffer(file);
-    const parsedItems = parseBankBufferOrText(buffer, safeType, safeLang);
+    const bytes = await readFileAsBytes(file);
+    const parsedItems = parseBankBufferOrText(bytes, safeType, safeLang);
 
     if (options.replaceExisting && parsedItems.length > 0) {
       QuestionBankStore.clearBank(safeLang, safeType);
