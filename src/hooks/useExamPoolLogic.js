@@ -1,21 +1,24 @@
 // ============================================================================
 // FILE: src/hooks/useExamPoolLogic.js
-// NGUỒN GỐC: Tầng 5 (Hooks) — Phase 3 (Quản trị 6 Kho Đề, Sổ Đen & Kho Khảo thí)
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 01/01/2027 - 09:22 (GMT+7)
-// NHIỆM VỤ: "Thủ kho" thống nhất điều phối đồng thời:
-//           1. Toàn bộ 11/11 API Kho Khảo thí cũ (`fc_exam_pool`, `hybridRatio`,
-//              `userExamHistory`, `handleAutoHarvestToPool`, Thu mua từ Game,
-//              Nhập/Xuất Excel Kho cũ — Zero Breaking Changes với `AppContext`).
-//           2. Cầu nối quản trị 6 Kho Đề Chuẩn (`QuestionBankStore`), Sổ Đen
-//              Blacklist (`InstantDedupLedger`) & Excel/Sheets/GitHub I/O
-//              (`QuestionBankExcelUtils`) cho `ExamPoolManagerModal (Ver 1.1)`.
-//           3. Xuất hàm Pure JS `migrateLegacyExamPoolData(examPool)` (P3-7):
-//              quét 2 lượt gom chuẩn `ielts_reading_passage` + câu con cùng
-//              `passageGroup` thành `cocoon`, di cư sạch câu đơn sang `vocab` /
-//              `sentence` / `cocoon` (`source: 'legacy'`, bỏ `_vi`, Idempotent 100%).
-//           4. Lắng nghe sự kiện Web Standard `fc:qbank-updated` (P3-14, R06B=0)
-//              để tự đồng bộ tức thì khi `LinkManagerModal` nạp dữ liệu mới.
+// NGUỒN GỐC: Tầng 5 (Hooks — Vỏ Facade) — Phương án 2 (Hợp nhất Kho AI)
+// PHIÊN BẢN: Ver 2.0
+// NGÀY GIỜ NÂNG CẤP: 01/01/2027 - 22:08 (GMT+7)
+// NHIỆM VỤ: Vỏ Facade quản trị thống nhất Ngân hàng Đề thi (< 450 dòng, đóng
+//           nợ vượt trần 1.000 dòng) điều phối đồng thời:
+//           1. Bảo toàn 100% 11/11 API Kho Khảo thí cũ (`fc_exam_pool`,
+//              `hybridRatio`, `userExamHistory`, `handleAutoHarvestToPool`,
+//              Thu mua từ Mini-Game, Nhập/Xuất Excel Kho cũ).
+//           2. Re-export nguyên vẹn `migrateLegacyExamPoolData` và xuất thêm
+//              `migrateLegacyHarvestPoolData` từ `questionBankLegacyMigrator.js`
+//              (Zero Breaking Changes với Unit Tests & caller hiện hữu).
+//           3. Bổ sung 2 action mới phục vụ Phương án 2:
+//              - `handleExportBankAsFlashcards12Cols(lang, bankType)`: Xuất
+//                trực tiếp Kho Đề `vocab`/`sentence` sang Thẻ Flashcard 12 cột
+//                chuẩn Master File 9 Tabs qua `QuestionBankExcelUtils`.
+//              - `handleMigrateLegacyHarvestPool(aiHarvestPool)`: Di cư 1-chạm
+//                Kho AI Tự Sinh cũ (`fc_ai_harvest_pool`) sang 6 Kho Đề Chuẩn.
+//           4. Lắng nghe sự kiện chuẩn `fc:qbank-updated` (R06B = 0) đồng bộ
+//              tức thì giữa `LinkManagerModal` và `ExamPoolManagerModal`.
 // ============================================================================
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -25,39 +28,14 @@ import { FcDB } from '@/services/db';
 import { InstantDedupLedger } from '@/engines/bank/instantDedupLedger';
 import { QuestionBankStore } from '@/engines/bank/questionBankStore';
 import { QuestionBankExcelUtils } from '@/engines/bank/questionBankExcelUtils';
+import {
+  migrateLegacyExamPoolData,
+  migrateLegacyHarvestPoolData
+} from '@/engines/bank/questionBankLegacyMigrator';
+
+export { migrateLegacyExamPoolData, migrateLegacyHarvestPoolData };
 
 const QBANK_UPDATED_EVENT = 'fc:qbank-updated';
-const CJK_CHAR_REGEX = /[\u4e00-\u9fff]/g;
-
-/**
- * Chuẩn hóa ngôn ngữ hợp lệ (`'en'` hoặc `'zh'`, trả `null` nếu là `'vi'` cũ — [S17]).
- * @param {any} rawLang
- * @returns {'en' | 'zh' | null}
- */
-const normalizeSupportedLang = (rawLang) => {
-  const s = String(rawLang || '')
-    .trim()
-    .toLowerCase();
-  if (s === 'en' || s.startsWith('en_')) return 'en';
-  if (s === 'zh' || s === 'cn' || s.startsWith('zh_') || s.startsWith('hsk')) return 'zh';
-  return null;
-};
-
-/**
- * Kiểm tra câu đơn dài phù hợp phân loại sang Kho `sentence` thay vì `vocab`.
- * @param {string} text
- * @param {'en' | 'zh'} lang
- * @returns {boolean}
- */
-const isLongSentenceText = (text, lang) => {
-  const clean = String(text || '').trim();
-  if (!clean) return false;
-  if (lang === 'zh') {
-    const cjk = clean.match(CJK_CHAR_REGEX);
-    return Boolean(cjk && cjk.length >= 8);
-  }
-  return clean.split(/\s+/).filter(Boolean).length >= 5;
-};
 
 /**
  * Lấy thông điệp lỗi chuỗi sạch.
@@ -188,344 +166,13 @@ const insertIntoPool = (poolObj, item, lang, level, topic, type) => {
 };
 
 // ============================================================================
-// 2. HÀM PURE JS DI CƯ KHO CŨ `fc_exam_pool` -> 6 KHO ĐỀ CHUẨN (2 LƯỢT P3-7)
-// ============================================================================
-
-/**
- * Chuyển 1 câu con thuộc nhóm `passageGroup` sang cấu trúc câu con của Tổ Kén `cocoon`.
- * @param {Record<string, any>} item
- * @param {string} qType
- * @returns {Record<string, any> | null}
- */
-const mapLegacyChildToCocoonQuestion = (item, qType) => {
-  const c = item?.content;
-  if (!c || typeof c !== 'object') return null;
-
-  const lowerType = String(qType || '').toLowerCase();
-  const prompt = String(c.term || c.displaySentence || c.question || '').trim();
-  if (!prompt) return null;
-
-  const explanation = String(c.explanation || c.analysis || c.hint || '').trim();
-  if (lowerType.includes('fill_blank')) {
-    const answer = String(c.targetWord || c.definition || '').trim();
-    if (!answer) return null;
-    return { type: 'fill_blank', prompt, answer, distractors: [], explanation };
-  }
-
-  if (lowerType.includes('tfng')) {
-    const answer = String(c.correctAnswer || c.definition || 'True').trim();
-    return { type: 'tfng', prompt, answer, distractors: [], explanation };
-  }
-
-  if (Array.isArray(c.options) && c.options.length > 0) {
-    return {
-      type: 'mcq',
-      prompt,
-      answer: String(c.correctAnswer || c.definition || '').trim(),
-      options: c.options,
-      explanation
-    };
-  }
-
-  const answer = String(c.correctAnswer || c.definition || '').trim();
-  if (!answer) return null;
-  return {
-    type: 'mcq',
-    prompt,
-    answer,
-    distractors: Array.isArray(c.distractors) ? c.distractors : [],
-    explanation
-  };
-};
-
-/**
- * Di cư 1-chạm toàn bộ dữ liệu hợp lệ từ Kho Khảo thí cũ (`fc_exam_pool`) sang
- * 6 Kho Đề Chuẩn (`QuestionBankStore`, `source: 'legacy'`):
- * - Bỏ qua tuyệt đối khóa tiếng Việt cũ (`vi` — [S17]).
- * - **Lượt 1:** Gom `ielts_reading_passage` + mọi câu con cùng `passageGroup` -> `cocoon`.
- * - **Lượt 2:** Ánh xạ mọi câu đơn còn lại sang đúng `vocab` / `sentence` / `cocoon`.
- * - **Idempotent 100%:** Bấm di cư lặp lại lần 2 cho `added: 0` (khử trùng qua `exactHash`).
- *
- * @param {Record<string, any> | null | undefined} examPool
- * @returns {{
- *   totalParsed: number,
- *   added: number,
- *   merged: number,
- *   skipped: number,
- *   byLang: Record<'en' | 'zh', { vocab: number, sentence: number, cocoon: number }>
- * }}
- */
-export const migrateLegacyExamPoolData = (examPool) => {
-  const summary = {
-    totalParsed: 0,
-    added: 0,
-    merged: 0,
-    skipped: 0,
-    byLang: {
-      en: { vocab: 0, sentence: 0, cocoon: 0 },
-      zh: { vocab: 0, sentence: 0, cocoon: 0 }
-    }
-  };
-
-  if (!examPool || typeof examPool !== 'object' || Array.isArray(examPool)) {
-    return summary;
-  }
-
-  /** @type {Record<'en' | 'zh', { vocab: any[], sentence: any[], cocoon: any[] }>} */
-  const buckets = {
-    en: { vocab: [], sentence: [], cocoon: [] },
-    zh: { vocab: [], sentence: [], cocoon: [] }
-  };
-
-  /** @type {Array<{ lang: 'en' | 'zh', level: string, topic: string, type: string, item: Record<string, any>, uid: string }>} */
-  const flatEntries = [];
-  let seq = 0;
-
-  Object.entries(examPool).forEach(([rawLang, langObj]) => {
-    const lang = normalizeSupportedLang(rawLang);
-    if (!lang || !langObj || typeof langObj !== 'object') return;
-
-    Object.entries(langObj).forEach(([level, levelObj]) => {
-      if (!levelObj || typeof levelObj !== 'object') return;
-      Object.entries(levelObj).forEach(([topic, topicObj]) => {
-        if (!topicObj || typeof topicObj !== 'object') return;
-        Object.entries(topicObj).forEach(([qType, items]) => {
-          if (!Array.isArray(items)) return;
-          for (let i = 0; i < items.length; i += 1) {
-            const it = items[i];
-            if (!it || typeof it !== 'object' || !it.content) continue;
-            seq += 1;
-            flatEntries.push({
-              lang,
-              level,
-              topic: topic || 'General',
-              type: String(qType || '').trim(),
-              item: it,
-              uid: String(it.id || `legacy_${seq}`)
-            });
-          }
-        });
-      });
-    });
-  });
-
-  if (flatEntries.length === 0) return summary;
-
-  // ---- LƯỢT 1: GOM ĐOẠN VĂN `ielts_reading_passage` + CÂU CON CÙNG `passageGroup` ----
-  /** @type {Map<string, Record<string, any>>} */
-  const passageMap = new Map();
-  /** @type {Set<string>} */
-  const consumedUids = new Set();
-
-  for (let i = 0; i < flatEntries.length; i += 1) {
-    const entry = flatEntries[i];
-    const c = entry.item.content;
-    const isPassageNode =
-      entry.type.toLowerCase() === 'ielts_reading_passage' ||
-      (typeof c.passage === 'string' && c.passage.trim().length > 0 && !c.term);
-    if (!isPassageNode) continue;
-
-    const pGroup = String(c.passageGroup || entry.uid).trim();
-    const mapKey = `${entry.lang}::${pGroup}`;
-    if (!passageMap.has(mapKey)) {
-      passageMap.set(mapKey, {
-        id: `leg_coc_${pGroup}`,
-        lang: entry.lang,
-        level: entry.level,
-        topic: entry.topic,
-        originGame: 'reading',
-        passageTitle: String(c.title || c.passageTitle || '').trim(),
-        passageText: String(c.passage || c.passageText || '').trim(),
-        passageTranslation: String(c.translation || c.passageTranslation || '').trim(),
-        questions: [],
-        source: 'legacy'
-      });
-    }
-    consumedUids.add(entry.uid);
-  }
-
-  for (let i = 0; i < flatEntries.length; i += 1) {
-    const entry = flatEntries[i];
-    if (consumedUids.has(entry.uid)) continue;
-    const pGroup = String(entry.item.content?.passageGroup || '').trim();
-    if (!pGroup) continue;
-
-    const mapKey = `${entry.lang}::${pGroup}`;
-    const targetCocoon = passageMap.get(mapKey);
-    if (!targetCocoon) continue;
-
-    const mappedChild = mapLegacyChildToCocoonQuestion(entry.item, entry.type);
-    if (mappedChild) {
-      targetCocoon.questions.push(mappedChild);
-      consumedUids.add(entry.uid);
-    }
-  }
-
-  passageMap.forEach((cocoon) => {
-    if (cocoon.passageText && Array.isArray(cocoon.questions) && cocoon.questions.length > 0) {
-      buckets[/** @type {'en' | 'zh'} */ (cocoon.lang)].cocoon.push(cocoon);
-    }
-  });
-
-  // ---- LƯỢT 2: ÁNH XẠ CÁC CÂU ĐƠN CÒN LẠI SANG VOCAB / SENTENCE / COCOON ----
-  for (let i = 0; i < flatEntries.length; i += 1) {
-    const entry = flatEntries[i];
-    if (consumedUids.has(entry.uid)) continue;
-
-    const { lang, level, topic, type, item } = entry;
-    const c = item.content;
-    const t = type.toLowerCase();
-    const baseMeta = {
-      id: item.id || undefined,
-      level,
-      topic,
-      contentTier: 'middle',
-      source: 'legacy'
-    };
-
-    if (t.includes('listening') || c.audioScript) {
-      const script = String(c.audioScript || c.passage || '').trim();
-      const child = mapLegacyChildToCocoonQuestion(item, 'mcq');
-      if (script && child) {
-        buckets[lang].cocoon.push({
-          ...baseMeta,
-          originGame: 'listening',
-          passageText: script,
-          passageTranslation: String(c.translation || '').trim(),
-          questions: [child]
-        });
-      }
-      continue;
-    }
-
-    if (t.includes('fill_blank')) {
-      buckets[lang].sentence.push({
-        ...baseMeta,
-        originType: 'fill_blank',
-        blankSentence: String(c.displaySentence || '').trim(),
-        targetWord: String(c.targetWord || '').trim(),
-        distractors: Array.isArray(c.distractors) ? c.distractors : [],
-        translation: String(c.hint || c.translation || '').trim(),
-        explanation: String(c.explanation || c.analysis || '').trim()
-      });
-      continue;
-    }
-
-    if (t.includes('spot_mistake')) {
-      buckets[lang].sentence.push({
-        ...baseMeta,
-        originType: 'spot_mistake',
-        wrongSentence: String(c.wrongSentence || '').trim(),
-        wrongWord: String(c.wrongWord || '').trim(),
-        targetWord: String(c.correction || c.targetWord || '').trim(),
-        translation: String(c.translation || '').trim(),
-        explanation: String(c.explanation || c.analysis || '').trim()
-      });
-      continue;
-    }
-
-    if (t.includes('scramble')) {
-      buckets[lang].sentence.push({
-        ...baseMeta,
-        originType: 'scramble',
-        fullSentence: String(c.term || c.fullSentence || '').trim(),
-        translation: String(c.definition || c.translation || '').trim(),
-        explanation: String(c.explanation || c.analysis || '').trim()
-      });
-      continue;
-    }
-
-    if (t.includes('odd_one_out')) {
-      buckets[lang].vocab.push({
-        ...baseMeta,
-        subType: 'odd_one_out',
-        target: String(c.oddWord || '').trim(),
-        words: Array.isArray(c.words) ? c.words : [],
-        explanation: String(c.explanation || c.analysis || '').trim()
-      });
-      continue;
-    }
-
-    if (t.includes('pronunciation')) {
-      buckets[lang].vocab.push({
-        ...baseMeta,
-        subType: 'pronunciation',
-        target: String(c.target || c.term || '').trim(),
-        options: Array.isArray(c.options) ? c.options : [],
-        words: Array.isArray(c.words) ? c.words : [],
-        phonetics: Array.isArray(c.phonetics) ? c.phonetics : [],
-        explanation: String(c.explanation || c.analysis || '').trim()
-      });
-      continue;
-    }
-
-    if (t.includes('image_quiz')) {
-      buckets[lang].vocab.push({
-        ...baseMeta,
-        subType: 'image_quiz',
-        target: String(c.term || c.target || '').trim(),
-        definition: String(c.definition || '').trim(),
-        imageKeyword: String(c.imageKeyword || c.image || '').trim(),
-        options: Array.isArray(c.options) ? c.options : [],
-        explanation: String(c.explanation || c.analysis || '').trim()
-      });
-      continue;
-    }
-
-    // Câu trắc nghiệm hoặc dạng hỗn hợp -> phân loại theo độ dài (Câu dài vs Từ vựng)
-    const termStr = String(c.term || '').trim();
-    if (!termStr) continue;
-
-    if (isLongSentenceText(termStr, lang)) {
-      buckets[lang].sentence.push({
-        ...baseMeta,
-        originType: 'sentence_mcq',
-        fullSentence: termStr,
-        translation: String(c.definition || '').trim(),
-        options: Array.isArray(c.options) ? c.options : [],
-        explanation: String(c.explanation || c.analysis || '').trim()
-      });
-    } else {
-      buckets[lang].vocab.push({
-        ...baseMeta,
-        subType: 'vocab_mcq',
-        target: termStr,
-        definition: String(c.definition || '').trim(),
-        options: Array.isArray(c.options) ? c.options : [],
-        explanation: String(c.explanation || c.analysis || '').trim()
-      });
-    }
-  }
-
-  // Nạp O(N) toàn bộ các rổ hợp lệ sang `QuestionBankStore` với `source: 'legacy'`
-  (['en', 'zh']).forEach((l) => {
-    const lang = /** @type {'en' | 'zh'} */ (l);
-    (['vocab', 'sentence', 'cocoon']).forEach((bt) => {
-      const bankType = /** @type {'vocab' | 'sentence' | 'cocoon'} */ (bt);
-      const list = buckets[lang][bankType];
-      if (list.length === 0) return;
-
-      summary.totalParsed += list.length;
-      const res = QuestionBankStore.saveBatch(lang, bankType, list, {
-        source: 'legacy'
-      });
-      summary.added += res.added;
-      summary.merged += res.merged;
-      summary.skipped += res.skipped;
-      summary.byLang[lang][bankType] += res.added;
-    });
-  });
-
-  return summary;
-};
-
-// ============================================================================
-// 3. HOOK QUẢN TRỊ KHO ĐỀ THỐNG NHẤT (`useExamPoolLogic` Ver 1.1)
+// 2. HOOK QUẢN TRỊ KHO ĐỀ THỐNG NHẤT (`useExamPoolLogic` Ver 2.0 — FACADE)
 // ============================================================================
 
 /**
  * Hook quản lý cả Kho Khảo thí cũ (`fc_exam_pool` — 11/11 API cũ) lẫn
- * Trung tâm 6 Kho Đề Chuẩn (`QuestionBankStore` + `InstantDedupLedger` + Excel/Sheets).
+ * Trung tâm 6 Kho Đề Chuẩn (`QuestionBankStore` + `InstantDedupLedger` +
+ * `QuestionBankExcelUtils` + `questionBankLegacyMigrator`).
  * @param {Record<string, any>} [core]
  * @param {{ showToast?: (msg: string, type?: string) => void }} [callbacks={}]
  */
@@ -558,7 +205,7 @@ export const useExamPoolLogic = function (core, callbacks = {}) {
   const harvestQueueRef = useRef([]);
   const isProcessingHarvestRef = useRef(false);
 
-  // --- 2. KHỞI TẠO INDEXEDDB + HYDRATE 6 KHO ĐỀ & 2 SỔ TAY + LẮNG NGHE SỰ KIỆN P3-14 ---
+  // --- 2. KHỞI TẠO INDEXEDDB + HYDRATE 6 KHO ĐỀ & 2 SỔ TAY + LẮNG NGHE SỰ KIỆN ---
   const refreshQuestionBanks = useCallback(async (targetLang = undefined) => {
     try {
       const langs = targetLang ? [targetLang] : ['en', 'zh'];
@@ -771,7 +418,8 @@ export const useExamPoolLogic = function (core, callbacks = {}) {
 
               if (Array.isArray(c.options)) {
                 const correctOpt = c.options.find(
-                  (o) => o?.isCorrect === true || String(o?.isCorrect || '').toLowerCase() === 'true'
+                  (o) =>
+                    o?.isCorrect === true || String(o?.isCorrect || '').toLowerCase() === 'true'
                 );
                 if (correctOpt) defText = correctOpt.text;
               }
@@ -894,17 +542,33 @@ export const useExamPoolLogic = function (core, callbacks = {}) {
             /** @type {Record<string, any>} */
             let content = {};
             if (qType === 'ioe_spot_mistake') {
-              content = { wrongSentence: termText, correction: ansText, explanation: expText, wrongWord: ansText };
+              content = {
+                wrongSentence: termText,
+                correction: ansText,
+                explanation: expText,
+                wrongWord: ansText
+              };
             } else if (qType === 'ioe_fill_blank') {
               content = { displaySentence: termText, targetWord: ansText, hint: expText };
             } else if (qType === 'ioe_odd_one_out') {
               content = { words: termText.split(' • '), oddWord: ansText, explanation: expText };
             } else if (qType === 'ioe_listening') {
-              content = { audioScript: audioText, term: termText, options: optsArr, explanation: expText };
+              content = {
+                audioScript: audioText,
+                term: termText,
+                options: optsArr,
+                explanation: expText
+              };
             } else if (qType === 'ielts_reading_passage') {
               content = { passage: termText, passageGroup: passageId };
             } else {
-              content = { term: termText, definition: ansText, options: optsArr, explanation: expText, passageGroup: passageId };
+              content = {
+                term: termText,
+                definition: ansText,
+                options: optsArr,
+                explanation: expText,
+                passageGroup: passageId
+              };
             }
 
             const newItem = {
@@ -937,7 +601,7 @@ export const useExamPoolLogic = function (core, callbacks = {}) {
     [examPool, savePoolToDB, notify]
   );
 
-  // --- 5. CẦU NỐI QUẢN TRỊ 6 KHO ĐỀ CHUẨN, SỔ ĐEN & DI CƯ 1-CHẠM (PHASE 3) ---
+  // --- 5. CẦU NỐI QUẢN TRỊ 6 KHO ĐỀ CHUẨN, SỔ ĐEN, XUẤT 12 CỘT & DI CƯ ---
   const getBankMatrix = useCallback((lang) => QuestionBankStore.getMatrixStats(lang), []);
   const getBankStats = useCallback((lang) => QuestionBankStore.getStats(lang), []);
   const getBankItems = useCallback(
@@ -966,6 +630,28 @@ export const useExamPoolLogic = function (core, callbacks = {}) {
         notify(`Đã xuất ${res.fileName} (${res.count} dòng dữ liệu)!`, 'success');
       } catch (err) {
         notify('Lỗi xuất Excel Kho Đề: ' + getErrText(err), 'error');
+      } finally {
+        setIsPoolLoading(false);
+      }
+    },
+    [notify]
+  );
+
+  const handleExportBankAsFlashcards12Cols = useCallback(
+    async (lang, bankType) => {
+      setIsPoolLoading(true);
+      try {
+        const res = await QuestionBankExcelUtils.exportBankAsFlashcards12Cols(lang, bankType);
+        const dupText =
+          res.duplicatesRemoved > 0 ? `, lọc ${res.duplicatesRemoved} thẻ trùng` : '';
+        notify(
+          `Đã xuất ${res.fileName} (${res.count} thẻ · ${res.sheetCount} Tab${dupText})!`,
+          'success'
+        );
+        return res;
+      } catch (err) {
+        notify('Lỗi xuất Thẻ Flashcard 12 cột: ' + getErrText(err), 'error');
+        return null;
       } finally {
         setIsPoolLoading(false);
       }
@@ -1072,7 +758,7 @@ export const useExamPoolLogic = function (core, callbacks = {}) {
       const res = migrateLegacyExamPoolData(examPool);
       setBankRevision((v) => v + 1);
       notify(
-        `Di cư hoàn tất: +${res.added} câu mới, ${res.merged} đã đồng bộ, ${res.skipped} bỏ qua.`,
+        `Di cư Kho Khảo thí cũ xong: +${res.added} câu mới, ${res.merged} đồng bộ, ${res.skipped} bỏ qua.`,
         res.added > 0 ? 'success' : 'info'
       );
       return res;
@@ -1083,6 +769,28 @@ export const useExamPoolLogic = function (core, callbacks = {}) {
       setIsPoolLoading(false);
     }
   }, [examPool, refreshQuestionBanks, notify]);
+
+  const handleMigrateLegacyHarvestPool = useCallback(
+    async (aiHarvestPool) => {
+      setIsPoolLoading(true);
+      try {
+        await refreshQuestionBanks();
+        const res = migrateLegacyHarvestPoolData(aiHarvestPool);
+        setBankRevision((v) => v + 1);
+        notify(
+          `Di cư Kho AI cũ xong: +${res.added} câu mới, ${res.merged} đồng bộ, ${res.skipped} bỏ qua.`,
+          res.added > 0 ? 'success' : 'info'
+        );
+        return res;
+      } catch (err) {
+        notify('Lỗi di cư Kho AI cũ: ' + getErrText(err), 'error');
+        return null;
+      } finally {
+        setIsPoolLoading(false);
+      }
+    },
+    [refreshQuestionBanks, notify]
+  );
 
   return {
     // 11/11 API Kho Khảo thí cũ (Zero Breaking Changes)
@@ -1097,7 +805,7 @@ export const useExamPoolLogic = function (core, callbacks = {}) {
     handleExportExamPoolToExcel,
     handleImportFromExcel,
     handleAutoHarvestToPool,
-    // API Trung tâm 6 Kho Đề Chuẩn & Sổ Đen Blacklist (Phase 3)
+    // API Trung tâm 6 Kho Đề Chuẩn, Sổ Đen, Xuất Thẻ 12 Cột & Di cư (Ver 2.0)
     bankRevision,
     refreshQuestionBanks,
     getBankMatrix,
@@ -1106,13 +814,15 @@ export const useExamPoolLogic = function (core, callbacks = {}) {
     getBlacklistEntries,
     handleDownloadBankTemplate,
     handleExportStandardBank,
+    handleExportBankAsFlashcards12Cols,
     handleImportBankFile,
     handleImportBankUrl,
     handleRemoveBankItem,
     handleClearStandardBank,
     handleRestoreBlacklistHash,
     handleClearBlacklist,
-    handleMigrateLegacyPool
+    handleMigrateLegacyPool,
+    handleMigrateLegacyHarvestPool
   };
 };
 

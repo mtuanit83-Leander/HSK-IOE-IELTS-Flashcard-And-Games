@@ -1,31 +1,27 @@
 // ============================================================================
 // FILE: src/features/games/common/useMiniGameSession.js
-// NGUỒN GỐC: Tầng 5 (Features/Games/Common) — Đợt 4A + Cải tạo Chống Gian lận Thoát ngang
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 16/12/2026 - 21:44 (GMT+7)
+// NGUỒN GỐC: Tầng 5 (Features/Games/Common) — Phương án 2 (Hợp nhất Kho AI)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 01/01/2027 - 18:22 (GMT+7)
 // NHIỆM VỤ: Hook lõi quản lý vòng đời phiên chơi & cầu nối kỷ luật cho 10/10 Mini-Games:
-//           Nâng cấp Ver 1.1 (Khôi phục 100% Chống Gian lận Thoát ngang -> Tiếp tục):
-//           1. Vá gốc rễ Thủ phạm #1: Chấp nhận cả `ctx.currentCard` lẫn `ctx.mistakeTarget`
-//              (mở rộng `@typedef ExitPenaltyContext`) để không bao giờ bỏ sót án phạt
-//              khi caller trả về khóa `mistakeTarget` như `QuizGame.jsx`.
-//           2. Vá Thủ phạm #2: Bổ sung cổng phạt `unmount_exit` khi người chơi thoát ngang
-//              bằng cách chuyển tab SPA ngoài nút Back, có Khiên React 18 StrictMode
-//              (`strictModeGuardMs = 250ms`) ngăn tuyệt đối phạt oan khi StrictMode
-//              double-unmount lúc mới vào game / Resume.
-//           3. Tách helper dùng chung `persistSessionSnapshotToStorage` ghi đồng bộ
-//              `fc_game_sessions[gameType]` qua `Utils.safeLocalStorageSet` (R05 = 0)
-//              cho cả `beforeunload` lẫn `unmount_exit`.
-//           4. Bảo toàn 100% hợp đồng Ver 1.0 với 10/10 Mini-Games (`persistNow`,
-//              `scheduleAutoSave`, `applyExitPenalty`, `recordMistakeAndRetry`,
-//              `removeRetryTerm`, `harvestSafe` 2 tham số).
+//           Nâng cấp Ver 1.2 (Triệt tiêu 100% Ghi kép `fc_ai_harvest_pool`):
+//           1. Giữ nguyên hợp đồng chữ ký `harvestSafe(params)` nhưng ngắt ghi
+//              mới vào Kho AI cũ (`fc_ai_harvest_pool`), trả `false` ngay tức
+//              thì do toàn bộ câu hỏi AI đã được Auto-Vault 0ms tại
+//              `examAiHydrator.js` / `examPassageBuilder.js` vào 6 Kho Đề Chuẩn.
+//              Hiệu lực tức thì trên 10/10 Mini-Games với 0 dòng sửa `*Game.jsx`.
+//           2. Gỡ import `toCanonicalHarvestLevelKey` (đã chuyển sang
+//              `questionBankLegacyMigrator.js` nên giữ sạch `Knip = 0`).
+//           3. Bảo toàn 100% cơ chế Chống Gian lận 4 cổng (`early_back`,
+//              `early_exit`, `beforeunload`, `unmount_exit` kèm khiên StrictMode
+//              `250ms`), chấp nhận cả `ctx.currentCard` lẫn `ctx.mistakeTarget`
+//              và toàn bộ hợp đồng Ver 1.1 (`persistNow`, `scheduleAutoSave`,
+//              `applyExitPenalty`, `recordMistakeAndRetry`, `removeRetryTerm`).
 // ============================================================================
 
 import { useEffect, useRef, useCallback } from 'react';
 import { Utils } from '../../../utils/helpers.js';
-import {
-  toCanonicalHarvestLevelKey,
-  pushTermToAiMemory
-} from '../../../utils/aiRuntimeUtils.js';
+import { pushTermToAiMemory } from '../../../utils/aiRuntimeUtils.js';
 import { createMistakePayload, handleExitDiscipline } from './gameHelpers.js';
 
 /**
@@ -96,7 +92,7 @@ const persistSessionSnapshotToStorage = (opts, snapshot) => {
 };
 
 /**
- * Hook quản lý vòng đời phiên chơi, lưu trữ tự động, kỷ luật thoát ngang & thu hoạch AI.
+ * Hook quản lý vòng đời phiên chơi, lưu trữ tự động & kỷ luật thoát ngang 4 cổng.
  *
  * @param {UseMiniGameSessionOptions} options
  */
@@ -207,7 +203,7 @@ export const useMiniGameSession = (options) => {
   /**
    * Kiểm tra câu hiện tại đã lộ đề và chưa trả lời hay chưa; nếu có -> ghi lỗi sai,
    * đẩy Túi nháp, đẩy AiMemory và kích hoạt đồng bộ `onExitPenalized` TRƯỚC khi buildSnapshot.
-   * [Ver 1.1] Chấp nhận cả `ctx.currentCard` lẫn `ctx.mistakeTarget` để vá triệt để lỗ hổng lệch khóa.
+   * Chấp nhận cả `ctx.currentCard` lẫn `ctx.mistakeTarget` để tương thích ngược hoàn toàn.
    */
   const applyExitPenalty = useCallback(
     /**
@@ -332,7 +328,7 @@ export const useMiniGameSession = (options) => {
   }, [applyExitPenalty, cancelScheduledAutoSave, strictModeGuardMs]);
 
   // ==========================================================================
-  // 5. CẦU NỐI GHI LỖI SAI, TÚI NHÁP & THU HOẠCH AI CHUẨN HỢP ĐỒNG 2 THAM SỐ
+  // 5. CẦU NỐI GHI LỖI SAI, TÚI NHÁP & KHÓA GHI KÉP `harvestSafe` (VER 1.2)
   // ==========================================================================
   const recordMistakeAndRetry = useCallback(
     /**
@@ -385,39 +381,19 @@ export const useMiniGameSession = (options) => {
   );
 
   /**
-   * Cầu nối thu hoạch AI duy nhất cho 10/10 Mini-Games:
-   * Luôn chuẩn hóa khóa cấp độ `${lang}_level_N` và gọi đúng hợp đồng 2 tham số
-   * `onSaveToHarvest(canonicalLevelKey, harvestData)` của `useAiCurator.js`.
+   * [Ver 1.2 — Zero-Double-Storage Guard]
+   * Giữ nguyên hợp đồng chữ ký cho 10/10 Mini-Games (Zero Breaking Changes) nhưng
+   * ngừng ghi kép vào Kho AI cũ `fc_ai_harvest_pool` vì 100% câu hỏi AI đã được
+   * Auto-Vault 0ms vào 6 Kho Đề Chuẩn (`QuestionBankStore`).
    */
   const harvestSafe = useCallback(
     /**
-     * @param {{ rawLevel: any, safeLang?: 'en' | 'zh' | string, data: Record<string, any> | null, isRescued?: boolean, isAiGenerated?: boolean }} params
+     * @param {{ rawLevel?: any, safeLang?: 'en' | 'zh' | string, data?: Record<string, any> | null, isRescued?: boolean, isAiGenerated?: boolean }} [_params]
      * @returns {boolean}
      */
-    ({ rawLevel, safeLang = 'en', data, isRescued = false, isAiGenerated = true }) => {
-      const opts = optionsRef.current;
-      if (
-        isRescued ||
-        isAiGenerated === false ||
-        !data ||
-        typeof data !== 'object' ||
-        typeof opts.onSaveToHarvest !== 'function'
-      ) {
-        return false;
-      }
-
-      const primaryAnchor = String(data.term || data.passage || '').trim();
-      if (!primaryAnchor) return false;
-
-      try {
-        const canonicalLang = safeLang === 'zh' ? 'zh' : 'en';
-        const harvestLevelKey = toCanonicalHarvestLevelKey(rawLevel, canonicalLang);
-        opts.onSaveToHarvest(harvestLevelKey, data);
-        return true;
-      } catch {
-        // Không làm gián đoạn luồng game nếu thu hoạch gặp lỗi
-        return false;
-      }
+    (_params) => {
+      void _params;
+      return false;
     },
     []
   );

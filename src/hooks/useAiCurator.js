@@ -1,119 +1,132 @@
 // ============================================================================
-// FILE 79/85: src/hooks/useAiCurator.js
-// NGUỒN GỐC: Tầng 6 - Block 6.6 (AI Curator Logic - Version 1.02)
-// NHIỆM VỤ: Chuyên trách quản lý Kho dữ liệu AI tự sinh (AI Harvest Pool).
-//           Thu hoạch câu hỏi, bảo trì bộ nhớ, xuất bản dữ liệu sang Excel chuẩn.
+// FILE: src/hooks/useAiCurator.js
+// NGUỒN GỐC: Tầng 5 (Hooks) — Phương án 2 (Hợp nhất Kho AI & Vá TSC TS2353)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 01/01/2027 - 22:43 (GMT+7)
+// NHIỆM VỤ: Quản lý Kho dữ liệu AI cũ (`fc_ai_harvest_pool`) ở chế độ Lưu trữ
+//           Lịch sử (Legacy Archive) sau khi hợp nhất về 6 Kho Đề Chuẩn:
+//           1. Khóa ghi kép Lớp 2 (`Zero-Double-Storage Guard`): `handleSaveToHarvest`
+//              trở thành no-op an toàn vì 100% câu hỏi AI đã Auto-Vault trực tiếp
+//              vào 6 Kho Đề Chuẩn (`QuestionBankStore`).
+//           2. Bảo toàn nguyên vẹn 4/4 API trả về (`handleSaveToHarvest`,
+//              `handleCheckHarvestMemory`, `handleClearHarvestPool`,
+//              `handleExportHarvestToExcel`) & exports gốc (`Zero Breaking Changes`).
+//           3. Nâng cấp `handleExportHarvestToExcel`: lọc sạch khóa/bản ghi `'vi'`
+//              (`[S17]`) và ưu tiên tải Blob trì hoãn 1000ms qua `triggerBlobDownload`
+//              tương thích Safari/iOS (fallback `XLSX.writeFile`).
+//           4. Vá Ver 1.2: Mở rộng JSDoc `@param callbacks` nhận thêm `t` &
+//              `[key: string]: any` giải phóng dứt điểm `TS2353` tại `useAppLogic.js:391`.
 // ============================================================================
 
 import { useCallback } from 'react';
 import * as XLSX from 'xlsx';
+import { triggerBlobDownload } from './dataio/excelExportUtils';
 
-// Trình lấy thư viện XLSX an toàn (Hỗ trợ cả ES Module lẫn Global Window)
+const VI_PREFIX_REGEX = /^vi(?:_|-|$)/i;
+const ZH_PREFIX_REGEX = /^(?:zh|cn|hsk)(?:_|-|$)/i;
+
+/**
+ * Trình lấy thư viện SheetJS (`xlsx`) an toàn (hỗ trợ cả ES Module lẫn Global Window).
+ * @returns {any}
+ */
 const getXlsx = () => {
   if (XLSX && XLSX.utils) return XLSX;
-  if (typeof window !== 'undefined' && window.XLSX) return window.XLSX;
+  if (typeof window !== 'undefined' && /** @type {any} */ (window).XLSX) {
+    return /** @type {any} */ (window).XLSX;
+  }
   return null;
 };
 
-export const useAiCurator = (core, latestStateRef, callbacks = {}) => {
-  const { showToast } = callbacks;
-  const { setAiHarvestPool } = core;
+/**
+ * Chuẩn hóa ngôn ngữ xuất Excel từ khóa cấp độ (`en` / `zh`), trả `null` nếu là `vi` ([S17]).
+ * @param {string} rawLevelKey
+ * @returns {'en' | 'zh' | null}
+ */
+const resolveExportLangFromKey = (rawLevelKey) => {
+  const clean = String(rawLevelKey || '').trim();
+  if (!clean || VI_PREFIX_REGEX.test(clean)) return null;
+  if (ZH_PREFIX_REGEX.test(clean)) return 'zh';
+  return 'en';
+};
 
-  // ==================================================================================
-  // 1. BẢO TRÌ BỘ NHỚ (MAINTENANCE - GỠ BỎ GIỚI HẠN)
-  // ==================================================================================
+/**
+ * Hook quản lý Kho dữ liệu AI lịch sử (`fc_ai_harvest_pool`).
+ * @param {Record<string, any>} core
+ * @param {{ current: Record<string, any> | null }} latestStateRef
+ * @param {{ showToast?: (msg: string, type?: string) => void, t?: (key: string) => string, [key: string]: any }} [callbacks={}]
+ */
+export const useAiCurator = (core, latestStateRef, callbacks = {}) => {
+  const { showToast } = callbacks || {};
+  const { setAiHarvestPool } = core || {};
+
+  // ==========================================================================
+  // 1. BẢO TRÌ BỘ NHỚ (MAINTENANCE — CHỈ CẢNH BÁO KHI KHO LỊCH SỬ QUÁ LỚN)
+  // ==========================================================================
   const handleCheckHarvestMemory = useCallback(() => {
     try {
-      const currentPool = latestStateRef.current?.aiHarvestPool;
-      if (!currentPool) return;
+      const currentPool = latestStateRef?.current?.aiHarvestPool;
+      if (!currentPool || typeof currentPool !== 'object') return;
 
-      // Tính tổng số mục trong kho
       const totalItems = Object.values(currentPool).reduce(
         (sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0),
         0
       );
-      const WARNING_LIMIT = 50000; // Ngưỡng cảnh báo cực lớn cho IndexedDB
+      const WARNING_LIMIT = 50000;
 
       if (
         totalItems > WARNING_LIMIT &&
         typeof window !== 'undefined' &&
-        !window.fc_harvest_warned
+        !(/** @type {any} */ (window).fc_harvest_warned)
       ) {
         if (typeof showToast === 'function') {
           showToast(
-            `Kho dữ liệu AI hiện đã đạt ${totalItems} câu. Bạn nên xuất ra Excel để Backup an toàn!`,
+            `Kho dữ liệu AI lịch sử hiện có ${totalItems} câu. Bạn nên di cư sang 6 Kho Đề hoặc xuất Excel để sao lưu!`,
             'warning'
           );
         }
-        window.fc_harvest_warned = true;
+        /** @type {any} */ (window).fc_harvest_warned = true;
       }
     } catch (e) {
       console.warn('[AiCurator] Maintenance Error:', e);
     }
   }, [latestStateRef, showToast]);
 
-  // ==================================================================================
-  // 2. THU HOẠCH DỮ LIỆU (HARVESTING ACTIONS)
-  // ==================================================================================
+  // ==========================================================================
+  // 2. KHÓA GHI KÉP LỚP 2 & DỌN SẠCH KHO LỊCH SỬ (ZERO-DOUBLE-STORAGE GUARD)
+  // ==========================================================================
+
+  /**
+   * No-op an toàn: ngừng ghi mới vào `fc_ai_harvest_pool` để triệt tiêu ghi kép
+   * (100% câu AI tự sinh đã được Auto-Vault trực tiếp vào 6 Kho Đề Chuẩn).
+   */
   const handleSaveToHarvest = useCallback(
-    (level, data) => {
-      if (!level || !data) return;
-
-      // Ép kiểu an toàn cho level (Phòng trường hợp Multi-select truyền xuống mảng)
-      const safeLevelKey = Array.isArray(level) ? level[0] : String(level);
-      if (!safeLevelKey) return;
-
-      // Cập nhật State RAM (Block 6.1 sẽ tự động bắt tín hiệu và ghi ngầm xuống IndexedDB)
-      setAiHarvestPool((prev) => {
-        const safePrev = prev || {};
-        const currentLevelData = safePrev[safeLevelKey] || [];
-
-        // Nhận diện nội dung để chống trùng lặp (Linh hoạt theo game)
-        const checkStr =
-          data.displaySentence ||
-          data.wrongSentence ||
-          data.term ||
-          (Array.isArray(data.words) ? data.words.join(' • ') : '');
-        if (!checkStr) return safePrev;
-
-        const isDuplicate = currentLevelData.some(
-          (item) =>
-            item.displaySentence === checkStr ||
-            item.wrongSentence === checkStr ||
-            item.term === checkStr ||
-            (Array.isArray(item.words) && item.words.join(' • ') === checkStr)
-        );
-        if (isDuplicate) return safePrev;
-
-        const newData = [...currentLevelData, { ...data, timestamp: Date.now() }];
-        return { ...safePrev, [safeLevelKey]: newData };
-      });
-
-      // Giải quyết Race Condition: Lùi lại 1000ms để đảm bảo State trên RAM
-      // và latestStateRef ở Block 6.4 đã được đồng bộ hoàn tất trước khi đếm dung lượng
-      setTimeout(() => {
-        handleCheckHarvestMemory();
-      }, 1000);
+    /**
+     * @param {any} [_level]
+     * @param {any} [_data]
+     */
+    (_level, _data) => {
+      // Cố tình không ghi vào fc_ai_harvest_pool (Phương án 2: Single Source of Truth)
     },
-    [setAiHarvestPool, handleCheckHarvestMemory]
+    []
   );
 
   const handleClearHarvestPool = useCallback(() => {
-    // Chỉ Set lên RAM, gỡ bỏ "Double Write" xuống FcDB (useCoreState sẽ tự đồng bộ)
-    setAiHarvestPool({});
+    if (typeof setAiHarvestPool === 'function') {
+      setAiHarvestPool({});
+    }
     if (typeof showToast === 'function') {
-      showToast('Đã làm rỗng kho dữ liệu AI!', 'success');
+      showToast('Đã dọn sạch kho dữ liệu AI lịch sử!', 'success');
     }
   }, [setAiHarvestPool, showToast]);
 
-  // ==================================================================================
-  // 3. XUẤT BẢN DỮ LIỆU (EXPORTING)
-  // ==================================================================================
+  // ==========================================================================
+  // 3. XUẤT BẢN DỮ LIỆU LỊCH SỬ RA EXCEL 12 CỘT (LỌC [S17] & BLOB 1000ms)
+  // ==========================================================================
   const handleExportHarvestToExcel = useCallback(() => {
-    const pool = latestStateRef.current?.aiHarvestPool;
-    if (!pool || Object.keys(pool).length === 0) {
+    const pool = latestStateRef?.current?.aiHarvestPool;
+    if (!pool || typeof pool !== 'object' || Object.keys(pool).length === 0) {
       if (typeof showToast === 'function') {
-        showToast('Kho dữ liệu AI trống!', 'warning');
+        showToast('Kho dữ liệu AI lịch sử trống!', 'warning');
       }
       return;
     }
@@ -130,98 +143,128 @@ export const useAiCurator = (core, latestStateRef, callbacks = {}) => {
     let hasData = false;
 
     Object.keys(pool).forEach((levelKey) => {
-      const items = pool[levelKey];
-      if (Array.isArray(items) && items.length > 0) {
-        hasData = true;
-        // Trích xuất thông tin Level và Language từ Key (VD: 'en_level_4')
-        const parts = levelKey.split('_');
-        const languageCode = parts[0] || 'en';
-        const levelCode = levelKey;
+      // Hàng rào [S17]: loại bỏ tuyệt đối mọi khóa tiếng Việt cũ (`vi` / `vi_level_*`)
+      const languageCode = resolveExportLangFromKey(levelKey);
+      if (!languageCode) return;
 
-        const formattedData = items.map((item) => {
-          let term = '';
-          let definition = '';
-          let analysis = '';
-          let example = '';
-          let pos = '';
+      const rawItems = pool[levelKey];
+      if (!Array.isArray(rawItems) || rawItems.length === 0) return;
 
-          // NHẬN DIỆN CẤU TRÚC DỮ LIỆU THEO TỪNG GAME (NORMALIZATION)
-          if (item.wrongSentence && item.wrongWord && item.correction) {
-            pos = 'Spot Mistake';
-            term = item.wrongSentence;
-            definition = item.correction;
-            analysis = item.explanation || '';
-            example =
-              'Câu hoàn chỉnh: ' +
-              item.wrongSentence.replace(item.wrongWord, item.correction);
-          } else if (
-            item.displaySentence &&
-            item.displaySentence.includes('[__________]') &&
-            item.targetWord
-          ) {
-            pos = 'Fill Blank';
-            term = item.displaySentence;
-            definition = item.targetWord;
-            analysis = item.hint || '';
-            example =
-              'Câu hoàn chỉnh: ' +
-              item.displaySentence.replace('[__________]', item.targetWord);
-            if (item.hint) example += ' | Bản dịch: ' + item.hint;
-          } else if (item.words && item.oddWord) {
-            pos = 'Odd One Out';
-            term = Array.isArray(item.words) ? item.words.join(' • ') : item.words;
-            definition = item.oddWord;
-            analysis = item.explanation || '';
-            example = item.hint ? 'Nghĩa: ' + item.hint : '';
-          } else {
-            pos = 'Pure AI Content';
-            term = item.displaySentence || item.term || '';
-            definition = item.targetWord || item.definition || '';
-            analysis = item.hint || item.explanation || item.analysis || '';
-            example = item.example || '';
-          }
+      const validItems = rawItems.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const itemLang = String(item.language || '').trim();
+        return !itemLang || !VI_PREFIX_REGEX.test(itemLang);
+      });
+      if (validItems.length === 0) return;
 
-          // Map vào các cột chuẩn của Flashcard Lite (Thêm grammar_type thành cột J)
-          return {
-            term: term,
-            pronunciation: item.pronunciation || '',
-            definition: definition,
-            analysis: analysis,
-            sinoViet: item.sinoViet || '',
-            example: example,
-            image: item.image || '',
-            partOfSpeech: pos,
-            topic: item.topic || 'AI Harvested',
-            grammar_type: Array.isArray(item.grammar_type)
-              ? item.grammar_type.join(', ')
-              : item.grammar_type || '',
-            level: levelCode,
-            language: languageCode
-          };
-        });
+      hasData = true;
+      const levelCode = levelKey;
 
-        const ws = xlsxLib.utils.json_to_sheet(formattedData);
-        // Tên sheet giới hạn 31 ký tự
-        const sheetName = levelKey.substring(0, 31);
-        xlsxLib.utils.book_append_sheet(wb, ws, sheetName);
-      }
+      const formattedData = validItems.map((item) => {
+        let term = '';
+        let definition = '';
+        let analysis = '';
+        let example = '';
+        let pos = String(item.partOfSpeech || '').trim();
+
+        // Nhận diện cấu trúc dữ liệu theo từng game (tương thích Pre-4C & Post-4C 12 cột)
+        if (item.wrongSentence && item.wrongWord && item.correction) {
+          pos = pos || 'Spot Mistake';
+          term = item.wrongSentence;
+          definition = item.correction;
+          analysis = item.explanation || '';
+          example =
+            'Câu hoàn chỉnh: ' +
+            String(item.wrongSentence).replace(item.wrongWord, item.correction);
+        } else if (
+          item.displaySentence &&
+          String(item.displaySentence).includes('[__________]') &&
+          item.targetWord
+        ) {
+          pos = pos || 'Fill Blank';
+          term = item.displaySentence;
+          definition = item.targetWord;
+          analysis = item.explanation || item.hint || '';
+          example =
+            'Câu hoàn chỉnh: ' +
+            String(item.displaySentence).replace('[__________]', item.targetWord);
+          if (item.hint) example += ' | Bản dịch: ' + item.hint;
+        } else if (item.words && item.oddWord) {
+          pos = pos || 'Odd One Out';
+          term = Array.isArray(item.words) ? item.words.join(' • ') : String(item.words);
+          definition = item.oddWord;
+          analysis = item.explanation || '';
+          example = item.hint ? 'Nghĩa: ' + item.hint : '';
+        } else {
+          pos = pos || 'Pure AI Content';
+          term = item.displaySentence || item.term || '';
+          definition = item.targetWord || item.definition || '';
+          analysis = item.analysis || item.explanation || item.hint || '';
+          example = item.example || '';
+        }
+
+        // Map vào 12 cột chuẩn Flashcard Lite (giữ grammar_type tại cột J)
+        return {
+          term,
+          pronunciation: item.pronunciation || '',
+          definition,
+          analysis,
+          sinoViet: item.sinoViet || '',
+          example,
+          image: item.image || '',
+          partOfSpeech: pos,
+          topic: item.topic || 'AI Harvested',
+          grammar_type: Array.isArray(item.grammar_type)
+            ? item.grammar_type.join(', ')
+            : item.grammar_type || '',
+          level: levelCode,
+          language: languageCode
+        };
+      });
+
+      const ws = xlsxLib.utils.json_to_sheet(formattedData);
+      const sheetName = levelKey.substring(0, 31);
+      xlsxLib.utils.book_append_sheet(wb, ws, sheetName);
     });
 
     if (!hasData) {
       if (typeof showToast === 'function') {
-        showToast('Không có câu hỏi nào hợp lệ để xuất!', 'warning');
+        showToast('Không có câu hỏi hợp lệ nào để xuất!', 'warning');
       }
       return;
     }
 
     const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    xlsxLib.writeFile(wb, `AI_Harvest_Master_${dateStr}.xlsx`);
-    if (typeof showToast === 'function') {
-      showToast('Đã tải xuống file Excel chuẩn chứa nhãn ngữ pháp!', 'success');
+    const fileName = `AI_Harvest_Legacy_${dateStr}.xlsx`;
+
+    try {
+      const canUseBlob =
+        typeof document !== 'undefined' &&
+        typeof URL !== 'undefined' &&
+        typeof URL.createObjectURL === 'function' &&
+        typeof triggerBlobDownload === 'function';
+
+      if (canUseBlob) {
+        const wbOut = xlsxLib.write(wb, { bookType: 'xlsx', type: 'array' });
+        const blob = new Blob([wbOut], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        });
+        triggerBlobDownload(blob, fileName);
+      } else {
+        xlsxLib.writeFile(wb, fileName);
+      }
+
+      if (typeof showToast === 'function') {
+        showToast(`Đã tải xuống tệp lịch sử ${fileName}!`, 'success');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || 'Lỗi xuất Excel');
+      if (typeof showToast === 'function') {
+        showToast('Lỗi xuất file Excel lịch sử: ' + msg, 'error');
+      }
     }
   }, [latestStateRef, showToast]);
 
-  // TRẢ VỀ API CHO MAIN CONTROLLER
   return {
     handleSaveToHarvest,
     handleCheckHarvestMemory,
@@ -231,8 +274,8 @@ export const useAiCurator = (core, latestStateRef, callbacks = {}) => {
 };
 
 if (typeof window !== 'undefined') {
-  window.Block6_6_useAiCurator = useAiCurator;
-  window.useAiCurator = useAiCurator;
+  /** @type {any} */ (window).Block6_6_useAiCurator = useAiCurator;
+  /** @type {any} */ (window).useAiCurator = useAiCurator;
 }
 
 export default useAiCurator;

@@ -1,27 +1,25 @@
 // ============================================================================
 // FILE: src/engines/bank/questionBankExcelUtils.js
-// NGUỒN GỐC: Tầng 4 (Engines/Bank) — Phase 3 (Excel, Google Sheets/Drive & GitHub)
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 01/01/2027 - 16:33 (GMT+7)
+// NGUỒN GỐC: Tầng 4 (Engines/Bank) — Phương án 2 (Hợp nhất Kho AI & Xuất 12 Cột)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 01/01/2027 - 18:18 (GMT+7)
 // NHIỆM VỤ: Động cơ I/O cho 6 Kho Đề Chuẩn (`QuestionBankExcelUtils` — 1 named
 //           export duy nhất, 0 export default thừa -> Knip = 0, Cycle-free DAG
 //           Tầng 4 không import ngược Tầng 5 `hooks/dataio` P3-1):
 //           1. Xuất & Tải Mẫu `.xlsx` chuẩn AutoFilter động (`!autofilter` +
 //              `!cols`) cho đủ 6 biến thể (EN/ZH x Vocab/Sentence/Cocoon) bằng
 //              helper tải Blob nội bộ trì hoãn `URL.revokeObjectURL` 1000ms.
-//           2. Smart Multi-Tab Parser: đọc mọi Tab `.xlsx`/`.xls`, CSV & JSON
-//              (GitHub Static `/banks/*.json`), kiểm định Magic Bytes ZIP `PK`,
-//              hỗ trợ **Cross-Realm `ArrayBuffer` / `ArrayBufferView`** qua
-//              `toUint8ArraySafe` (`Ver 1.1` — an toàn tuyệt đối trên Browser,
-//              Iframe, Web Worker & Vitest/jsdom) và **HTML Login Wall Detector
-//              (`P3-6`)** bắt trang đăng nhập Google Sheets/Drive.
-//           3. Bộ chuẩn hóa 5 biến thể URL (`resolveRemoteBankUrl`): Google
-//              Sheets (`edit#gid` -> XLSX + hạ cấp GViz CSV), Google Sheets Pub
-//              (`2PACX`), Google Drive (`/file/d/` & `open?id=`), GitHub `/blob/`
-//              -> `raw.githubusercontent.com` (`directFirst`) và Static URL.
-//           4. Cổng nhập khép kín `importBankFromFile` & `importBankFromUrl`
-//              bảo đảm Hydrate cả `QuestionBankStore` & `InstantDedupLedger`,
-//              gọi `saveBatch` O(N) kèm Authoritative Override Merge (`P3-8`).
+//           2. [MỚI Ver 1.2] Tích hợp `./questionBankFlashcardExport.js`
+//              (`getFlashcard12Columns`, `convertBankItemToFlashcard12Col`,
+//              `buildFlashcard12ColsWorkbook`, `exportBankAsFlashcards12Cols`):
+//              xuất trực tiếp Kho Đề `vocab` / `sentence` thành file Excel Thẻ
+//              Flashcard 12 Cột chuẩn Master File 9 Tabs (`en_level_1..9` /
+//              `zh_level_1..9`, AutoFilter mỗi Tab, khử trùng NFC, tải Blob 1000ms).
+//           3. Smart Multi-Tab Parser: đọc mọi Tab `.xlsx`/`.xls`, CSV & JSON,
+//              kiểm định Magic Bytes ZIP `PK`, hỗ trợ Cross-Realm qua
+//              `toUint8ArraySafe` & HTML Login Wall Detector (`P3-6`).
+//           4. Bộ chuẩn hóa 5 biến thể URL (`resolveRemoteBankUrl`) và cổng
+//              nhập khép kín `importBankFromFile` / `importBankFromUrl`.
 // ============================================================================
 
 import * as XLSX from 'xlsx';
@@ -33,6 +31,11 @@ import {
   buildTemplateMatrix,
   parseSheetRowsToBankItems
 } from './questionBankSchemas.js';
+import {
+  FLASHCARD_12_COLUMNS,
+  convertBankItemToFlashcard12Col,
+  buildFlashcard12ColSheets
+} from './questionBankFlashcardExport.js';
 import { InstantDedupLedger } from './instantDedupLedger.js';
 import { QuestionBankStore } from './questionBankStore.js';
 
@@ -50,6 +53,12 @@ const FILE_PREFIX_BY_TYPE = {
   cocoon: 'ExamBank_Cocoon'
 };
 
+/** @type {Record<'vocab' | 'sentence', string>} */
+const FLASHCARD_FILE_PREFIX_BY_TYPE = {
+  vocab: 'Flashcards12Col_Vocab',
+  sentence: 'Flashcards12Col_Sentence'
+};
+
 /**
  * Lấy thực thể thư viện SheetJS (`xlsx`) an toàn trên cả Vite Bundle & jsdom.
  * @returns {any}
@@ -64,7 +73,7 @@ const getXlsxLib = () => {
 
 /**
  * Nhận diện và chuyển đổi dữ liệu nhị phân (`ArrayBuffer` / `SharedArrayBuffer` /
- * mọi `ArrayBufferView` như `Uint8Array`, `DataView`) an toàn xuyên Realm (Ver 1.1).
+ * mọi `ArrayBufferView` như `Uint8Array`, `DataView`) an toàn xuyên Realm.
  * - Trình duyệt bình thường (cùng realm): zero-copy O(1).
  * - Cross-realm (Vitest/jsdom, Iframe, Web Worker): sao chép về `Uint8Array` chuẩn
  *   của realm hiện tại để `TextDecoder`, `XLSX.read` và `Blob` không bao giờ lỗi.
@@ -385,7 +394,7 @@ const extractItemsFromWorkbook = (workbook, bankType, lang) => {
 /**
  * Phân tích dữ liệu thô (`ArrayBuffer` / `Uint8Array` / `string`) từ file nội bộ
  * hoặc URL từ xa (XLSX, XLS, CSV, JSON) thành danh sách bản ghi Kho Đề chuẩn.
- * Hỗ trợ Cross-Realm qua `toUint8ArraySafe` (Ver 1.1) & HTML Login Wall Detector (P3-6).
+ * Hỗ trợ Cross-Realm qua `toUint8ArraySafe` & HTML Login Wall Detector (P3-6).
  *
  * @param {ArrayBuffer | Uint8Array | string} input
  * @param {any} bankType
@@ -447,8 +456,30 @@ const parseBankBufferOrText = (input, bankType, lang) => {
 };
 
 // ============================================================================
-// 4. DỰNG WORKBOOK `.xlsx` CHUẨN AUTOFILTER & ĐỌC FILE / TẢI LINK TỪ XA
+// 4. DỰNG WORKSHEET / WORKBOOK `.xlsx` CHUẨN AUTOFILTER & ĐỌC FILE / TẢI LINK
 // ============================================================================
+
+/**
+ * Tạo 1 Worksheet SheetJS có `!cols` độ rộng và `!autofilter` động.
+ * @param {any} xlsxLib
+ * @param {string[]} columns
+ * @param {string[][]} rows
+ * @param {number[]} colWidths
+ * @returns {{ worksheet: any, autoFilterRef: string }}
+ */
+const createStyledWorksheet = (xlsxLib, columns, rows, colWidths) => {
+  const aoa = [columns, ...rows];
+  const ws = xlsxLib.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = colWidths.map((wch) => ({ wch }));
+
+  const lastColIdx = Math.max(0, columns.length - 1);
+  const autoFilterRef = xlsxLib.utils.encode_range({
+    s: { r: 0, c: 0 },
+    e: { r: rows.length, c: lastColIdx }
+  });
+  ws['!autofilter'] = { ref: autoFilterRef };
+  return { worksheet: ws, autoFilterRef };
+};
 
 /**
  * Dựng SheetJS Workbook 1 Sheet chuẩn có `!cols` độ rộng và `!autofilter` động.
@@ -463,19 +494,14 @@ const buildStyledWorkbook = (columns, rows, colWidths, sheetName) => {
   if (!xlsxLib) {
     throw new Error('Thư viện xuất Excel (XLSX) chưa sẵn sàng.');
   }
-  const aoa = [columns, ...rows];
-  const ws = xlsxLib.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = colWidths.map((wch) => ({ wch }));
-
-  const lastColIdx = Math.max(0, columns.length - 1);
-  const autoFilterRef = xlsxLib.utils.encode_range({
-    s: { r: 0, c: 0 },
-    e: { r: rows.length, c: lastColIdx }
-  });
-  ws['!autofilter'] = { ref: autoFilterRef };
-
+  const { worksheet, autoFilterRef } = createStyledWorksheet(
+    xlsxLib,
+    columns,
+    rows,
+    colWidths
+  );
   const wb = xlsxLib.utils.book_new();
-  xlsxLib.utils.book_append_sheet(wb, ws, sheetName);
+  xlsxLib.utils.book_append_sheet(wb, worksheet, sheetName);
   return {
     workbook: wb,
     sheetName,
@@ -574,6 +600,22 @@ export const QuestionBankExcelUtils = {
   getBankColumns: (bankType) => getBankColumns(bankType),
 
   /**
+   * Trả về danh sách 12 cột chuẩn Master File Thẻ Flashcard 3D.
+   * @returns {string[]}
+   */
+  getFlashcard12Columns: () => FLASHCARD_12_COLUMNS.slice(),
+
+  /**
+   * Chuyển đổi 1 bản ghi Kho Đề (`vocab` / `sentence`) sang đối tượng Thẻ Flashcard 12 cột.
+   * @param {Record<string, any>} item
+   * @param {any} bankType
+   * @param {any} lang
+   * @returns {Record<string, string> | null}
+   */
+  convertBankItemToFlashcard12Col: (item, bankType, lang) =>
+    convertBankItemToFlashcard12Col(item, bankType, lang),
+
+  /**
    * Phân tích và chuẩn hóa 5 biến thể đường dẫn (Google Sheets / Pub / Drive / GitHub / Static).
    * @param {any} rawUrl
    */
@@ -622,6 +664,57 @@ export const QuestionBankExcelUtils = {
   },
 
   /**
+   * Dựng Workbook Thẻ Flashcard 12 Cột chuẩn Master File nhiều Tab (`en_level_1..9` /
+   * `zh_level_1..9`, bỏ Tab rỗng, có `!cols` & `!autofilter` trên từng Tab) từ kho
+   * `vocab` hoặc `sentence`.
+   * @param {any[]} items
+   * @param {any} bankType
+   * @param {any} lang
+   * @returns {{
+   *   workbook: any,
+   *   sheetNames: string[],
+   *   totalRows: number,
+   *   skipped: number,
+   *   duplicatesRemoved: number
+   * }}
+   */
+  buildFlashcard12ColsWorkbook: (items, bankType, lang) => {
+    const xlsxLib = getXlsxLib();
+    if (!xlsxLib) {
+      throw new Error('Thư viện xuất Excel (XLSX) chưa sẵn sàng.');
+    }
+    const safeType = normalizeBankType(bankType);
+    if (safeType === 'cocoon') {
+      throw new Error('Kho Tổ Kén (Cocoon 1 - N) không hỗ trợ xuất sang Thẻ Flashcard 12 cột.');
+    }
+
+    const built = buildFlashcard12ColSheets(items, safeType, lang);
+    const wb = xlsxLib.utils.book_new();
+    /** @type {string[]} */
+    const sheetNames = [];
+
+    for (let i = 0; i < built.sheets.length; i += 1) {
+      const s = built.sheets[i];
+      const { worksheet } = createStyledWorksheet(
+        xlsxLib,
+        s.columns,
+        s.rows,
+        s.colWidths
+      );
+      xlsxLib.utils.book_append_sheet(wb, worksheet, s.sheetName);
+      sheetNames.push(s.sheetName);
+    }
+
+    return {
+      workbook: wb,
+      sheetNames,
+      totalRows: built.totalRows,
+      skipped: built.skipped,
+      duplicatesRemoved: built.duplicatesRemoved
+    };
+  },
+
+  /**
    * Chuyển Workbook sang mảng byte `.xlsx` (`Uint8Array`) dùng cho tải xuống & Unit Test.
    * @param {any} workbook
    * @returns {Uint8Array}
@@ -666,6 +759,55 @@ export const QuestionBankExcelUtils = {
       throw new Error('Trình duyệt không hỗ trợ tải xuống tệp Excel.');
     }
     return { fileName, count: rowCount };
+  },
+
+  /**
+   * Xuất Kho Đề `vocab` hoặc `sentence` sang tệp Excel Thẻ Flashcard 12 Cột chuẩn
+   * Master File 9 Tabs (tách biệt Từ Vựng vs Câu Văn, cô lập EN/ZH, tải Blob 1000ms).
+   * @param {any} lang
+   * @param {'vocab' | 'sentence' | string} bankType
+   * @param {any[]} [customItems]
+   * @returns {Promise<{ fileName: string, count: number, sheetCount: number, duplicatesRemoved: number }>}
+   */
+  exportBankAsFlashcards12Cols: async (lang, bankType, customItems) => {
+    const safeLang = normalizeLang(lang);
+    const safeType = normalizeBankType(bankType);
+    if (safeType === 'cocoon') {
+      throw new Error('Kho Tổ Kén (Cocoon) không xuất sang dạng Thẻ Flashcard 12 cột.');
+    }
+
+    let items = Array.isArray(customItems) ? customItems : null;
+    if (!items) {
+      await QuestionBankStore.ensureHydrated(safeLang, safeType);
+      items = QuestionBankStore.getBankItems(safeLang, safeType);
+    }
+
+    const built = QuestionBankExcelUtils.buildFlashcard12ColsWorkbook(
+      items,
+      safeType,
+      safeLang
+    );
+    if (built.totalRows === 0 || built.sheetNames.length === 0) {
+      throw new Error('Không có thẻ hợp lệ trong kho này để xuất dạng 12 cột.');
+    }
+
+    const bytes = QuestionBankExcelUtils.workbookToUint8Array(built.workbook);
+    const blob = new Blob([/** @type {any} */ (bytes)], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    });
+    const prefix = FLASHCARD_FILE_PREFIX_BY_TYPE[safeType];
+    const fileName = `${prefix}_${safeLang.toUpperCase()}_${buildExportStamp()}.xlsx`;
+
+    const ok = downloadBlobSafe(blob, fileName, BLOB_REVOKE_DELAY_MS);
+    if (!ok) {
+      throw new Error('Trình duyệt không hỗ trợ tải xuống tệp Excel Thẻ 12 cột.');
+    }
+    return {
+      fileName,
+      count: built.totalRows,
+      sheetCount: built.sheetNames.length,
+      duplicatesRemoved: built.duplicatesRemoved
+    };
   },
 
   /**

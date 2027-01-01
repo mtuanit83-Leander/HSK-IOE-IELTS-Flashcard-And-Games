@@ -1,8 +1,8 @@
 # BÁO CÁO RADAR RÀ SOÁT TOÀN ỨNG DỤNG FLASHCARD-3D
 
-* **Thời điểm quét:** 01/01/2027 - 16:37:37
-* **Phạm vi quét:** `194` tệp mã nguồn trong `src/`
-* **Thời gian thực thi:** `434 ms`
+* **Thời điểm quét:** 01/01/2027 - 22:52:58
+* **Phạm vi quét:** `200` tệp mã nguồn trong `src/`
+* **Thời gian thực thi:** `350 ms`
 
 ---
 
@@ -29,7 +29,7 @@ Các khóa dưới đây chưa có trong danh mục chuẩn `CANONICAL_FC_KEYS` 
 | `fc_ai_memory_vi` | 1 | `src/hooks/useCoreState.js:657` |
 | `fc_aichat_size` | 2 | `src/components/modals/AiChatModal.jsx:387`, `src/components/modals/AiChatModal.jsx:541` |
 | `fc_api_cooldowns` | 4 | `src/components/modals/ApiKeyModal.jsx:102`, `src/services/gemini/apiLockQueue.js:267`, `src/services/gemini/apiLockQueue.js:285` |
-| `fc_apikey_sheet_url` | 4 | `src/components/modals/LinkManagerModal.jsx:467`, `src/config/constants.js:16`, `src/hooks/useCoreState.js:448` |
+| `fc_apikey_sheet_url` | 4 | `src/components/modals/LinkManagerModal.jsx:459`, `src/config/constants.js:16`, `src/hooks/useCoreState.js:448` |
 | `fc_cards` | 1 | `src/config/constants.js:10` |
 | `fc_current_lang` | 1 | `src/config/constants.js:18` |
 | `fc_current_level_vi` | 1 | `src/hooks/useCoreState.js:653` |

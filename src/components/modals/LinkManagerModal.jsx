@@ -1,23 +1,28 @@
 // ============================================================================
 // FILE: src/components/modals/LinkManagerModal.jsx
-// NGUỒN GỐC: Tầng 6 (Components/Modals) — Phase 3 (Nâng cấp 2 Tab Quản trị Nguồn)
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 01/01/2027 - 09:29 (GMT+7)
+// NGUỒN GỐC: Tầng 6 (Components/Modals) — Phương án 2 (Hợp nhất Kho AI)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 01/01/2027 - 22:36 (GMT+7)
 // NHIỆM VỤ: Modal Quản lý Dữ liệu & Liên kết (Google Sheets, Google Drive,
-//           GitHub Raw/Blob, Excel & Kho AI tự sinh) với 2 Tab rạch ròi:
-//           1. Tab 1 (`Nguồn Thẻ & AI`): Bảo toàn 100% 6 khối tính năng cũ
-//              (API Key Sheet, Nguồn Từ vựng/Câu văn 9 Tabs, Nhập Sổ tay,
-//              Kho AI tự sinh + Xem trước, Xuất/Nhập Excel thẻ học).
-//           2. Tab 2 (`Kho Đề Thi — 3 Kho`): Nhúng trực tiếp
-//              `QuestionBankLinksPanel` quản lý 3 Kho Đề (`vocab`, `sentence`,
-//              `cocoon`) theo `lang` hiện hành (`en` / `zh`) mà không cần sửa
-//              `App.jsx` (Zero Breaking Changes, sạch tsc, Knip & Radar 0/0/0).
+//           GitHub Raw/Blob, Excel & 6 Kho Đề Chuẩn) với 2 Tab rạch ròi:
+//           1. Tab 1 (`Nguồn Thẻ & AI`): Bảo toàn trọn vẹn API Key Sheet,
+//              Nguồn Từ vựng/Câu văn Master File 9 Tabs, Nhập Sổ tay, Xuất/Nhập
+//              Excel thẻ học; đồng thời nâng cấp Khối 5 sang mô-đun chuyên trách
+//              `LegacyHarvestArchiveCard` (Xuất Thẻ Từ / Thẻ Câu 12 cột trực
+//              tiếp từ 6 Kho Đề Chuẩn + Khung Lưu trữ Lịch sử Kho AI cũ với
+//              Di cư 1-chạm Non-Destructive & tự ẩn khi = 0).
+//           2. Tab 2 (`Kho Đề Thi — 3 Kho`): Nhúng `QuestionBankLinksPanel`
+//              quản lý 3 Kho Đề (`vocab`, `sentence`, `cocoon`) theo `lang`
+//              hiện hành (`en` / `zh`), hỗ trợ chuyển nhanh từ Tab 1.
+//           3. Bảo toàn 100% hợp đồng Props & Exports (`0` sửa `App.jsx`),
+//              Draggable + A11y `Escape` có IME Guard, sạch `tsc`, `Knip` & Radar.
 // ============================================================================
 
 import React, { useState, useEffect, useRef } from 'react';
 import { Icons } from '../common/Icons';
 import { STORAGE_KEYS, DEFAULT_SHEETS } from '../../config/constants';
 import { QuestionBankLinksPanel } from './QuestionBankLinksPanel';
+import { LegacyHarvestArchiveCard } from './LegacyHarvestArchiveCard';
 
 /**
  * Helper hiển thị thông báo an toàn qua hệ thống Toast toàn cục.
@@ -147,7 +152,6 @@ export const LinkManagerModal = ({
   const fileInputRef = useRef(null);
   const [activeTab, setActiveTab] = useState(/** @type {'cards' | 'qbank'} */ ('cards'));
   const [notebookUrl, setNotebookUrl] = useState('');
-  const [showPreview, setShowPreview] = useState(false);
 
   // State và Ref phục vụ kéo thả cửa sổ (Draggable Modal)
   const [position, setPosition] = useState({ x: 0, y: 0 });
@@ -192,7 +196,6 @@ export const LinkManagerModal = ({
     setSentenceUrl(
       cleanUrl(safeReadStorage(defaultSentenceKey, '')) || getDefaultSheetUrl(lang, 'sentence')
     );
-    setShowPreview(false);
     setPosition({ x: 0, y: 0 });
     dragRef.current.isDragging = false;
     dragRef.current.didMove = false;
@@ -327,17 +330,6 @@ export const LinkManagerModal = ({
       fileInputRef.current.click();
     }
   };
-
-  // Tính tổng số câu hỏi đã thu hoạch trong Kho AI tự sinh
-  const safeHarvestPool =
-    aiHarvestPool && typeof aiHarvestPool === 'object' && !Array.isArray(aiHarvestPool)
-      ? aiHarvestPool
-      : {};
-
-  const totalHarvested = Object.values(safeHarvestPool).reduce(
-    (sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0),
-    0
-  );
 
   if (!isOpen) return null;
 
@@ -595,118 +587,16 @@ export const LinkManagerModal = ({
                 </div>
               </div>
 
-              {/* 5. Kho Dữ Liệu AI Tự Sinh */}
-              <div className="mb-4 bg-indigo-50 p-3 rounded-lg border border-indigo-200 shadow-sm relative overflow-hidden">
-                <div className="absolute -right-4 -top-4 opacity-10 pointer-events-none">
-                  <Icons.Sparkles size={64} />
-                </div>
-                <label className="text-sm font-bold text-indigo-800 mb-1 flex items-center gap-2 relative z-10">
-                  <Icons.Sparkles size={16} /> Kho Dữ Liệu AI Tự Sinh
-                </label>
-                <p className="text-[11px] text-indigo-600 mb-3 leading-tight relative z-10">
-                  Tự động thu thập các câu hỏi/thử thách do AI sáng tác trong quá trình chơi game
-                  ở chế độ &quot;AI Tự Sinh&quot;.
-                </p>
-                <div className="flex justify-between items-center bg-white p-2 rounded border border-indigo-100 mb-3 relative z-10">
-                  <span className="text-xs font-bold text-gray-600">
-                    Tổng số câu đã thu hoạch:
-                  </span>
-                  <span className="text-sm font-black text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full">
-                    {totalHarvested}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 mb-2 relative z-10">
-                  <button
-                    type="button"
-                    onClick={() => setShowPreview((prev) => !prev)}
-                    disabled={totalHarvested === 0}
-                    className={`p-2 rounded-lg font-bold text-xs flex items-center justify-center gap-1 transition-all shadow-sm border ${
-                      showPreview
-                        ? 'bg-indigo-100 text-indigo-700 border-indigo-300'
-                        : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
-                    } disabled:opacity-50`}
-                  >
-                    <Icons.Eye size={14} />{' '}
-                    {showPreview ? 'Đóng xem trước' : 'Xem trước'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (onClearHarvestPool) onClearHarvestPool();
-                      setShowPreview(false);
-                    }}
-                    disabled={totalHarvested === 0}
-                    className="p-2 bg-red-50 text-red-600 border border-red-200 rounded-lg hover:bg-red-100 font-bold text-xs flex items-center justify-center gap-1 transition-all shadow-sm disabled:opacity-50"
-                  >
-                    <Icons.Trash2 size={14} /> Làm rỗng
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={onExportHarvestToExcel}
-                  disabled={totalHarvested === 0}
-                  className="w-full p-2.5 bg-gradient-to-r from-indigo-500 to-purple-600 text-white rounded-lg hover:from-indigo-600 hover:to-purple-700 font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-50 disabled:from-gray-400 disabled:to-gray-500 shadow-md transition-all active:scale-95 relative z-10"
-                >
-                  <Icons.Download size={18} /> Xuất Kho AI ra Excel
-                </button>
-
-                {showPreview && totalHarvested > 0 && (
-                  <div className="mt-3 bg-white border border-indigo-100 rounded-lg p-2 max-h-[250px] overflow-y-auto custom-scrollbar relative z-10 animate-in slide-in-from-top-2">
-                    {Object.entries(safeHarvestPool).map(([level, items]) => {
-                      if (!Array.isArray(items) || items.length === 0) return null;
-                      const cleanLvl = String(level)
-                        .replace('level_', '')
-                        .replace(/_/g, ' ')
-                        .toUpperCase();
-                      return (
-                        <div key={level} className="mb-3 last:mb-0">
-                          <div className="text-[10px] font-bold text-indigo-400 uppercase tracking-wider mb-1 border-b border-indigo-50 pb-1 sticky top-0 bg-white/90 backdrop-blur-sm z-20">
-                            {cleanLvl} ({items.length})
-                          </div>
-                          <div className="space-y-2">
-                            {items.map((item, idx) => {
-                              if (!item || typeof item !== 'object') return null;
-                              const qText =
-                                item.wrongSentence ||
-                                item.displaySentence ||
-                                item.term ||
-                                'Chưa rõ';
-                              const aText =
-                                item.correction ||
-                                item.targetWord ||
-                                item.oddWord ||
-                                item.definition ||
-                                'Chưa rõ';
-                              const isWordsArray =
-                                Array.isArray(item.words) && item.words.length > 0;
-                              const displayQ = isWordsArray
-                                ? item.words.filter(Boolean).join(' • ')
-                                : qText;
-
-                              return (
-                                <div
-                                  key={`${level}_${idx}`}
-                                  className="bg-gray-50 p-2 rounded border border-gray-100 text-[10px]"
-                                >
-                                  <div className="font-bold text-gray-700 mb-0.5 line-clamp-2">
-                                    {displayQ}
-                                  </div>
-                                  <div className="flex items-center gap-1 text-green-600 font-bold">
-                                    <Icons.ChevronRight size={10} className="shrink-0" />{' '}
-                                    <span className="line-clamp-1">{aText}</span>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              {/* 5. Hợp nhất Xuất Thẻ 12 Cột từ 6 Kho Đề & Lưu trữ Lịch sử Kho AI cũ */}
+              <LegacyHarvestArchiveCard
+                isOpen={Boolean(isOpen && activeTab === 'cards')}
+                lang={lang}
+                aiHarvestPool={aiHarvestPool}
+                onExportHarvestToExcel={onExportHarvestToExcel}
+                onClearHarvestPool={onClearHarvestPool}
+                onOpenQuestionBankTab={() => setActiveTab('qbank')}
+                onNotify={notify}
+              />
 
               {/* 6. Xuất dữ liệu & Nhập/Xuất Excel */}
               <div className="mb-2">
