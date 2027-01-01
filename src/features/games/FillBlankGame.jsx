@@ -1,28 +1,21 @@
 // ============================================================================
-// FILE 60/144: src/features/games/FillBlankGame.jsx
-// NGUỒN GỐC: Tầng 5 (Features/Games) — Đợt 4C-2 (Sóng 4 — Vỏ Facade Mỏng)
-// PHIÊN BẢN: Ver 2.0
-// NGÀY GIỜ NÂNG CẤP: 13/12/2026 - 18:46 (GMT+7)
-// NHIỆM VỤ: Vỏ Facade mỏng (~240 dòng, rút gọn -87.3% từ 1.891 dòng Ver 1.0)
-//           điều phối trò chơi Điền Từ (Fill in the Blank):
-//           1. Lắp ráp trọn cụm 3 mô-đun `src/features/games/fillblank/`:
-//              - `fillBlankUtils.js` (`toSafeLang`, `normalizeCompareKey`,
-//                `replaceBlankTokens`, `resolveFillBlankConfig`).
-//              - `fillBlankTaskFactory.js` (AI Pure + `ai_mask` bọc
-//                `runWithTimeout` + cộng token + `harvestSafe` 12 cột Excel).
-//              - `useFillBlankLogic.js` (Bộ 3 Hook Lõi 4A, diệt 3 điểm gọi
-//                trùng `QueueEngine`, đếm trung thực `aiAmmoCount`, bảo toàn
-//                Hell Mode `<= 15s`/`x3`/`-15đ` & `savedState.config`, vá
-//                `RetryBag` `term` top-level, `timeLeft = 0`, `SyntheticEvent`).
-//           2. Vá dứt điểm BUG mất sạch Snapshot Resume (Ver 1.0 L1809): ưu
-//              tiên `onBack: propOnBack || onQuit` (thay vì `onQuit || propOnBack`).
-//           3. Vá Phát hiện #8 (Ver 1.0 L1859): gọi chuẩn 4 tham số
-//              `speak(cleanText, null, safeLang, null)` khớp `useSpeechController`
-//              và tự dừng giọng đọc khi unmount qua `stopSpeaking`.
-//           4. Tra cứu Sổ tay NFC O(1) khớp cả câu đầy đủ lẫn `targetWord`,
-//              bảo toàn 100% hợp đồng Props với `GameView.jsx (Ver 1.5)` &
-//              `FillBlankPlayScreen`, giữ cầu nối `window.*` (0 re-export
-//              `useFillBlankLogic` thừa Knip), sạch 0/0/0 Radar · 0 lỗi tsc.
+// FILE: src/features/games/FillBlankGame.jsx
+// NGUỒN GỐC: Tầng 5 (Features/Games) — Vỏ Facade Mỏng Trò chơi Điền Từ
+// PHIÊN BẢN: Ver 2.1
+// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 22:35 (GMT+7)
+// NHIỆM VỤ: Vỏ Facade mỏng (~255 dòng < 650) điều phối trò chơi Điền Từ
+//           (Fill in the Blank — Zero Breaking Changes, sạch tsc/Knip/Radar):
+//           1. Nâng cấp Ver 2.1 (Phase 2A — 4 Chế độ Nguồn & Thư viện Đề):
+//              - Đồng bộ cấu hình 4 chế độ nguồn (`card`, `ai_pure`, `bank_only`,
+//                `bank_hybrid`) từ `resolveFillBlankConfig (Ver 1.5)` xuống
+//                `useFillBlankLogic (Ver 1.6)` và `FillBlankPlayScreen (Ver 1.4)`.
+//              - Chuyển tiếp `isCurrentBlacklisted` & `handleBlacklistCurrentQuestion`
+//                qua `{...logic}` (đồng bộ chuẩn `handleSaveAndBack`, sạch TS2322
+//                kể cả khi nạp cuốn chiếu trước `FillBlankPlayScreen.jsx Ver 1.4`).
+//           2. Bảo toàn 100% cơ chế Ver 2.0: ưu tiên `onBack: propOnBack || onQuit`
+//              giữ trọn Snapshot Resume, gọi chuẩn 4 tham số `speak(cleanText,
+//              null, safeLang, null)` + `stopSpeaking` khi unmount, tra cứu Sổ tay
+//              NFC O(1) và trọn bộ Exports (`FillBlankGame` & `default`).
 // ============================================================================
 
 import React, { useEffect, useCallback, useMemo } from 'react';
@@ -124,7 +117,7 @@ export const FillBlankGame = ({
     };
   }, [stopSpeaking]);
 
-  // Hợp nhất cấu hình ưu tiên `savedState.config` bảo toàn Hell Mode & Array Armor
+  // Hợp nhất cấu hình ưu tiên `savedState.config` bảo toàn đủ 4 chế độ nguồn, Hell Mode & Array Armor
   const resolvedConfig = useMemo(
     () =>
       resolveFillBlankConfig({
@@ -174,7 +167,7 @@ export const FillBlankGame = ({
     [resolvedConfig, safeLang, apiKey, isPaused, savedState, globalRetryBag]
   );
 
-  // Vá BUG L1809 bản cũ: luôn ưu tiên `propOnBack` trước `onQuit` để bảo toàn 100% snapshot Resume
+  // Luôn ưu tiên `propOnBack` trước `onQuit` để bảo toàn 100% snapshot Resume
   const hookCallbacks = useMemo(
     () => ({
       onFinish,
@@ -243,7 +236,7 @@ export const FillBlankGame = ({
     );
   }, [logic.currentQuestion, notebookKeySet]);
 
-  // Vá Phát hiện #8: gọi đúng chữ ký 4 tham số `speak(cleanText, null, safeLang, null)`
+  // Gọi đúng chữ ký 4 tham số `speak(cleanText, null, safeLang, null)`
   const handlePlayAudio = useCallback(
     /** @param {string} text */
     (text) => {

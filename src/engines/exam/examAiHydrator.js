@@ -1,30 +1,29 @@
 // ============================================================================
 // FILE: src/engines/exam/examAiHydrator.js
 // NGUỒN GỐC: Tầng 3 (Engines/Exam) — Đường ống nạp & đúc câu hỏi Khảo thí / AI Thuần
-// PHIÊN BẢN: Ver 1.5
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 22:25 (GMT+7)
+// PHIÊN BẢN: Ver 1.6
+// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 13:15 (GMT+7)
 // NHIỆM VỤ: Mô-đun điều phối đường ống nạp & đúc câu hỏi bất đồng bộ
 //           (`executeHydrateQuestion`): đọc Kho đề Lai Offline (`FcDB`),
-//           ủy thác Luồng Đọc Hiểu sang `examPassageBuilder.js` (`16/16`
-//           thuộc tính), điều phối 3 khối AI (Legacy 2-Shot, Fast 1-Shot,
-//           7 dạng bài đặc thù), kiểm định cấu trúc & 3 tín hiệu ngôn ngữ,
-//           xáo trộn sạch bias nguồn và chuẩn hóa đầu ra Mini-Games.
-//           Nâng cấp Ver 1.5 (Phase 0A — Multi-Select `contentTiers[]` & Vá F1
-//           Cách ly Sư phạm Multi-Level × Multi-Tier):
-//           1. Mở rộng `readSyllabusMetaFlags` nhận mảng `contentTiers[]` chuẩn
-//              hóa qua `normalizeContentTiers` (tương thích ngược 100% với chuỗi
-//              đơn `contentTier`) và chuyển tiếp vào `pickNextSyllabusTarget`.
-//           2. Vá lỗi F1 (Cách ly Sư phạm tuyệt đối khi trộn nhiều Level × Tier):
-//              tính `effectiveForgeLevel = activeSyllabusTarget?.levelKey || level`
-//              truyền đồng bộ xuống `forgeContext` / `forgeBaseCard` / `forgeMatrix`,
-//              `ensureFillBlankDistractors(..., effectiveForgeLevel, displaySentence)`
-//              (đủ 6 tham số cho Polarity & Casing Guard), `_sanitizeAiItem` và
-//              `_normalizeForMinigame` — bảo đảm câu thuộc `en_level_2 · low`
-//              trong phiên trộn `Level 2 + Level 5` không bao giờ bị pha tạp cấp.
-//           3. Gắn `targetObj.level = syllabusTarget.levelKey` trong
-//              `attachSyllabusMetadata` để thu hoạch Harvest & Kho Đề lưu đúng
-//              cấp độ thật của từng câu; bảo toàn 1/1 named export, `< 650` dòng,
-//              `0` `export default` thừa, sạch `tsc` / `Knip` / Radar.
+//           ủy thác Luồng Đọc Hiểu sang `examPassageBuilder.js`, điều phối
+//           3 khối AI (Legacy 2-Shot, Fast 1-Shot, 7 dạng bài đặc thù),
+//           Giáo trình 486 chuyên đề Multi-Select (`contentTiers[]`), Cách ly
+//           Sư phạm từng ô gốc (`effectiveForgeLevel`), kiểm định cấu trúc &
+//           3 tín hiệu ngôn ngữ, xáo trộn sạch bias nguồn và chuẩn hóa đầu ra.
+//           Nâng cấp Ver 1.6 (Phase 1 — Lượt 5/6):
+//           1. Nạp Merge-Safe (`ensureHydrated`) cho `InstantDedupLedger` &
+//              `QuestionBankStore` đúng loại kho (`vocab`/`sentence`/`cocoon`)
+//              trước khi dựng Prompt & kiểm định trùng lặp.
+//           2. Bơm khối `buildScopedAvoidancePrompt` (<= 12 câu cùng chuyên đề
+//              + <= 8 thực thể bão hòa, cô lập EN/ZH) song hành lịch sử toàn cục.
+//           3. Nâng cấp `assertNotDuplicate` lên 3 tầng (`Blacklist` + `FNV-1a
+//              64-bit` + Adaptive Jaccard & Content-Word Overlap) chạy song hành
+//              `_isDuplicate` legacy.
+//           4. Zero-Delay Producer Commit (0ms) vào `InstantDedupLedger` &
+//              Auto-Vault bản nguyên mẫu (câu đơn + `listening` -> `cocoon` +
+//              rã `match`/`match_hard`) vào đúng 1 trong 6 Kho Đề ngay sau QA.
+//           - Bảo toàn 1/1 named export (`executeHydrateQuestion`), < 650 dòng,
+//             0 export default thừa (`Knip = 0`), sạch `tsc` & Radar (`R05/R06`).
 // ============================================================================
 
 import { FcDB } from '../../services/db.js';
@@ -37,7 +36,10 @@ import {
   buildSyllabusPromptBlock
 } from '../pedagogy/grammarSyllabusEngine.js';
 import { AiFactoryEngine } from '../aiFactory.js';
+import { buildScopedAvoidancePrompt } from '../factory/aiFactoryUtils.js';
 import { GameAlgoEngine } from '../gameOfflineEngine.js';
+import { InstantDedupLedger } from '../bank/instantDedupLedger.js';
+import { QuestionBankStore } from '../bank/questionBankStore.js';
 import {
   getErrorMessage,
   shuffleChoicesByQuestionType
@@ -57,13 +59,11 @@ import {
 import { hydratePassageFlow } from './examPassageBuilder.js';
 
 // ============================================================================
-// 1. HELPER ĐỊNH TUYẾN GIÁO TRÌNH 486 CHUYÊN ĐỀ & GẮN METADATA SƯ PHẠM
+// 1. HELPER GIÁO TRÌNH 486 CHUYÊN ĐỀ, KHO ĐỀ 6 KHO & SỔ TAY CHỐNG TRÙNG
 // ============================================================================
 
 /**
- * Kiểm tra chuỗi hoặc mảng đầu vào có chứa ít nhất 1 mã bậc độ sâu tường minh
- * (`low` / `middle` / `high`) hay không.
- *
+ * Kiểm tra đầu vào có chứa ít nhất 1 mã bậc độ sâu hợp lệ (`low`/`middle`/`high`).
  * @param {any} rawValue
  * @returns {boolean}
  */
@@ -75,19 +75,14 @@ const hasValidTierToken = (rawValue) => {
     const parts = String(items[i]).split(/[,+|]/);
     for (let j = 0; j < parts.length; j += 1) {
       const clean = parts[j].trim().toLowerCase();
-      if (clean === 'low' || clean === 'middle' || clean === 'high') {
-        return true;
-      }
+      if (clean === 'low' || clean === 'middle' || clean === 'high') return true;
     }
   }
   return false;
 };
 
 /**
- * Kiểm tra xem metadata có truyền tường minh cài đặt Giáo trình (`contentTiers[]` /
- * `contentTier` hoặc ghim `grammarFocusId !== 'auto'`) hay không, đồng thời chuẩn
- * hóa về mảng chính tắc `contentTiers[]`.
- *
+ * Đọc và chuẩn hóa cấu hình Giáo trình Multi-Select (`contentTiers[]` & `grammarFocusId`).
  * @param {Record<string, any>} safeMeta
  * @returns {{
  *   hasExplicitTier: boolean,
@@ -105,25 +100,19 @@ const readSyllabusMetaFlags = (safeMeta) => {
   const hasExplicitTier = hasValidTierToken(rawTierInput);
   const contentTiers = normalizeContentTiers(rawTierInput);
   const contentTier = contentTiers[0] || 'middle';
-
   const rawFocus = String(safeMeta?.grammarFocusId || '').trim();
-  const hasPinnedFocus = Boolean(
-    rawFocus && rawFocus.toLowerCase() !== 'auto'
-  );
-  const grammarFocusId = hasPinnedFocus ? rawFocus : 'auto';
-
+  const hasPinnedFocus = Boolean(rawFocus && rawFocus.toLowerCase() !== 'auto');
   return {
     hasExplicitTier,
     hasPinnedFocus,
     contentTiers,
     contentTier,
-    grammarFocusId
+    grammarFocusId: hasPinnedFocus ? rawFocus : 'auto'
   };
 };
 
 /**
  * Ánh xạ loại câu hỏi nội bộ sang `gameType` chuẩn của `GrammarSyllabusEngine`.
- *
  * @param {string} tType
  * @param {{ isSentenceMode?: boolean, isReadingFlow?: boolean }} [ctx={}]
  * @returns {string}
@@ -134,20 +123,91 @@ const resolveSyllabusGameType = (tType, ctx = {}) => {
   if (tType.includes('spot_mistake') || tType.includes('spotmistake')) return 'spot_mistake';
   if (tType.includes('scramble')) return 'scramble';
   if (tType.includes('listening')) return 'listening';
-  if (
-    ctx.isSentenceMode ||
-    tType.includes('grammar') ||
-    tType.includes('multiple_choice')
-  ) {
+  if (ctx.isSentenceMode || tType.includes('grammar') || tType.includes('multiple_choice')) {
     return 'grammar_mcq';
   }
   return '';
 };
 
 /**
- * Dựng chỉ dẫn bổ sung nhẹ khi nhánh `ioe_fill_blank` chạy theo `grammarId` legacy
- * (từ `MICRO_PROMPTS` trong các bài thi Mock Test IOE cũ).
- *
+ * Định tuyến loại kho (`vocab` / `sentence` / `cocoon`) tương ứng với dạng câu hỏi đơn.
+ * @param {string} tType
+ * @param {boolean} isSentenceMode
+ * @returns {'vocab' | 'sentence' | 'cocoon'}
+ */
+const resolveProducerBankType = (tType, isSentenceMode) => {
+  if (tType.includes('listening') || tType.includes('reading')) return 'cocoon';
+  if (
+    tType.includes('fill_blank') ||
+    tType.includes('fillblank') ||
+    tType.includes('spot_mistake') ||
+    tType.includes('spotmistake') ||
+    tType.includes('scramble') ||
+    tType.includes('grammar')
+  ) {
+    return 'sentence';
+  }
+  if (
+    tType.includes('odd_one_out') ||
+    tType.includes('oddoneout') ||
+    tType.includes('pronunciation') ||
+    tType.includes('image_quiz') ||
+    tType.includes('imagequiz')
+  ) {
+    return 'vocab';
+  }
+  return isSentenceMode ? 'sentence' : 'vocab';
+};
+
+/**
+ * Nạp Merge-Safe cho `InstantDedupLedger` & `QuestionBankStore` trước khi gọi AI.
+ * @param {'en' | 'zh'} targetLang
+ * @param {'vocab' | 'sentence' | 'cocoon'} bankType
+ * @returns {Promise<void>}
+ */
+const ensureProducerBankHydrated = async (targetLang, bankType) => {
+  const safeLedger = /** @type {any} */ (InstantDedupLedger);
+  const safeBank = /** @type {any} */ (QuestionBankStore);
+  /** @type {Promise<any>[]} */
+  const tasks = [];
+  if (safeLedger && typeof safeLedger.ensureHydrated === 'function') {
+    tasks.push(safeLedger.ensureHydrated(targetLang).catch(() => null));
+  }
+  if (safeBank && typeof safeBank.ensureHydrated === 'function') {
+    tasks.push(safeBank.ensureHydrated(targetLang, bankType).catch(() => null));
+  }
+  if (tasks.length > 0) await Promise.all(tasks);
+};
+
+/**
+ * Dựng khối chỉ dẫn chống lặp đúng chuyên đề & đa dạng hóa thực thể từ `InstantDedupLedger`.
+ * @param {Record<string, any>} scopeCtx
+ * @param {'en' | 'zh'} targetLang
+ * @param {boolean} isCocoon
+ * @returns {string}
+ */
+const buildProducerScopedPrompt = (scopeCtx, targetLang, isCocoon) => {
+  const safeLedger = /** @type {any} */ (InstantDedupLedger);
+  if (!safeLedger) return '';
+  const scope =
+    typeof safeLedger.buildPromptScope === 'function'
+      ? safeLedger.buildPromptScope(scopeCtx)
+      : typeof safeLedger.getScopedAvoidanceContext === 'function'
+        ? safeLedger.getScopedAvoidanceContext(scopeCtx)
+        : null;
+  if (!scope || typeof scope !== 'object') return '';
+  return buildScopedAvoidancePrompt({
+    recentExamples: Array.isArray(scope.recentExamples) ? scope.recentExamples : [],
+    overusedEntities: Array.isArray(scope.overusedEntities)
+      ? scope.overusedEntities
+      : [],
+    lang: targetLang,
+    isCocoon
+  });
+};
+
+/**
+ * Dựng chỉ dẫn bổ sung nhẹ khi nhánh `ioe_fill_blank` chạy theo `grammarId` legacy.
  * @param {string} userGrammarConstraint
  * @param {'en' | 'zh'} targetLang
  * @param {boolean} isHellMode
@@ -170,47 +230,39 @@ const buildLegacyFillBlankGuardInstruction = (
   if (userGrammarConstraint) {
     instruction +=
       "4. TUÂN THỦ NGỮ PHÁP CHỈ ĐỊNH: 'targetWord' phản ánh chính xác [YÊU CẦU NGỮ PHÁP ÉP BUỘC TỪ NGƯỜI DÙNG] ở trên" +
-      (targetLang === 'zh'
-        ? ' (100% chữ Hán giản thể, không Pinyin).\n'
-        : '.\n');
+      (targetLang === 'zh' ? ' (100% chữ Hán giản thể, không Pinyin).\n' : '.\n');
   }
   return instruction;
 };
 
 /**
- * Gắn toàn bộ metadata chuyên đề từ `GrammarSyllabusEngine` (gồm cả `level` gốc
- * của chuyên đề khi chơi Multi-Level) vào đối tượng câu hỏi đầu ra.
- *
+ * Gắn toàn bộ metadata chuyên đề & `levelKey` gốc từ `GrammarSyllabusEngine` vào đầu ra.
  * @param {any} targetObj
  * @param {import('../pedagogy/grammarSyllabusEngine.js').SyllabusTarget | null} syllabusTarget
  */
 const attachSyllabusMetadata = (targetObj, syllabusTarget) => {
   if (!targetObj || typeof targetObj !== 'object' || !syllabusTarget) return;
-
   targetObj.grammarTopicId = syllabusTarget.grammarTopicId;
   targetObj.grammarLabel = syllabusTarget.grammarLabel;
   targetObj.grammarCategory = syllabusTarget.category;
   targetObj.contentTier = syllabusTarget.contentTier;
   targetObj.contentTierLabel = syllabusTarget.contentTierLabel;
   targetObj.sentenceForm = syllabusTarget.sentenceForm;
-  if (syllabusTarget.levelKey) {
-    targetObj.level = syllabusTarget.levelKey;
-  }
-
+  if (syllabusTarget.levelKey) targetObj.level = syllabusTarget.levelKey;
   if (!Array.isArray(targetObj.grammar_type) || targetObj.grammar_type.length === 0) {
     targetObj.grammar_type = [syllabusTarget.grammarLabel];
   }
 };
 
 // ============================================================================
-// 2. CỖ MÁY NẠP ĐẠN NGUYÊN TỬ TỐI THƯỢNG (HYDRATION PIPELINE)
+// 2. CỖ MÁY NẠP ĐẠN NGUYÊN TỬ TỐI THƯỢNG (HYDRATION PIPELINE — PHASE 1)
 // ============================================================================
 
 /**
  * Điều phối nạp câu hỏi từ Kho đề Offline hoặc Nhà máy AI cho cả Mock Test
- * lẫn 10 Mini-Games, kèm Động cơ Giáo trình 486 chuyên đề (`contentTiers[]`
- * Multi-Select `Low / Middle / High`), Cách ly Sư phạm từng ô gốc, kiểm định
- * cấu trúc, chiều ngôn ngữ, độ khó `hardMode` / `hell` & chống trùng lặp.
+ * lẫn 10 Mini-Games, tích hợp Giáo trình 486 chuyên đề Multi-Select, Sổ Tay
+ * Chống Trùng 3 tầng (`InstantDedupLedger`) và tự động lưu nguyên mẫu vào 6 Kho
+ * Đề (`QuestionBankStore`) ngay tại cửa ra Producer (0ms).
  *
  * @param {Record<string, any>} engineCtx
  * @param {Record<string, any> | null | undefined} metadata
@@ -229,8 +281,9 @@ export const executeHydrateQuestion = async (
   const safeFactory = /** @type {any} */ (AiFactoryEngine);
   const safeAlgo = /** @type {any} */ (GameAlgoEngine);
   const safeDb = /** @type {any} */ (FcDB);
+  const safeLedger = /** @type {any} */ (InstantDedupLedger);
+  const safeBank = /** @type {any} */ (QuestionBankStore);
 
-  // Clone nông 2 pha: Không bao giờ làm bẩn metadata gốc nếu giữa chừng trượt QA / lỗi
   /** @type {Record<string, any>} */
   const safeMeta = metadata && typeof metadata === 'object' ? { ...metadata } : {};
   const { id, track, level, type, topic, passageGroup, mode, grammarId } = safeMeta;
@@ -253,7 +306,6 @@ export const executeHydrateQuestion = async (
   const isHellMode = normalizedDifficulty === 'hell';
   const syllabusFlags = readSyllabusMetaFlags(safeMeta);
 
-  // TRẠM TRÍCH XUẤT NGỮ PHÁP LEGACY (`MICRO_PROMPTS`) & MÀNG LỌC TƯƠNG THÍCH NGƯỢC
   /** @param {any} metaId */
   const extractGrammarPrompt = (metaId) => {
     /** @type {Record<string, any>} */
@@ -276,7 +328,6 @@ export const executeHydrateQuestion = async (
   };
 
   const userGrammarConstraint = extractGrammarPrompt(grammarId);
-
   console.log('[ExamEngine] Hydrating via Universal Engine for type: ' + type);
 
   /** @type {any} */
@@ -291,7 +342,6 @@ export const executeHydrateQuestion = async (
   /** @type {any[]} */
   let userHistory = [];
 
-  // Nạp cấu hình Offline (Chỉ dành cho Mock Test)
   if (safeDb && !isMinigame) {
     try {
       const r = await safeDb.get('fc_exam_ratio');
@@ -305,7 +355,6 @@ export const executeHydrateQuestion = async (
     }
   }
 
-  // Tra cứu Kho đề Offline hỗ trợ đầy đủ Multi-select Array Armor cho level & topic
   /** @param {any} targetType */
   const fetchFromOfflinePool = (targetType) => {
     const langBucket = harvestPool?.[targetLang];
@@ -316,20 +365,13 @@ export const executeHydrateQuestion = async (
     for (let li = 0; li < levelList.length; li++) {
       const lvlBucket = langBucket[levelList[li]];
       if (!lvlBucket || typeof lvlBucket !== 'object') continue;
-
       const topicsToScan = topicList.length > 0 ? topicList : Object.keys(lvlBucket);
-
       for (let ti = 0; ti < topicsToScan.length; ti++) {
-        const topicBucket = lvlBucket[topicsToScan[ti]];
-        const items = topicBucket?.[targetType];
-        if (Array.isArray(items) && items.length > 0) {
-          candidateItems.push(...items);
-        }
+        const items = lvlBucket[topicsToScan[ti]]?.[targetType];
+        if (Array.isArray(items) && items.length > 0) candidateItems.push(...items);
       }
     }
-
     if (candidateItems.length === 0) return null;
-    // Bảo vệ item.id rỗng/undefined không bị loại nhầm khi userHistory có phần tử lỗi
     const available = candidateItems.filter(
       (item) => item && (!item.id || !userHistory.includes(item.id))
     );
@@ -351,7 +393,6 @@ export const executeHydrateQuestion = async (
 
   // ==========================================================================
   // CHIẾN DỊCH ĐỌC HIỂU: ỦY THÁC THUẬT TOÁN "BẺ KÉN" SANG `examPassageBuilder.js`
-  // (Hỗ trợ đầy đủ Multi-Select `contentTiers[]` & Cách ly Sư phạm theo levelKey)
   // ==========================================================================
   if (isReadingFlow) {
     let readingConstraint = userGrammarConstraint;
@@ -380,7 +421,6 @@ export const executeHydrateQuestion = async (
     }
 
     const effectiveReadingLevel = readingSyllabusTarget?.levelKey || level;
-
     const passageOutcome = await hydratePassageFlow({
       engineCtx: self,
       originalMetadata: metadata,
@@ -397,7 +437,10 @@ export const executeHydrateQuestion = async (
       passedHistory,
       userGrammarConstraint: readingConstraint,
       fetchFromOfflinePool,
-      autoHarvest
+      autoHarvest,
+      contentTier: readingSyllabusTarget?.contentTier || syllabusFlags.contentTier,
+      grammarTopicId: readingSyllabusTarget?.grammarTopicId || '',
+      grammarLabel: readingSyllabusTarget?.grammarLabel || ''
     });
 
     if ('result' in passageOutcome && passageOutcome.earlyReturn) {
@@ -447,7 +490,6 @@ export const executeHydrateQuestion = async (
       const picked = fetchFromOfflinePool(type);
       if (picked && picked.content) {
         const qContent = JSON.parse(JSON.stringify(picked.content));
-
         if (isMcqQuizFlow) {
           ensureMcqOrientation(qContent, {
             targetLang,
@@ -462,7 +504,6 @@ export const executeHydrateQuestion = async (
             localDeck: localDeckForOffline
           });
         } else {
-          // Xáo trộn sạch Pronunciation / Listening / OddOneOut lấy từ Kho đề Offline
           shuffleChoicesByQuestionType(qContent, type, {
             isTfng: tType.includes('tfng') || safeMeta._subType === 'tfng'
           });
@@ -486,15 +527,8 @@ export const executeHydrateQuestion = async (
     // 2. Gọi Nhà máy AI nếu chưa có từ Kho đề Offline
     if (!generatedData) {
       try {
-        if (!apiKey) {
-          throw new Error('Missing API Key for Exam Hydration.');
-        }
+        if (!apiKey) throw new Error('Missing API Key for Exam Hydration.');
 
-        // Kích hoạt Động cơ Giáo trình 486 chuyên đề (Multi-Select Levels[] × ContentTiers[]):
-        // - Luôn bật cho `ioe_fill_blank` (trừ khi Mock Test truyền `grammarId` legacy
-        //   mà không ghim `grammarFocusId`).
-        // - Mở cổng sẵn cho `grammar_mcq`, `spot_mistake`, `scramble`, `listening`
-        //   khi caller truyền tường minh `contentTiers`/`contentTier` hoặc `grammarFocusId`.
         const syllabusGameType = resolveSyllabusGameType(tType, {
           isSentenceMode,
           isReadingFlow: false
@@ -529,19 +563,47 @@ export const executeHydrateQuestion = async (
           }
         }
 
-        // [Vá F1 — Cách ly Sư phạm Multi-Level]: Khóa chặt cấp độ đúc & kiểm định
-        // về đúng `levelKey` của chuyên đề vừa bốc (VD `en_level_2`), không để
-        // lây nhiễm cấp độ cao hơn khi người dùng chọn Multi-Level ở Header.
         const effectiveForgeLevel = activeSyllabusTarget?.levelKey || level;
+        const targetBankType = resolveProducerBankType(
+          tType,
+          isSentenceMode || Boolean(activeSyllabusTarget)
+        );
 
-        let finalHistoryPrompt = '';
-        if (safeFactory && mergedHistory.length > 0) {
-          finalHistoryPrompt = safeFactory.getHistoryPrompt(mergedHistory);
-        }
+        // Merge-Safe Hydration trước khi dựng Scoped Prompt & kiểm định trùng lặp
+        await ensureProducerBankHydrated(targetLang, targetBankType);
+
+        const producerScopeCtx = {
+          lang: targetLang,
+          bankType: targetBankType,
+          type,
+          dataMode: isSentenceMode ? 'sentence' : 'vocab',
+          level: effectiveForgeLevel,
+          contentTier: activeSyllabusTarget?.contentTier || syllabusFlags.contentTier,
+          grammarTopicId: activeSyllabusTarget?.grammarTopicId || '',
+          grammarLabel: activeSyllabusTarget?.grammarLabel || '',
+          grammarCategory: activeSyllabusTarget?.category || '',
+          sentenceForm: activeSyllabusTarget?.sentenceForm || '',
+          topic: aiTopic || safeTopicLabel,
+          askMode: isReverse ? 'def' : 'term',
+          isReverse,
+          difficulty: normalizedDifficulty || (isHardMode ? 'hard' : 'easy'),
+          source: 'ai'
+        };
+
+        const scopedAvoidancePrompt = buildProducerScopedPrompt(
+          producerScopeCtx,
+          targetLang,
+          targetBankType === 'cocoon'
+        );
+        const baseHistoryPrompt =
+          safeFactory && mergedHistory.length > 0
+            ? safeFactory.getHistoryPrompt(mergedHistory)
+            : '';
         const effectiveGrammarPrefix = activeSyllabusTarget
           ? syllabusPromptBlock
           : userGrammarConstraint;
-        finalHistoryPrompt = effectiveGrammarPrefix + finalHistoryPrompt;
+        const finalHistoryPrompt =
+          effectiveGrammarPrefix + scopedAvoidancePrompt + baseHistoryPrompt;
 
         /** @type {any} */
         let tempGeneratedData = null;
@@ -552,6 +614,14 @@ export const executeHydrateQuestion = async (
 
         /** @param {any} candidate */
         const assertNotDuplicate = (candidate) => {
+          if (safeLedger && typeof safeLedger.checkCandidate === 'function') {
+            const dupRes = safeLedger.checkCandidate(candidate, producerScopeCtx);
+            if (dupRes && dupRes.isDuplicate) {
+              throw new Error(
+                `[Duplicate Detected] Sổ Tay Chống Trùng phát hiện trùng lặp (${dupRes.reason || 'duplicate'}). Ép AI đúc lại.`
+              );
+            }
+          }
           if (
             typeof self._extractTermsToCheck !== 'function' ||
             typeof self._isDuplicate !== 'function'
@@ -567,9 +637,7 @@ export const executeHydrateQuestion = async (
           }
         };
 
-        // --------------------------------------------------------------------
-        // KHỐI LOGIC 1: LẮP RÁP 2-SHOT LEGACY (QUIZ / IMAGE QUIZ / MOCK MATCH)
-        // --------------------------------------------------------------------
+        // KHỐI 1: LẮP RÁP 2-SHOT LEGACY (QUIZ / IMAGE QUIZ / MOCK MATCH)
         if (isMcqQuizFlow && useLegacyAi) {
           console.log('[ExamEngine] Running Legacy 2-Shot AI for: ' + type);
           const dataModeParam = isSentenceMode ? 'sentence' : 'vocab';
@@ -583,7 +651,6 @@ export const executeHydrateQuestion = async (
             isReverse
           );
           if (!tempGeneratedData) throw new Error('AI returned empty data');
-
           assertNotDuplicate(tempGeneratedData);
 
           /** @type {any[]} */
@@ -611,28 +678,23 @@ export const executeHydrateQuestion = async (
           }
 
           if (!Array.isArray(dists) || dists.length < 3) {
-            if (safeAlgo?.OptionsEngine?.offline_generateOptions) {
-              const baseTextForTrap = isReverse
-                ? tempGeneratedData.term
-                : tempGeneratedData.definition;
-              dists = safeAlgo.OptionsEngine.offline_generateOptions(
-                baseTextForTrap,
-                localDeckForOffline,
-                targetLang,
-                dataTypeArg,
-                3,
-                isReverse,
-                isHardMode
-              );
-            } else {
-              dists = [];
-            }
+            dists = safeAlgo?.OptionsEngine?.offline_generateOptions
+              ? safeAlgo.OptionsEngine.offline_generateOptions(
+                  isReverse ? tempGeneratedData.term : tempGeneratedData.definition,
+                  localDeckForOffline,
+                  targetLang,
+                  dataTypeArg,
+                  3,
+                  isReverse,
+                  isHardMode
+                )
+              : [];
           }
 
-          const correctOptText = isReverse
-            ? tempGeneratedData.term
-            : tempGeneratedData.definition;
-          const correctOpt = { text: correctOptText, isCorrect: true };
+          const correctOpt = {
+            text: isReverse ? tempGeneratedData.term : tempGeneratedData.definition,
+            isCorrect: true
+          };
           const wrongOpts = (Array.isArray(dists) ? dists : []).slice(0, 3).map((d) => ({
             text: typeof d === 'object' && d !== null ? d.text : d,
             meaning: typeof d === 'object' && d !== null ? d.meaning : undefined,
@@ -649,9 +711,7 @@ export const executeHydrateQuestion = async (
             localDeck: localDeckForOffline
           });
         }
-        // --------------------------------------------------------------------
-        // KHỐI LOGIC 2: ĐÚC NGUYÊN KHỐI 1-SHOT (QUIZ / IMAGE QUIZ / MOCK MATCH)
-        // --------------------------------------------------------------------
+        // KHỐI 2: ĐÚC NGUYÊN KHỐI 1-SHOT (QUIZ / IMAGE QUIZ / MOCK MATCH)
         else if (isMcqQuizFlow && !useLegacyAi) {
           console.log('[ExamEngine] Running Fast 1-Shot AI for: ' + type);
           const useGrammarForge =
@@ -659,8 +719,6 @@ export const executeHydrateQuestion = async (
             Boolean(userGrammarConstraint) ||
             Boolean(activeSyllabusTarget);
           const forgeType = useGrammarForge ? 'grammar_mcq' : 'vocab_mcq';
-          const dataModeParam = useGrammarForge ? 'sentence' : 'vocab';
-
           tempGeneratedData = await safeFactory.forgeContext(
             forgeType,
             effectiveForgeLevel,
@@ -668,12 +726,11 @@ export const executeHydrateQuestion = async (
             apiKey,
             aiTopic,
             finalHistoryPrompt,
-            dataModeParam,
+            useGrammarForge ? 'sentence' : 'vocab',
             isReverse,
             isHardMode
           );
           if (!tempGeneratedData) throw new Error('AI returned empty data for ' + forgeType);
-
           assertNotDuplicate(tempGeneratedData);
 
           ensureMcqOrientation(tempGeneratedData, {
@@ -686,9 +743,7 @@ export const executeHydrateQuestion = async (
             localDeck: localDeckForOffline
           });
         }
-        // --------------------------------------------------------------------
-        // KHỐI LOGIC 3: CÁC DẠNG BÀI ĐẶC THÙ (SPOT / FILL / SCRAMBLE / ODD / PRON / LISTEN / MATCH)
-        // --------------------------------------------------------------------
+        // KHỐI 3: CÁC DẠNG BÀI ĐẶC THÙ (SPOT / FILL / SCRAMBLE / ODD / PRON / LISTEN / MATCH)
         else {
           if (
             tType === safeIoe?.QUESTION_TYPES?.IOE_SPOT_MISTAKE ||
@@ -713,7 +768,6 @@ export const executeHydrateQuestion = async (
                   targetLang,
                   isHellMode
                 );
-
             tempGeneratedData = await safeFactory.forgeContext(
               'fill_blank',
               effectiveForgeLevel,
@@ -724,7 +778,6 @@ export const executeHydrateQuestion = async (
               'sentence',
               false
             );
-
             if (tempGeneratedData) {
               tempGeneratedData.displaySentence = applyClozeBlank(
                 tempGeneratedData.displaySentence,
@@ -747,14 +800,13 @@ export const executeHydrateQuestion = async (
             tType === 'ioe_scramble' ||
             tType === 'scramble'
           ) {
-            const scrambleMode = safeMeta.dataMode === 'vocab' ? 'vocab' : 'sentence';
             tempGeneratedData = await safeFactory.forgeBaseCard(
               effectiveForgeLevel,
               targetLang,
               apiKey,
               aiTopic,
               finalHistoryPrompt,
-              scrambleMode,
+              safeMeta.dataMode === 'vocab' ? 'vocab' : 'sentence',
               false
             );
           } else if (
@@ -830,25 +882,17 @@ export const executeHydrateQuestion = async (
           }
 
           if (!tempGeneratedData) throw new Error('AI returned empty data for type: ' + type);
-
           assertNotDuplicate(tempGeneratedData);
         }
 
-        // Gắn metadata chuyên đề ngữ pháp (kèm levelKey thật) ngay sau khi AI đúc thành công
         if (activeSyllabusTarget) {
           attachSyllabusMetadata(tempGeneratedData, activeSyllabusTarget);
         }
-
-        // Ghi nhận Token an toàn trước khi chuẩn hóa (vì API đã thực sự tiêu thụ token)
         safeAddTotalTokens(tempGeneratedData._tokenUsage);
 
-        // --------------------------------------------------------------------
-        // TRẠM KIỂM ĐỊNH THỐNG NHẤT (CHẠY CHO CẢ MOCK TEST LẪN 10 MINI-GAMES)
-        // --------------------------------------------------------------------
+        // TRẠM KIỂM ĐỊNH THỐNG NHẤT (MOCK TEST & 10 MINI-GAMES)
         const structuralCheck = validateRawQuestionData(tempGeneratedData, type, isMinigame);
-        if (!structuralCheck.valid) {
-          throw new Error(structuralCheck.reason);
-        }
+        if (!structuralCheck.valid) throw new Error(structuralCheck.reason);
 
         if (
           typeof self._sanitizeAiItem === 'function' &&
@@ -859,23 +903,25 @@ export const executeHydrateQuestion = async (
           );
         }
 
-        // Triệt tiêu 100% thiên lệch vị trí nguồn của AI cho Pronunciation, Listening, OddOneOut...
         if (!isMcqQuizFlow) {
           shuffleChoicesByQuestionType(tempGeneratedData, type, {
             isTfng: tType.includes('tfng') || safeMeta._subType === 'tfng'
           });
         }
 
-        // Đạn đã vượt qua toàn bộ kiểm định -> Ghi nhận vào bộ nhớ chống lặp
+        // Zero-Delay Producer Commit (0ms) + Auto-Vault bản nguyên mẫu vào 1 trong 6 Kho Đề
+        if (safeLedger && typeof safeLedger.commitCandidate === 'function') {
+          safeLedger.commitCandidate(tempGeneratedData, producerScopeCtx);
+        }
+        if (safeBank && typeof safeBank.autoVault === 'function') {
+          safeBank.autoVault(tempGeneratedData, producerScopeCtx);
+        }
         if (typeof self._syncMemory === 'function') {
           self._syncMemory(tempGeneratedData, type);
         }
 
         const rawTermSnapshot = tempGeneratedData.term || '';
 
-        // --------------------------------------------------------------------
-        // BƯỚC CHUẨN HÓA ĐẦU RA CHO MINI-GAMES (BLOCK 2.7c)
-        // --------------------------------------------------------------------
         if (isMinigame && typeof self._normalizeForMinigame === 'function') {
           const normalizerType = tType === 'match_hard' ? 'match' : tType;
           tempGeneratedData = await self._normalizeForMinigame(
@@ -887,15 +933,15 @@ export const executeHydrateQuestion = async (
             safeTopicLabel,
             apiKey
           );
-
-          // Khôi phục trường `term` tầng ngoài cho ImageQuiz (vì examNormalizer khớp 'quiz' trước 'image_quiz')
-          if (isImageQuiz && tempGeneratedData && typeof tempGeneratedData === 'object') {
-            if (!tempGeneratedData.term && rawTermSnapshot) {
-              tempGeneratedData.term = rawTermSnapshot;
-            }
+          if (
+            isImageQuiz &&
+            tempGeneratedData &&
+            typeof tempGeneratedData === 'object' &&
+            !tempGeneratedData.term &&
+            rawTermSnapshot
+          ) {
+            tempGeneratedData.term = rawTermSnapshot;
           }
-
-          // Bảo toàn metadata chuyên đề & levelKey ở tầng ngoài cho mọi Mini-Game sau khi normalize
           if (activeSyllabusTarget && tempGeneratedData && typeof tempGeneratedData === 'object') {
             attachSyllabusMetadata(tempGeneratedData, activeSyllabusTarget);
           }
@@ -908,7 +954,6 @@ export const executeHydrateQuestion = async (
           }
           isNewHarvest = true;
         }
-
         generatedData = tempGeneratedData;
       } catch (error) {
         console.error(

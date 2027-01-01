@@ -1,29 +1,28 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/useFillBlankLogic.js
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Sub-Hook Điều phối Điền Từ
-// PHIÊN BẢN: Ver 1.5
-// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 09:08 (GMT+7)
+// PHIÊN BẢN: Ver 1.6
+// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 22:12 (GMT+7)
 // NHIỆM VỤ: Sub-Hook điều khiển toàn bộ vòng đời trò chơi Điền Từ (Fill in the
 //           Blank — 1/1 named export, 0 export default thừa, sạch Knip/tsc/Radar):
-//           1. Băng đạn AI 100% Tinh khiết (`strictAiOnly: sourceMode === 'ai_pure'`):
-//              - Dùng `popNextValidItem()` rút sạch tuần tự các viên hợp lệ còn
-//                trong băng; CHỈ kích hoạt `getJitFallbackFillQuestion` (Cứu hộ
-//                2 Tầng Không Lặp) khi băng đạn thực sự bằng `0` sau `maintainQueue`.
-//           2. Khóa cứng Phanh AI `Option A` (theo wall-clock `aiCooldownUntilRef`):
-//              - Chặn cứng trong `nextRound()`, `handleSkip()` và `toggleResultPause()`
-//                khi vẫn còn thời gian làm nguội AI (`aiCooldownUntilRef > Date.now()`).
-//           3. Cách ly tuyệt đối đạn cứu hộ (`_isRescued`) khỏi `globalRetryBag`
-//              trên mọi cổng (sai/skip/timeout, Back, `beforeunload`, `unmount_exit`).
-//           4. Luật Số lượt thử 2 / 2 / 1 (`maxAttempts` từ `resolveFillBlankConfig`):
-//              - Dễ (`2` lượt), Khó (`2` lượt), Địa Ngục (`1` lượt Sudden Death),
-//                kẹp an toàn `savedFillBlank.attempts` trong `[0, maxAttempts - 1]`
-//                khi Resume phiên cũ và phản hồi Toast `apostropheMismatch` cho dấu `'`.
-//           5. Nâng cấp Ver 1.5 (Phase 0B — Multi-Select `Low / Middle / High`):
-//              - Bổ sung `cardMaskTierCursorRef` (reset về `0` khi mở ván mới)
-//                và truyền vào `createFactoryContext` phục vụ xoay vòng đều trên
-//                `contentTiers[]` cho nhánh Card Mode + AI Đục lỗ (`ai_mask`).
-//              - Lưu & khôi phục trọn vẹn song song `contentTiers[]` + `contentTier`
-//                trong `buildSessionSnapshot` (tương thích ngược 100% phiên cũ).
+//           1. Nâng cấp Ver 1.6 (Phase 2A — 4 Chế độ Nguồn & Thư viện Đề):
+//              - Bổ sung `sessionBankServedIdsRef` & `sessionBankServedHashesRef`
+//                (truyền vào `createFactoryContext` chống trùng prefetch 4 viên &
+//                dội ngược Auto-Vault D1; tự nạp lại ID/Hash câu đang mở khi Resume).
+//              - Vá đếm băng đạn trung thực `syncHonestAiAmmoCount` & `validatePoppedQuestion`
+//                chấp nhận câu `_fromQuestionBank` từ Excel/Sheet (`isAiGenerated: false`, D3/E12).
+//              - Khóa cứng Phanh AI động `0s` cho `bank_only` & mọi câu rút từ Kho Đề
+//                (`_fromQuestionBank === true`, E13); chỉ bật Phanh `Option A` cho câu AI thật.
+//              - Gọi `CrossGameAdapter.markPlayed` đúng 1 lần tại Consumer sau khi chốt
+//                câu (gắn cờ `_bankPlayedMarked` chống cộng đúp khi Resume, E14).
+//              - Bổ sung `isCurrentBlacklisted` & `handleBlacklistCurrentQuestion`:
+//                gọi `CrossGameAdapter.removeAndBlacklist` + `localRemoveFromRetryBag`
+//                (kèm lưới an toàn `InstantDedupLedger.addToBlacklist`) chặn hồi sinh 30% (D2/D12).
+//              - Bảo toàn trọn vẹn 4 chế độ `sourceMode` (`card`/`ai_pure`/`bank_only`/
+//                `bank_hybrid`) khi khởi động, tắt cảnh báo thiếu thẻ ở `bank_*` và Resume sạch.
+//           2. Bảo toàn 100% Luật 2/2/1 (Sudden Death Địa Ngục), Multi-Select
+//              `contentTiers[]`, xoay vòng `cardMaskTierCursorRef`, cách ly `_isRescued`
+//              khỏi `RetryBag`, Anti-Cheat 4 cổng và trọn 26+ thuộc tính đầu ra.
 // ============================================================================
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -31,6 +30,8 @@ import {
   readAiCoreConfig,
   readFreshAiMemory
 } from '../../../utils/aiRuntimeUtils.js';
+import { InstantDedupLedger } from '../../../engines/bank/instantDedupLedger.js';
+import { CrossGameAdapter } from '../../../engines/bank/crossGameAdapter.js';
 import {
   resolveActiveApiKey,
   getConfiguredUiCooldown
@@ -64,10 +65,10 @@ import {
  */
 
 /**
- * Sub-Hook quản lý toàn bộ state, hàng đợi AI tinh khiết, phanh làm nguội Option A,
- * chấm điểm EN/ZH + Pinyin 1-1, luật số lượt thử 2/2/1 (Sudden Death cho Địa Ngục),
- * Multi-Select bậc kiến thức `contentTiers[]`, chuyên đề `grammarFocusId` và tự lưu
- * cho trò chơi Điền Từ.
+ * Sub-Hook quản lý toàn bộ state, hàng đợi 4 chế độ nguồn (`card`/`ai_pure`/
+ * `bank_only`/`bank_hybrid`), phanh làm nguội AI động Option A, đánh dấu LRP
+ * `markPlayed` đúng 1 lần tại Consumer, thao tác "Xóa & Cấm" (`removeAndBlacklist`),
+ * chấm điểm EN/ZH + Pinyin 1-1, luật 2/2/1 và tự lưu cho trò chơi Điền Từ.
  *
  * @param {Array<Record<string, any>>} [cards=[]]
  * @param {Record<string, any>} [config={}]
@@ -88,8 +89,8 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       ? savedState.fillBlankState
       : null;
 
-  // Hợp nhất cấu hình ưu tiên `savedState.config` bảo toàn Hell Mode, maxAttempts (2/2/1),
-  // Multi-Select `contentTiers[]` + `contentTier`, `grammarFocusId` & Array Armor
+  // Hợp nhất cấu hình ưu tiên `savedState.config` bảo toàn đủ 4 mã sourceMode,
+  // Hell Mode (2/2/1), Multi-Select `contentTiers[]` + `contentTier`, `grammarFocusId`
   const resolved = resolveFillBlankConfig({
     savedState,
     config: cfg,
@@ -100,7 +101,14 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     safeLang
   });
 
-  const { sourceMode, effectiveAiMode, timerMode, effectiveTimeLimit } = resolved;
+  const {
+    sourceMode,
+    isBankOnly,
+    isBankHybrid,
+    effectiveAiMode,
+    timerMode,
+    effectiveTimeLimit
+  } = resolved;
   const resolvedMaxAttempts =
     Number(resolved.maxAttempts) || (resolved.isHellMode ? 1 : 2);
   const isPaused = Boolean(cfg.isPaused);
@@ -140,7 +148,6 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
         ? sanitizeFillBlankStatusForSave(savedFillBlank?.checkStatus)
         : 'idle')
   );
-  // Kẹp an toàn `savedFillBlank.attempts` trong [0, maxAttempts - 1] khi Resume phiên cũ
   const [attempts, setAttempts] = useState(() => {
     if (!hasRestorableActiveQuestion) return 0;
     const rawSavedAttempts = Math.max(0, Number(savedFillBlank?.attempts) || 0);
@@ -164,6 +171,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   );
   const [isGenerating, setIsGenerating] = useState(() => !hasRestorableActiveQuestion);
   const [aiAmmoCount, setAiAmmoCount] = useState(0);
+  const [isCurrentBlacklisted, setIsCurrentBlacklisted] = useState(false);
 
   /** @type {import('react').MutableRefObject<Record<string, any>>} */
   const configRef = useRef({});
@@ -175,6 +183,10 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   const deckRef = useRef([]);
   /** @type {import('react').MutableRefObject<Record<string, any> | null>} */
   const globalRetryBagRef = useRef(globalRetryBag);
+  /** @type {import('react').MutableRefObject<Set<string>>} */
+  const sessionBankServedIdsRef = useRef(new Set());
+  /** @type {import('react').MutableRefObject<Set<string>>} */
+  const sessionBankServedHashesRef = useRef(new Set());
   /** @type {import('react').MutableRefObject<number>} */
   const cardMaskTierCursorRef = useRef(0);
   /** @type {import('react').MutableRefObject<string[]>} */
@@ -183,6 +195,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   const isTransitioningRef = useRef(false);
   const isGeneratingRef = useRef(isGenerating);
   const isPausedRef = useRef(isPaused);
+  const isCurrentBlacklistedRef = useRef(isCurrentBlacklisted);
   const needsNextOnExitRef = useRef(false);
   const retryResetTimerRef = useRef(
     /** @type {ReturnType<typeof setTimeout> | null} */ (null)
@@ -205,6 +218,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   globalRetryBagRef.current = globalRetryBag;
   isGeneratingRef.current = isGenerating;
   isPausedRef.current = isPaused;
+  isCurrentBlacklistedRef.current = isCurrentBlacklisted;
 
   /** @type {import('react').MutableRefObject<(opts?: Record<string, any>) => Record<string, any> | null>} */
   const buildSnapshotRef = useRef(() => null);
@@ -222,11 +236,18 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     })
   );
 
-  // Chốt chặn tuyệt đối không đẩy thẻ cứu hộ (`_isRescued`) vào `globalRetryBag` ở mọi cổng
+  // Chốt chặn tuyệt đối không đẩy thẻ cứu hộ (`_isRescued`) hoặc câu vừa Blacklist vào `globalRetryBag`
   const safeAddToRetryBag = useCallback(
     /** @param {string} gameType @param {any} payload */
     (gameType, payload) => {
-      if (!payload || payload._isRescued || payload.origin?._isRescued) return;
+      if (
+        !payload ||
+        payload._isRescued ||
+        payload.origin?._isRescued ||
+        isCurrentBlacklistedRef.current
+      ) {
+        return;
+      }
       const addFn = callbacksRef.current?.addToRetryBag;
       if (typeof addFn !== 'function') return;
       try {
@@ -239,7 +260,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   );
 
   // ==========================================================================
-  // 2. LẮP RÁP BỘ 3 HOOK LÕI (STRICT AI QUEUE + PHANH OPTION A + ANTI-CHEAT)
+  // 2. LẮP RÁP BỘ 3 HOOK LÕI (QUEUE + PHANH OPTION A ĐỘNG + ANTI-CHEAT 4 CỔNG)
   // ==========================================================================
   const session = useMiniGameSession({
     gameType: 'fillblank',
@@ -292,6 +313,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     harvestSafe
   } = session;
 
+  // Chỉ bật strictAiOnly cho `ai_pure` (cho phép câu Kho Đề Excel/Sheet ở `bank_only`/`bank_hybrid`)
   const queue = useGameQueueCoordinator({
     mode: 'single',
     strictAiOnly: sourceMode === 'ai_pure',
@@ -318,6 +340,14 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     return effectiveTimeLimit;
   })();
 
+  // Phanh AI động: tắt sạch cho `bank_only` và các câu đang chơi rút từ Thư viện Đề (E13)
+  const isCurrentAiThrottled = Boolean(
+    !isBankOnly &&
+      effectiveAiMode &&
+      hasActiveApiKeyNow &&
+      !currentQuestion?._fromQuestionBank
+  );
+
   const timer = useGameTimer({
     initialTimeLeft: initialTimeLeftValue,
     timerMode,
@@ -330,7 +360,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     isElapsedActive: !isGenerating,
     initialElapsed: savedFillBlank ? Number(savedFillBlank.time) || 0 : 0,
     stepMs: 1000,
-    isAiPowered: Boolean(effectiveAiMode && hasActiveApiKeyNow),
+    isAiPowered: isCurrentAiThrottled,
     aiCooldownDefaultSec: 9,
     isMountedRef,
     hasExitedRef,
@@ -385,17 +415,23 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   }, [aiCooldownUntilRef, aiWaitTimeRef]);
 
   // ==========================================================================
-  // 3. ĐẾM TRUNG THỰC `aiAmmoCount` & TIỆN ÍCH CƠ BẢN
+  // 3. ĐẾM TRUNG THỰC `aiAmmoCount` (D3), MARK PLAYED & BLACKLIST (D2/D12)
   // ==========================================================================
   const syncHonestAiAmmoCount = useCallback(() => {
     if (!isMountedRef.current) return;
     const coord = coordinatorRef.current;
     if (coord && typeof coord.getPendingItems === 'function') {
       const pending = coord.getPendingItems();
-      const honestAiCount = Array.isArray(pending)
-        ? pending.filter((item) => Boolean(item && item.isAiGenerated && !item._isRescued)).length
+      const honestCount = Array.isArray(pending)
+        ? pending.filter((item) =>
+            Boolean(
+              item &&
+                (item.isAiGenerated || item._fromQuestionBank) &&
+                !item._isRescued
+            )
+          ).length
         : 0;
-      setAiAmmoCount(honestAiCount);
+      setAiAmmoCount(honestCount);
     } else {
       setAiAmmoCount(0);
     }
@@ -438,7 +474,12 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   const localPushToRetryBag = useCallback(
     /** @param {FillBlankQuestion | Record<string, any> | null} questionData */
     (questionData) => {
-      if (!questionData || questionData._isRescued || questionData.origin?._isRescued) {
+      if (
+        !questionData ||
+        questionData._isRescued ||
+        questionData.origin?._isRescued ||
+        isCurrentBlacklistedRef.current
+      ) {
         return;
       }
       const payload = buildFillBlankRetryPayload(questionData);
@@ -482,6 +523,90 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     []
   );
 
+  /**
+   * Đánh dấu câu hỏi đã chơi xong đúng 1 lần duy nhất tại Consumer (chống cộng đúp
+   * khi Resume E14, cập nhật thứ tự Least-Recently-Played cho cả câu Kho Đề lẫn AI Auto-Vault).
+   * @param {FillBlankQuestion | Record<string, any> | null} question
+   */
+  const markCurrentQuestionPlayedOnce = useCallback((question) => {
+    if (
+      !question ||
+      question._isRescued ||
+      question._bankPlayedMarked ||
+      !question._bankItemId
+    ) {
+      return;
+    }
+    question._bankPlayedMarked = true;
+    const targetLang = question._bankLang || configRef.current.safeLang;
+    const targetBankType = question._bankType || 'sentence';
+    try {
+      CrossGameAdapter.markPlayed(targetLang, targetBankType, question._bankItemId);
+    } catch (err) {
+      console.warn('[useFillBlankLogic] CrossGameAdapter.markPlayed warning:', err);
+    }
+  }, []);
+
+  /**
+   * Xóa câu hỏi hiện tại khỏi Thư viện Đề & ghi Sổ Đen Blacklist vĩnh viễn,
+   * đồng thời dọn sạch khỏi `RetryBag` chống hồi sinh 30% (D2/D12/E11).
+   * @returns {boolean}
+   */
+  const handleBlacklistCurrentQuestion = useCallback(() => {
+    const curQ = latestStateRef.current?.currentQuestion;
+    if (!curQ || !curQ._bankItemId || isCurrentBlacklistedRef.current) {
+      return false;
+    }
+
+    const curCfg = configRef.current;
+    const targetLang = curQ._bankLang || curCfg.safeLang;
+    const targetBankType = curQ._bankType || 'sentence';
+
+    let removed = false;
+    try {
+      removed = CrossGameAdapter.removeAndBlacklist(
+        targetLang,
+        targetBankType,
+        curQ._bankItemId,
+        'user_deleted_in_game'
+      );
+    } catch (err) {
+      console.warn('[useFillBlankLogic] removeAndBlacklist warning:', err);
+    }
+
+    // Lưới an toàn: bảo đảm mã băm luôn được ghi vào Sổ Đen dù bản ghi đã xóa trước đó
+    if (!removed && curQ._bankExactHash) {
+      try {
+        InstantDedupLedger.addToBlacklist(
+          targetLang,
+          curQ._bankExactHash,
+          'user_deleted_in_game'
+        );
+      } catch (err) {
+        console.warn('[useFillBlankLogic] addToBlacklist warning:', err);
+      }
+    }
+
+    // Dọn sạch khỏi Túi Nháp 30% chống hồi sinh câu lỗi (D2/E11)
+    if (curQ.origin?.term) localRemoveFromRetryBag(curQ.origin.term);
+    if (curQ.targetWord) localRemoveFromRetryBag(curQ.targetWord);
+
+    sessionBankServedIdsRef.current.add(String(curQ._bankItemId));
+    if (curQ._bankExactHash) {
+      sessionBankServedHashesRef.current.add(String(curQ._bankExactHash));
+    }
+
+    isCurrentBlacklistedRef.current = true;
+    setIsCurrentBlacklisted(true);
+    safeShowToast(
+      removed
+        ? 'Đã xóa câu khỏi Thư viện Đề & ghi vào Sổ Đen vĩnh viễn!'
+        : 'Đã ghi câu vào Sổ Đen Blacklist vĩnh viễn!',
+      'warning'
+    );
+    return true;
+  }, [localRemoveFromRetryBag, safeShowToast]);
+
   /** @returns {FillBlankTaskFactoryContext} */
   const createFactoryContext = useCallback(
     () => ({
@@ -489,6 +614,8 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       enrichedCardsRef,
       deckRef,
       globalRetryBagRef,
+      sessionBankServedIdsRef,
+      sessionBankServedHashesRef,
       cardMaskTierCursorRef,
       historyQueueRef,
       isInitializingRef,
@@ -499,8 +626,8 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   );
 
   /**
-   * Bộ kiểm định rút đạn cho `popNextValidItem`: bảo đảm băng đạn `ai_pure` chỉ nhả
-   * câu AI sạch 100%, bỏ qua phần tử lỗi/cứu hộ nếu có.
+   * Bộ kiểm định rút đạn cho `popNextValidItem`: bảo đảm `ai_pure` chỉ nhả câu AI
+   * sạch 100%, đồng thời chấp nhận đầy đủ câu `_fromQuestionBank` ở `bank_only`/`bank_hybrid`.
    * @param {any} rawItem
    * @returns {FillBlankQuestion | null}
    */
@@ -514,6 +641,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     if (!normalized) return null;
     if (
       curCfg.sourceMode === 'ai_pure' &&
+      !normalized._fromQuestionBank &&
       (normalized._isRescued || normalized.isAiGenerated === false)
     ) {
       return null;
@@ -545,21 +673,21 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       }
 
       const curCfg = configRef.current;
-      const modeNow = curCfg.sourceMode === 'ai_pure' ? 'ai_pure' : 'card';
+      const modeNow = String(curCfg.sourceMode || 'card');
+      const isCardDeckMode = modeNow === 'card';
       const pendingBaseCards = extractCleanBaseCardsFromQueue(
         coordinatorRef.current,
         modeNow
       );
-      const mergedDeck =
-        modeNow === 'ai_pure'
-          ? []
-          : sanitizeFillBlankDeck(
-              [
-                ...pendingBaseCards,
-                ...(Array.isArray(deckRef.current) ? deckRef.current : [])
-              ],
-              enrichedCardsRef.current
-            );
+      const mergedDeck = !isCardDeckMode
+        ? []
+        : sanitizeFillBlankDeck(
+            [
+              ...pendingBaseCards,
+              ...(Array.isArray(deckRef.current) ? deckRef.current : [])
+            ],
+            enrichedCardsRef.current
+          );
 
       return {
         fillBlankState: {
@@ -605,7 +733,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   fetchTaskRef.current = () => fetchFillBlankTask(createFactoryContext());
 
   // ==========================================================================
-  // 4. HIỂN THỊ CÂU HỎI & CHUYỂN VÒNG (PHANH OPTION A + CỨU HỘ CHỈ KHI AMMO=0)
+  // 4. HIỂN THỊ CÂU HỎI & CHUYỂN VÒNG (PHANH ĐỘNG 0s KHO ĐỀ + CỨU HỘ KHI AMMO=0)
   // ==========================================================================
   const presentQuestion = useCallback(
     /** @param {any} rawQuestion @param {{ showStartToast?: boolean }} [opts={}] */
@@ -629,6 +757,8 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       latestStateRef.current.checkStatus = 'idle';
       latestStateRef.current.attempts = 0;
 
+      isCurrentBlacklistedRef.current = false;
+      setIsCurrentBlacklisted(false);
       setCurrentQuestion(prepared);
       setInputBuffer('');
       setCheckStatus('idle');
@@ -640,12 +770,18 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
 
       resetTimeLeft(Number(curCfg.effectiveTimeLimit) || 30);
 
-      // Bật phanh AI wall-clock đúng cấu hình `uiCooldown` (tắt sạch về 0s khi Offline / uiCooldown=0)
+      // Phanh AI động (E13): 0s cho `bank_only` & mọi câu rút từ Thư viện Đề (`_fromQuestionBank`)
       const hasKey = Boolean(resolveActiveApiKey(curCfg.apiKey));
-      const cooldownSec =
-        hasKey && (curCfg.sourceMode === 'ai_pure' || curCfg.effectiveAiMode)
-          ? getConfiguredUiCooldown(9)
-          : 0;
+      const shouldApplyAiCooldown = Boolean(
+        hasKey &&
+          !curCfg.isBankOnly &&
+          !prepared._fromQuestionBank &&
+          prepared.isAiGenerated &&
+          (curCfg.sourceMode === 'ai_pure' ||
+            curCfg.sourceMode === 'bank_hybrid' ||
+            curCfg.effectiveAiMode)
+      );
+      const cooldownSec = shouldApplyAiCooldown ? getConfiguredUiCooldown(9) : 0;
       if (cooldownSec > 0) {
         startAiWaitCooldown(cooldownSec);
       } else {
@@ -719,7 +855,8 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       const curCfg = configRef.current;
       const hasKey = Boolean(resolveActiveApiKey(curCfg.apiKey));
       const isOfflineFastTrack =
-        curCfg.sourceMode === 'card' && (!curCfg.effectiveAiMode || !hasKey);
+        curCfg.sourceMode === 'bank_only' ||
+        (curCfg.sourceMode === 'card' && (!curCfg.effectiveAiMode || !hasKey));
       const { loadingTime } = readAiCoreConfig({ defaultLoadingTime: 22 });
       const timeoutMs = loadingTime * 1000;
 
@@ -781,18 +918,23 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
 
       const curCfg = configRef.current;
       const hasKey = Boolean(resolveActiveApiKey(curCfg.apiKey));
+      const isCardMode = curCfg.sourceMode === 'card';
       const isPureAi = curCfg.sourceMode === 'ai_pure';
       const isOfflineFastTrack =
-        curCfg.sourceMode === 'card' && (!curCfg.effectiveAiMode || !hasKey);
+        curCfg.sourceMode === 'bank_only' ||
+        (isCardMode && (!curCfg.effectiveAiMode || !hasKey));
       const { maxAmmo, loadingTime } = readAiCoreConfig({
         defaultMaxAmmo: 4,
         defaultLoadingTime: 22
       });
       const timeoutMs = loadingTime * 1000;
 
-      // Trường hợp 1: Resume phiên chơi đã lưu
+      // Trường hợp 1: Resume phiên chơi đã lưu (bảo toàn trọn 4 chế độ nguồn E14)
       if (savedFillBlank) {
-        if (!isPureAi) {
+        sessionBankServedIdsRef.current.clear();
+        sessionBankServedHashesRef.current.clear();
+
+        if (isCardMode) {
           const cleanRestored = sanitizeFillBlankDeck(
             savedFillBlank.deck,
             enrichedCardsRef.current
@@ -805,6 +947,19 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
           deckRef.current = [];
         }
 
+        if (initialRestoredQuestion) {
+          if (initialRestoredQuestion._bankItemId) {
+            sessionBankServedIdsRef.current.add(
+              String(initialRestoredQuestion._bankItemId)
+            );
+          }
+          if (initialRestoredQuestion._bankExactHash) {
+            sessionBankServedHashesRef.current.add(
+              String(initialRestoredQuestion._bankExactHash)
+            );
+          }
+        }
+
         mountCoordinator(() => fetchTaskRef.current(), maxAmmo, {
           strictAiOnly: isPureAi
         });
@@ -815,13 +970,18 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
           setIsGenerating(false);
 
           const savedWait = Number(savedFillBlank.aiWaitTime);
-          if (
+          const allowRestoredCooldown = Boolean(
             hasKey &&
-            (isPureAi || curCfg.effectiveAiMode) &&
-            Number.isFinite(savedWait) &&
-            savedWait > 0
-          ) {
+              !curCfg.isBankOnly &&
+              !initialRestoredQuestion._fromQuestionBank &&
+              (isPureAi || isBankHybrid || curCfg.effectiveAiMode) &&
+              Number.isFinite(savedWait) &&
+              savedWait > 0
+          );
+          if (allowRestoredCooldown) {
             startAiWaitCooldown(savedWait);
+          } else {
+            clearAiWaitTimer();
           }
 
           maintainQueue({ isInitial: false, timeoutMs, isOfflineFastTrack })
@@ -849,6 +1009,11 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
 
       // Trường hợp 2: Bắt đầu ván mới hoàn toàn
       cardMaskTierCursorRef.current = 0;
+      sessionBankServedIdsRef.current.clear();
+      sessionBankServedHashesRef.current.clear();
+      isCurrentBlacklistedRef.current = false;
+      setIsCurrentBlacklisted(false);
+
       isGeneratingRef.current = true;
       setIsGenerating(true);
       setPlayedCount(0);
@@ -859,7 +1024,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       setWrongCount(0);
       isInitializingRef.current = true;
 
-      if (!isPureAi) {
+      if (isCardMode) {
         const rawValidCount = (enrichedCardsRef.current || []).filter(
           (c) => c && typeof c.term === 'string' && c.term.trim() !== ''
         ).length;
@@ -902,7 +1067,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
   }, []);
 
   // ==========================================================================
-  // 6. TƯƠNG TÁC NGƯỜI DÙNG (CHẤM ĐIỂM 2/2/1, BỎ QUA, HẾT GIỜ, THOÁT, KẾT THÚC)
+  // 6. TƯƠNG TÁC NGƯỜI DÙNG (CHẤM ĐIỂM 2/2/1, MARK PLAYED, BỎ QUA, THOÁT)
   // ==========================================================================
   const settleQuestionAsWrong = useCallback(
     /** @param {string} toastMsg */
@@ -916,6 +1081,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
         Number(curCfg?.maxAttempts) || (curCfg?.isHellMode ? 1 : 2);
 
       clearRetryResetTimer();
+      markCurrentQuestionPlayedOnce(curQ);
       localPushToRetryBag(curQ);
       const nextWrong = (Number(cur.wrongCount) || 0) + 1;
 
@@ -938,6 +1104,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
       clearRetryResetTimer,
       localPushToRetryBag,
       logMistake,
+      markCurrentQuestionPlayedOnce,
       persistNow,
       safeShowToast,
       scheduleNextCountdown
@@ -970,6 +1137,8 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
 
     if (evaluation.isCorrect) {
       clearRetryResetTimer();
+      markCurrentQuestionPlayedOnce(curQ);
+
       if (evaluation.normTarget !== evaluation.normInput) {
         cur.inputBuffer = curQ.targetWord;
         setInputBuffer(curQ.targetWord);
@@ -1016,8 +1185,6 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
 
     const hasApostropheMismatch = Boolean(evaluation.apostropheMismatch);
 
-    // Chế độ Địa Ngục (maxAttempts = 1): gõ sai lượt đầu chốt thua tức thì (Sudden Death)
-    // Chế độ Dễ / Khó (maxAttempts = 2): gõ sai lượt thứ 2 chốt thua
     if (newAttempts >= maxAttempts) {
       const finalWrongMsg = curCfg.isHellMode
         ? hasApostropheMismatch
@@ -1055,6 +1222,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     hasExitedRef,
     isMountedRef,
     localRemoveFromRetryBag,
+    markCurrentQuestionPlayedOnce,
     persistNow,
     safeShowToast,
     scheduleAutoSave,
@@ -1064,7 +1232,6 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
 
   const handleSkip = useCallback(() => {
     const cur = latestStateRef.current;
-    // Khóa cứng Phanh AI Option A chống bấm Bỏ qua rút cạn băng đạn
     if (
       isAiCooldownLocked() ||
       !cur?.currentQuestion ||
@@ -1170,7 +1337,7 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     ]
   );
 
-  // Bảo toàn đủ 25/25 thuộc tính gốc + bổ sung `isQueueFetching` cho UI Phanh Option A
+  // Bảo toàn đủ 26 thuộc tính gốc + bổ sung `isCurrentBlacklisted` & `handleBlacklistCurrentQuestion`
   return {
     currentQuestion,
     inputBuffer,
@@ -1193,6 +1360,8 @@ export const useFillBlankLogic = (cards = [], config = {}, callbacks = {}) => {
     aiAmmoCount,
     aiWaitTime,
     isQueueFetching,
+    isCurrentBlacklisted,
+    handleBlacklistCurrentQuestion,
     checkAnswer,
     handleNext: nextRound,
     handleSkip,

@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/engines/factory/aiFactoryUtils.js
-// NGUỒN GỐC: Tầng 3 (Engines/Factory) — Giải phẫu src/engines/aiFactory.js
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 15:37 (GMT+7)
+// NGUỒN GỐC: Tầng 3 (Engines/Factory) — Giải phẫu & Nâng cấp src/engines/aiFactory.js
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 13:09 (GMT+7)
 // NHIỆM VỤ: Mô-đun tiện ích lõi cho cụm Nhà máy AI (`src/engines/factory/*`):
 //           1. Chuẩn hóa ngôn ngữ (`en`/`zh`), quy đổi cấp độ CEFR/HSK đa chọn,
 //              tính ngưỡng từ loại động (`10%`/`20%`) và Array Armor chủ đề.
@@ -10,18 +10,14 @@
 //              và ghi nhận `fc_total_tokens` an toàn qua `safeLocalStorageSet` (R05 = 0).
 //           3. Ma trận Chuyển hóa Thị giác EN/ZH, lọc từ khóa ảnh rác/chữ Hán,
 //              dựng URL ảnh sạch qua `buildSmartImageUrl`.
-//           4. Nâng cấp Ver 1.2 — Vá tận gốc `buildHistoryPrompt` (report2.md):
-//              - Quy đổi nháy cong iOS/Mac (`’ ‘ ʼ ＇`) về `'` và BẢO TOÀN dấu
-//                nháy đơn nội tại (`aren't`, `don't`, `isn't`, `Tom's`, `parents'`)
-//                khi nén câu dài -> diệt 100% mảnh rác `aren`, `don`, `isn`.
-//              - Khử trùng toàn cục theo chữ ký ngữ nghĩa (`dedupSig`), tự ưu tiên
-//                giữ bản đầy đủ có dấu `'` và loại bỏ mảnh ngắn bị lồng trong
-//                câu dài hơn -> gộp sạch 3 bản sao về đúng 1 mục.
-//              - Loại bỏ từ đơn/cụm ngắn chức năng & mảnh vỡ phủ định cũ (`over there`,
-//                `in here`, `is`, `are`, `at`, `isnt`, `arent`, `dont`, `aren`, `don`,
-//                trợ từ CJK 1 chữ) -> không khóa nhầm chuyên đề đang kiểm tra.
-//              - Kẹp trần tối đa `20` khái niệm gần nhất (giảm mạnh Input Token).
-//           - Bảo toàn 100% 11/11 named exports sạch Knip & tsc, 0 export default thừa.
+//           4. Bảo toàn 100% `buildHistoryPrompt` (Ver 1.2: giữ dấu `'`, khử
+//              trùng toàn cục, lọc mảnh chức năng, trần `20` mục gần nhất).
+//           5. Nâng cấp Ver 1.3 (Phase 1 — Lượt 3/6): Bổ sung named export
+//              `buildScopedAvoidancePrompt({ recentExamples, overusedEntities,
+//              lang, isCocoon })` bơm tối đa `12` ví dụ gần nhất đúng chuyên đề
+//              và tối đa `8` thực thể đang bão hòa, bảo toàn dấu nháy đơn `'`,
+//              cô lập tuyệt đối đường ống ngôn ngữ EN / ZH (`R06A = 0`).
+//           - Tổng 12 named exports, 0 export default thừa (`Knip = 0`, `tsc = 0`).
 // ============================================================================
 
 import {
@@ -107,8 +103,12 @@ const CURLY_APOSTROPHE_REGEX = /[\u2018\u2019\u201B\u02BC\uFF07]/g;
 const CJK_REGEX = /[\u4e00-\u9fff]/;
 const MAX_HISTORY_SCAN = 100;
 const MAX_HISTORY_ITEMS = 20;
+const MAX_SCOPED_HISTORY = 12;
+const MAX_OVERUSED_ENTITIES = 8;
 const MAX_EN_KEYWORDS = 6;
+const MAX_EN_COCOON_KEYWORDS = 10;
 const MAX_CJK_CHARS = 28;
+const MAX_CJK_COCOON_CHARS = 36;
 
 // Từ chức năng được lược bỏ khi nén câu dài > 30 ký tự và dựng chữ ký khử trùng `dedupSig`
 // (giữ nguyên đại từ nhân xưng he/she/they/we/you để phân biệt các câu khác chủ ngữ)
@@ -546,7 +546,7 @@ export const buildSafeFactoryImage = (
 };
 
 // ============================================================================
-// 4. LỊCH SỬ CHỐNG LẶP (BẢO TOÀN DẤU ', KHỬ TRÙNG TOÀN CỤC, TRẦN 20 MỤC)
+// 4. LỊCH SỬ CHỐNG LẶP TOÀN CỤC & THEO CHUYÊN ĐỀ (SCOPED AVOIDANCE)
 // ============================================================================
 
 /**
@@ -627,13 +627,17 @@ const isNoiseHistoryEntry = (rawText, tokens, isCjk) => {
  * @param {string} rawText
  * @param {string[]} tokens
  * @param {boolean} isCjk
+ * @param {{ isCocoon?: boolean }} [opts={}]
  * @returns {{ display: string, dedupSig: string, sigTokenCount: number, isCjk: boolean, hasApostrophe: boolean }}
  */
-const buildHistoryEntry = (rawText, tokens, isCjk) => {
+const buildHistoryEntry = (rawText, tokens, isCjk, opts = {}) => {
+  const isCocoon = Boolean(opts.isCocoon);
+
   if (isCjk) {
     const cleanCjk = rawText.replace(/[^\p{L}\p{N}]/gu, '');
+    const maxLen = isCocoon ? MAX_CJK_COCOON_CHARS : MAX_CJK_CHARS;
     const display =
-      rawText.length > 30 ? cleanCjk.slice(0, MAX_CJK_CHARS) : rawText;
+      rawText.length > maxLen ? cleanCjk.slice(0, maxLen) : rawText;
     return {
       display,
       dedupSig: cleanCjk.toLowerCase(),
@@ -643,16 +647,18 @@ const buildHistoryEntry = (rawText, tokens, isCjk) => {
     };
   }
 
+  const maxKeywords = isCocoon ? MAX_EN_COCOON_KEYWORDS : MAX_EN_KEYWORDS;
   // Lọc stop words giữ nguyên dấu nháy đơn cho chuỗi hiển thị nén
   const displayKeywords = [
     ...new Set(
       tokens.filter((w) => w.length > 1 && !HISTORY_STOP_WORDS.has(w))
     )
-  ].slice(0, MAX_EN_KEYWORDS);
+  ].slice(0, maxKeywords);
 
+  const compressThreshold = isCocoon ? 65 : 30;
   const display =
-    rawText.length > 30
-      ? displayKeywords.join(' ') || tokens.slice(0, MAX_EN_KEYWORDS).join(' ')
+    rawText.length > compressThreshold
+      ? displayKeywords.join(' ') || tokens.slice(0, maxKeywords).join(' ')
       : rawText;
 
   // Chữ ký khử trùng tước toàn bộ dấu `'` để gộp "He isn't a nurse." và "he isnt a nurse" về 1
@@ -705,19 +711,17 @@ const isSubsumedHistoryEntry = (shortEntry, longerEntry) => {
 };
 
 /**
- * Tạo khối chỉ dẫn lịch sử chống lặp gọn sạch từ mảng từ/câu đã học gần đây:
- * - Bảo toàn dấu nháy đơn `'` (diệt rác `aren`, `don`, `isn`).
- * - Khử trùng toàn cục (gộp 3 bản sao về 1, ưu tiên giữ bản có dấu `'`).
- * - Lọc mảnh ngắn chức năng & loại từ đơn bị lồng trong câu dài.
- * - Kẹp trần tối đa `20` khái niệm gần nhất để tiết kiệm Input Token.
+ * Lọc sạch, khử trùng theo chữ ký `dedupSig`, loại mảnh bị bao trùm và giới hạn
+ * trần mục lịch sử (dùng chung cho `buildHistoryPrompt` & `buildScopedAvoidancePrompt`).
  *
- * @param {any[]} historyArray
- * @returns {string}
+ * @param {any[]} rawList
+ * @param {{ maxItems: number, maxScan: number, langFilter?: 'en' | 'zh' | null, isCocoon?: boolean }} opts
+ * @returns {string[]}
  */
-export const buildHistoryPrompt = (historyArray) => {
-  if (!Array.isArray(historyArray) || historyArray.length === 0) return '';
+const sanitizeAndDedupeHistoryList = (rawList, opts) => {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
 
-  const recentRaw = historyArray.slice(-MAX_HISTORY_SCAN);
+  const recentRaw = rawList.slice(-opts.maxScan);
   /** @type {Map<string, { display: string, dedupSig: string, sigTokenCount: number, isCjk: boolean, hasApostrophe: boolean }>} */
   const dedupMap = new Map();
 
@@ -730,10 +734,16 @@ export const buildHistoryPrompt = (historyArray) => {
     if (!rawText) continue;
 
     const isCjk = CJK_REGEX.test(rawText);
+    // Cô lập tuyệt đối ngôn ngữ EN / ZH khi có langFilter (R06A = 0)
+    if (opts.langFilter === 'en' && isCjk) continue;
+    if (opts.langFilter === 'zh' && !isCjk) continue;
+
     const tokens = isCjk ? [] : extractCleanTokens(rawText);
     if (isNoiseHistoryEntry(rawText, tokens, isCjk)) continue;
 
-    const entry = buildHistoryEntry(rawText, tokens, isCjk);
+    const entry = buildHistoryEntry(rawText, tokens, isCjk, {
+      isCocoon: Boolean(opts.isCocoon)
+    });
     if (!entry.display || !entry.dedupSig) continue;
 
     const existing = dedupMap.get(entry.dedupSig);
@@ -746,7 +756,7 @@ export const buildHistoryPrompt = (historyArray) => {
     }
   }
 
-  if (dedupMap.size === 0) return '';
+  if (dedupMap.size === 0) return [];
 
   const uniqueEntries = Array.from(dedupMap.values());
   /** @type {string[]} */
@@ -767,16 +777,137 @@ export const buildHistoryPrompt = (historyArray) => {
     }
   }
 
-  if (keptDisplays.length === 0) return '';
+  return keptDisplays.slice(0, opts.maxItems).reverse();
+};
 
-  // Kẹp trần 20 khái niệm gần nhất và khôi phục chiều thời gian cũ -> mới
-  const finalHistory = keptDisplays.slice(0, MAX_HISTORY_ITEMS).reverse();
+/**
+ * Làm sạch, khử trùng và cô lập ngôn ngữ cho danh sách thực thể bão hòa (`<= 8` thực thể).
+ *
+ * @param {any[]} rawEntities
+ * @param {'en' | 'zh'} safeLang
+ * @returns {string[]}
+ */
+const sanitizeOverusedEntities = (rawEntities, safeLang) => {
+  if (!Array.isArray(rawEntities) || rawEntities.length === 0) return [];
+
+  /** @type {Set<string>} */
+  const seen = new Set();
+  /** @type {string[]} */
+  const cleaned = [];
+
+  for (let i = 0; i < rawEntities.length; i += 1) {
+    const raw = rawEntities[i];
+    if (typeof raw !== 'string') continue;
+
+    const normalized = raw.replace(CURLY_APOSTROPHE_REGEX, "'").trim();
+    if (!normalized) continue;
+
+    const isCjk = CJK_REGEX.test(normalized);
+    if (safeLang === 'en' && isCjk) continue;
+    if (safeLang === 'zh' && !isCjk) continue;
+
+    if (isCjk) {
+      const cleanCjk = normalized.replace(/[^\u4e00-\u9fff]/g, '');
+      if (cleanCjk.length < 2 || CJK_NOISE_CHARS.has(cleanCjk)) continue;
+      if (seen.has(cleanCjk)) continue;
+      seen.add(cleanCjk);
+      cleaned.push(cleanCjk);
+    } else {
+      const tokens = extractCleanTokens(normalized);
+      if (tokens.length === 0) continue;
+      const joined = tokens.join(' ');
+      if (tokens.length === 1 && (joined.length < 2 || HISTORY_NOISE_WORDS.has(joined))) {
+        continue;
+      }
+      if (seen.has(joined)) continue;
+      seen.add(joined);
+      cleaned.push(normalized);
+    }
+
+    if (cleaned.length >= MAX_OVERUSED_ENTITIES) break;
+  }
+
+  return cleaned;
+};
+
+/**
+ * Tạo khối chỉ dẫn lịch sử chống lặp gọn sạch từ mảng từ/câu đã học gần đây:
+ * - Bảo toàn dấu nháy đơn `'` (diệt rác `aren`, `don`, `isn`).
+ * - Khử trùng toàn cục (gộp 3 bản sao về 1, ưu tiên giữ bản có dấu `'`).
+ * - Lọc mảnh ngắn chức năng & loại từ đơn bị lồng trong câu dài.
+ * - Kẹp trần tối đa `20` khái niệm gần nhất để tiết kiệm Input Token.
+ *
+ * @param {any[]} historyArray
+ * @returns {string}
+ */
+export const buildHistoryPrompt = (historyArray) => {
+  const finalHistory = sanitizeAndDedupeHistoryList(historyArray, {
+    maxItems: MAX_HISTORY_ITEMS,
+    maxScan: MAX_HISTORY_SCAN,
+    langFilter: null,
+    isCocoon: false
+  });
+  if (finalHistory.length === 0) return '';
 
   return (
     '\n\nHISTORY (LỊCH SỬ): Vui lòng cố gắng tránh lặp lại các khái niệm gần đây sau đây để nội dung luôn mới mẻ: [' +
     finalHistory.join(' | ') +
     '].\n'
   );
+};
+
+/**
+ * Tạo khối chỉ dẫn chống lặp theo đúng chuyên đề & đa dạng hóa thực thể (Phase 1):
+ * - Bơm tối đa `12` ví dụ gần nhất của RIÊNG phân vùng chuyên đề (`recentExamples`).
+ * - Bơm tối đa `8` thực thể đang bão hòa (`overusedEntities`) buộc AI đổi nhân vật/bối cảnh.
+ * - Bảo toàn dấu nháy đơn `'`, khử trùng sạch và cô lập tuyệt đối ngôn ngữ EN / ZH (`R06A = 0`).
+ *
+ * @param {{
+ *   recentExamples?: any[],
+ *   overusedEntities?: any[],
+ *   lang?: any,
+ *   isCocoon?: boolean
+ * }} [params={}]
+ * @returns {string}
+ */
+export const buildScopedAvoidancePrompt = (params = {}) => {
+  const safeParams = params && typeof params === 'object' ? params : {};
+  const safeLang = normalizeForgeLang(safeParams.lang);
+  const isCocoon = Boolean(safeParams.isCocoon);
+
+  const cleanedExamples = sanitizeAndDedupeHistoryList(
+    Array.isArray(safeParams.recentExamples) ? safeParams.recentExamples : [],
+    {
+      maxItems: MAX_SCOPED_HISTORY,
+      maxScan: MAX_SCOPED_HISTORY * 3,
+      langFilter: safeLang,
+      isCocoon
+    }
+  );
+
+  const cleanedEntities = sanitizeOverusedEntities(
+    Array.isArray(safeParams.overusedEntities) ? safeParams.overusedEntities : [],
+    safeLang
+  );
+
+  if (cleanedExamples.length === 0 && cleanedEntities.length === 0) {
+    return '';
+  }
+
+  let block = '';
+  if (cleanedExamples.length > 0) {
+    const scopeHeader = isCocoon
+      ? '[TRÁNH LẶP CÙNG CHỦ ĐỀ — ĐOẠN VĂN GẦN ĐÂY]: Tuyệt đối KHÔNG lặp lại cốt truyện, bối cảnh hoặc câu mở đầu của các đoạn văn vừa tạo sau'
+      : '[TRÁNH LẶP CÙNG CHUYÊN ĐỀ]: Tuyệt đối KHÔNG lặp lại khung câu, cách diễn đạt hoặc biến thể na ná các câu vừa tạo sau';
+    block += `\n\n${scopeHeader}: [${cleanedExamples.join(' | ')}].`;
+  }
+
+  if (cleanedEntities.length > 0) {
+    block +=
+      `\n[ĐA DẠNG HÓA NHÂN VẬT & BỐI CẢNH]: Các tên riêng/thực thể sau đã xuất hiện nhiều lần trong chuyên đề này, hãy đổi sang nhân vật, đồ vật và bối cảnh hoàn toàn mới: [${cleanedEntities.join(', ')}].`;
+  }
+
+  return `${block}\n`;
 };
 
 /**

@@ -1,10 +1,11 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/fillBlankUtils.js
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Pure JS Utilities
-// PHIÊN BẢN: Ver 1.4
-// NGÀY GIỜ NÂNG CẤP: 30/12/2026 - 22:30 (GMT+7)
+// PHIÊN BẢN: Ver 1.5
+// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 21:54 (GMT+7)
 // NHIỆM VỤ: Bộ tiện ích Pure JS chuyên biệt cho trò chơi Điền Từ (Fill in the
-//           Blank — 0 React, 0 DOM, 0 export default thừa, sạch Knip/tsc/Radar):
+//           Blank — 0 React, 0 DOM, giữ trọn 17/17 named exports, 0 export
+//           default thừa -> Knip = 0, sạch tsc & Radar R05/R06A/R06B = 0):
 //           1. Chuẩn hóa ngôn ngữ EN/ZH (`toSafeLang`), khóa NFC O(1) bỏ dấu
 //              gạch chân (`normalizeCompareKey`), cộng dồn token an toàn
 //              (`safeAddTotalTokens`, R05 = 0), thay thế mẫu đục lỗ đa độ dài
@@ -19,17 +20,19 @@
 //              (`buildFillBlankRetryPayload`), thẻ Sổ Lỗi Sai
 //              (`buildFillBlankMistakeCard`) và dữ liệu Thu hoạch AI đủ 12 cột
 //              Excel (`buildFillBlankHarvestPayload`).
-//           4. Nâng cấp Ver 1.4 (Phase 0A — Multi-Select `contentTiers[]`):
-//              - Hợp nhất cấu hình qua `normalizeContentTiers` trong
-//                `resolveFillBlankConfig`, trả song song `contentTiers[]` và
-//                `contentTier` (`contentTiers[0]`) bảo toàn tương thích ngược
-//                100% cho phiên Resume cũ & toàn bộ Unit Tests hiện hành.
-//              - Nâng `normalizeFillBlankQuestion` & `buildFillBlankHarvestPayload`
-//                ưu tiên bảo toàn và ghi đúng `question.level` thật của từng câu
-//                khi trộn nhiều Level × Tier.
-//              - Bổ sung `formatFillBlankTierBadge` (bảng màu tĩnh chống JIT purge)
-//                cho HUD 1 dòng trên Mobile `360px` (hiện `LOW / MID / HIGH` cho
-//                câu AI hoặc `L+M / L+H / M+H / 3 BẬC` cho câu cứu hộ).
+//           4. Nâng cấp Ver 1.5 (Phase 2A — 4 Chế độ Nguồn & Thư viện Đề):
+//              - Mở rộng whitelist `resolveFillBlankConfig` chấp nhận trọn 4 mã
+//                `sourceMode`: `'card' | 'ai_pure' | 'bank_only' | 'bank_hybrid'`
+//                (trả thêm cờ `isBankOnly`, `isBankHybrid`, `usesQuestionBank`,
+//                khóa cứng `effectiveAiMode = false` cho `bank_only` để không bật
+//                oan Phanh AI / màn chờ AI, bảo toàn 100% tương thích Resume E14).
+//              - `normalizeFillBlankQuestion`: bảo toàn trọn bộ metadata Kho Đề
+//                (`_fromQuestionBank`, `_bankItemId`, `_bankType`, `_bankLang`,
+//                `_bankSource`, `_bankExactHash`, `_bankPlayedMarked`, `openClozeSafe`).
+//              - `buildFillBlankHarvestPayload`: chặn re-harvest câu rút từ Kho Đề
+//                (`_fromQuestionBank === true`, E15).
+//              - `extractCleanBaseCardsFromQueue`: trả `[]` cho cả `ai_pure`,
+//                `bank_only` & `bank_hybrid` (chống đẩy câu Kho Đề vào deck thẻ gốc).
 // ============================================================================
 
 import { Utils } from '../../../utils/helpers.js';
@@ -40,6 +43,7 @@ import { normalizeLevelAndTopic } from '../common/gameHelpers.js';
 /**
  * @typedef {'idle' | 'wrong_retry' | 'correct' | 'wrong'} FillBlankCheckStatus
  * @typedef {'low' | 'middle' | 'high'} FillBlankContentTier
+ * @typedef {'card' | 'ai_pure' | 'bank_only' | 'bank_hybrid'} FillBlankSourceMode
  *
  * @typedef {{
  *   targetWord: string,
@@ -57,8 +61,16 @@ import { normalizeLevelAndTopic } from '../common/gameHelpers.js';
  *   contentTier?: FillBlankContentTier | '',
  *   contentTierLabel?: string,
  *   sentenceForm?: string,
+ *   openClozeSafe?: boolean,
  *   isAiGenerated: boolean,
  *   _isRescued: boolean,
+ *   _fromQuestionBank?: boolean,
+ *   _bankItemId?: string,
+ *   _bankType?: string,
+ *   _bankLang?: string,
+ *   _bankSource?: string,
+ *   _bankExactHash?: string,
+ *   _bankPlayedMarked?: boolean,
  *   [key: string]: any
  * }} FillBlankQuestion
  *
@@ -84,7 +96,10 @@ import { normalizeLevelAndTopic } from '../common/gameHelpers.js';
  *   safeLevelString: string,
  *   canonicalHarvestLevel: string,
  *   dataMode: 'vocab' | 'sentence',
- *   sourceMode: 'card' | 'ai_pure',
+ *   sourceMode: FillBlankSourceMode,
+ *   isBankOnly: boolean,
+ *   isBankHybrid: boolean,
+ *   usesQuestionBank: boolean,
  *   difficulty: string,
  *   isHellMode: boolean,
  *   maxAttempts: number,
@@ -161,6 +176,22 @@ const MULTI_TIER_BADGE_MAP = {
     tooltip: 'Độ sâu kiến thức: Cả 3 bậc (Low + Middle + High)',
     className: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200'
   }
+};
+
+/**
+ * Chuẩn hóa mã chế độ nguồn hợp lệ về 1 trong 4 mã chuẩn Phase 2A.
+ *
+ * @param {any} rawSourceMode
+ * @returns {FillBlankSourceMode}
+ */
+const normalizeFillBlankSourceMode = (rawSourceMode) => {
+  const clean = String(rawSourceMode || '')
+    .trim()
+    .toLowerCase();
+  if (clean === 'ai_pure' || clean === 'ai') return 'ai_pure';
+  if (clean === 'bank_only') return 'bank_only';
+  if (clean === 'bank_hybrid') return 'bank_hybrid';
+  return 'card';
 };
 
 /**
@@ -296,8 +327,8 @@ export const isSentenceLikeTerm = (term, safeLang) => {
 
 /**
  * Tính nhãn pill bậc độ sâu kiến thức gọn 1 dòng cho thanh HUD `FillBlankPlayScreen`:
- * - Câu AI hợp lệ có `question.contentTier`: hiển thị đúng bậc đơn của chính câu
- *   đang hiển thị (`LOW` / `MID` / `HIGH`) kèm tooltip chi tiết.
+ * - Câu AI / Thư viện Đề hợp lệ có `question.contentTier`: hiển thị đúng bậc đơn
+ *   của chính câu đang hiển thị (`LOW` / `MID` / `HIGH`) kèm tooltip chi tiết.
  * - Câu cứu hộ hoặc câu chưa gắn bậc đơn: hiển thị tóm tắt ngắn gọn theo cấu hình
  *   Multi-Select (`LOW`, `MID`, `HIGH`, `L+M`, `L+H`, `M+H`, `3 BẬC`).
  *
@@ -347,7 +378,8 @@ export const formatFillBlankTierBadge = (
 
 /**
  * Chuẩn hóa đối tượng câu hỏi Điền Từ (bọc thép chống rỗng, đồng bộ lỗ trống,
- * Pinyin mục tiêu và bảo toàn trọn vẹn metadata giáo trình ngữ pháp & cấp độ gốc).
+ * Pinyin mục tiêu, bảo toàn trọn vẹn metadata giáo trình ngữ pháp, cấp độ gốc
+ * và danh tính Kho Đề `_fromQuestionBank` / `_bankItemId` / `_bankSource`).
  *
  * @param {any} raw
  * @param {Record<string, any> | null} [baseCard=null]
@@ -371,7 +403,7 @@ export const normalizeFillBlankQuestion = (
   if (!targetWord) return null;
 
   let displaySentence = String(
-    raw.displaySentence || raw.sentence || raw.question || ''
+    raw.displaySentence || raw.blankSentence || raw.sentence || raw.question || ''
   ).trim();
 
   if (!displaySentence) {
@@ -422,7 +454,7 @@ export const normalizeFillBlankQuestion = (
     if (cleanDistractors.length >= 3) break;
   }
 
-  const hint = String(raw.hint || origin?.definition || '').trim();
+  const hint = String(raw.hint || raw.translation || origin?.definition || '').trim();
   const explanation = String(raw.explanation || origin?.analysis || '').trim();
 
   // Chỉ lấy Pinyin riêng của targetWord (không lấy bừa Pinyin cả câu dài gây gian lận)
@@ -456,6 +488,18 @@ export const normalizeFillBlankQuestion = (
   ).trim();
   const resolvedLevel = String(raw.level || origin?.level || '').trim();
 
+  // Bảo toàn trọn vẹn danh tính Kho Đề phục vụ markPlayed, UI badge & "Xóa & Cấm"
+  const fromQuestionBank = Boolean(
+    raw._fromQuestionBank || origin?._fromQuestionBank
+  );
+  const bankItemId = String(raw._bankItemId || origin?._bankItemId || '').trim();
+  const bankType = String(raw._bankType || origin?._bankType || '').trim();
+  const bankLang = String(raw._bankLang || origin?._bankLang || '').trim();
+  const bankSource = String(raw._bankSource || origin?._bankSource || '').trim();
+  const bankExactHash = String(
+    raw._bankExactHash || origin?._bankExactHash || ''
+  ).trim();
+
   return {
     ...raw,
     targetWord,
@@ -471,20 +515,30 @@ export const normalizeFillBlankQuestion = (
     contentTier,
     contentTierLabel,
     sentenceForm,
+    openClozeSafe: Boolean(raw.openClozeSafe || origin?.openClozeSafe),
     isAiGenerated: Boolean(raw.isAiGenerated),
-    _isRescued: Boolean(raw._isRescued || origin?._isRescued)
+    _isRescued: Boolean(raw._isRescued || origin?._isRescued),
+    _fromQuestionBank: fromQuestionBank,
+    ...(bankItemId ? { _bankItemId: bankItemId } : {}),
+    ...(bankType ? { _bankType: bankType } : {}),
+    ...(bankLang ? { _bankLang: bankLang } : {}),
+    ...(bankSource ? { _bankSource: bankSource } : {}),
+    ...(bankExactHash ? { _bankExactHash: bankExactHash } : {}),
+    ...(raw._bankPlayedMarked ? { _bankPlayedMarked: true } : {})
   };
 };
 
 /**
- * Rút trích duy nhất các thẻ gốc sạch từ băng đạn chưa dùng (tránh trộn câu đã đục lỗ vào deck).
+ * Rút trích duy nhất các thẻ gốc sạch từ băng đạn chưa dùng (tránh trộn câu đã đục lỗ
+ * hoặc câu Thư viện Đề/AI vào deck thẻ cá nhân khi Resume).
  *
  * @param {any} coordinator
  * @param {string} sourceMode
  * @returns {Array<Record<string, any>>}
  */
 export const extractCleanBaseCardsFromQueue = (coordinator, sourceMode) => {
-  if (sourceMode === 'ai_pure') return [];
+  const normalizedMode = normalizeFillBlankSourceMode(sourceMode);
+  if (normalizedMode !== 'card') return [];
   if (!coordinator || typeof coordinator.getPendingItems !== 'function') {
     return [];
   }
@@ -556,12 +610,9 @@ export const sanitizeFillBlankDeck = (rawList, fallbackCards = []) => {
 
 /**
  * Chuẩn hóa chuỗi nội bộ để đối khớp đáp án Điền Từ:
- * - Với Tiếng Anh (`en`): bảo toàn dấu nháy đơn `'`, dấu gạch nối `-` và ranh giới
- *   khoảng trắng (phân biệt chặt `Tom's` vs `Toms`, `parents'` vs `parents`,
- *   `it's` vs `its`, `isn't` vs `isnt`, `had left` vs `hadleft`); tự quy đổi mọi
- *   biến thể nháy cong iOS/Mac/fullwidth (`’ ‘ ʼ ＇`) về `'` và bỏ dấu câu rìa.
- * - Với Tiếng Trung (`zh`): giữ nguyên chuẩn đối khớp chữ Hán sạch dấu câu qua
- *   `Utils.advancedNormalize`.
+ * - Tiếng Anh (`en`): bảo toàn dấu nháy đơn `'`, dấu gạch nối `-` và ranh giới
+ *   khoảng trắng; quy đổi nháy cong iOS/Mac (`’ ‘ ʼ ＇`) về `'` và bỏ dấu câu rìa.
+ * - Tiếng Trung (`zh`): giữ nguyên chuẩn đối khớp chữ Hán sạch qua `Utils.advancedNormalize`.
  *
  * @param {string} str
  * @param {'en' | 'zh'} safeLang
@@ -657,7 +708,7 @@ export const evaluateFillBlankAnswer = (
     }
   }
 
-  // Phát hiện sai riêng dấu nháy đơn (') ở Tiếng Anh (VD: toms vs Tom's, isnt vs isn't, parents vs parents')
+  // Phát hiện sai riêng dấu nháy đơn (') ở Tiếng Anh (VD: toms vs Tom's, isnt vs isn't)
   const apostropheMismatch = Boolean(
     activeLang === 'en' &&
       normTarget &&
@@ -760,8 +811,7 @@ export const buildFillBlankMistakeCard = (question, ctx = {}) => {
 };
 
 /**
- * Xây dựng mảng `grammar_type` sạch cho cột J Excel khi thu hoạch câu Điền Từ AI:
- * ưu tiên `grammarLabel` (kèm bậc `Tier: LOW/MIDDLE/HIGH` nếu có) thay vì nhãn chung.
+ * Xây dựng mảng `grammar_type` sạch cho cột J Excel khi thu hoạch câu Điền Từ AI.
  *
  * @param {Record<string, any>} question
  * @param {Record<string, any>} origin
@@ -789,12 +839,8 @@ const buildHarvestGrammarTypes = (question, origin) => {
     question.contentTier ?? origin.contentTier
   );
 
-  if (grammarLabel) {
-    pushTag(grammarLabel);
-  }
-  if (contentTier) {
-    pushTag('Tier: ' + contentTier.toUpperCase());
-  }
+  if (grammarLabel) pushTag(grammarLabel);
+  if (contentTier) pushTag('Tier: ' + contentTier.toUpperCase());
 
   const rawExisting = Array.isArray(question.grammar_type)
     ? question.grammar_type
@@ -805,7 +851,6 @@ const buildHarvestGrammarTypes = (question, origin) => {
   for (let i = 0; i < rawExisting.length; i += 1) {
     const entry = String(rawExisting[i] || '').trim();
     if (!entry) continue;
-    // Bỏ nhãn chung chung nếu đã có tên chuyên đề ngữ pháp cụ thể
     if (grammarLabel && normalizeCompareKey(entry) === 'fill in the blank') {
       continue;
     }
@@ -817,9 +862,8 @@ const buildHarvestGrammarTypes = (question, origin) => {
 
 /**
  * Đóng gói dữ liệu thu hoạch AI đủ 12 cột chuẩn Excel cho `harvestSafe`
- * (ưu tiên `question.level` thật khi chơi Multi-Level × Multi-Tier, bổ sung
- * `pronunciation`, `sinoViet`, `image`, ghi `grammarLabel` + bậc `Tier` vào
- * cột `grammar_type` và chặn tuyệt đối `_isRescued`).
+ * (ưu tiên `question.level` thật, chặn tuyệt đối `_isRescued` và câu rút lại từ
+ * Thư viện Đề `_fromQuestionBank === true` để tránh re-harvest E15).
  *
  * @param {FillBlankQuestion | Record<string, any> | null} question
  * @param {{ safeLang?: 'en' | 'zh' | string, level?: any, topic?: string }} [ctx={}]
@@ -827,7 +871,14 @@ const buildHarvestGrammarTypes = (question, origin) => {
  */
 export const buildFillBlankHarvestPayload = (question, ctx = {}) => {
   if (!question || typeof question !== 'object') return null;
-  if (question._isRescued || question.isAiGenerated === false) return null;
+  if (
+    question._isRescued ||
+    question._fromQuestionBank ||
+    question.origin?._fromQuestionBank ||
+    question.isAiGenerated === false
+  ) {
+    return null;
+  }
 
   const safeLang = toSafeLang(ctx.safeLang);
   const origin =
@@ -870,17 +921,15 @@ export const buildFillBlankHarvestPayload = (question, ctx = {}) => {
 };
 
 // ============================================================================
-// 4. HỢP NHẤT CẤU HÌNH (MULTI-SELECT TIERS + HELL MODE 2/2/1 + RESUME FALLBACK)
+// 4. HỢP NHẤT CẤU HÌNH (4 NGUỒN + MULTI-SELECT TIERS + HELL MODE + RESUME)
 // ============================================================================
 
 /**
  * Hợp nhất cấu hình Điền Từ theo thứ tự ưu tiên chuẩn:
  * `savedState.config` -> `config` -> props phẳng -> mặc định an toàn.
- * - Hỗ trợ đầy đủ mảng Multi-Select `contentTiers[]` qua `normalizeContentTiers`,
- *   đồng thời trả song song `contentTier: contentTiers[0]` và đọc fallback khóa
- *   cũ `contentTier` để tương thích ngược 100% với phiên Resume cũ & Unit Tests.
- * - Bảo toàn chế độ Địa ngục (`difficulty === 'hell'` -> `<= 15s`, `x3` điểm,
- *   `maxAttempts = 1` Sudden Death; `easy`/`hard` -> `maxAttempts = 2`).
+ * - Hỗ trợ đầy đủ 4 chế độ `sourceMode`: `'card' | 'ai_pure' | 'bank_only' | 'bank_hybrid'`.
+ * - Khóa cứng `effectiveAiMode = false` cho `bank_only` (Offline 0ms · 0 Token).
+ * - Bảo toàn Multi-Select `contentTiers[]` + `contentTier`, `grammarFocusId` & Hell Mode `2/2/1`.
  *
  * @param {{
  *   savedState?: Record<string, any> | null,
@@ -922,10 +971,12 @@ export const resolveFillBlankConfig = (params = {}) => {
     safeLang
   );
 
-  const rawSourceMode =
-    resumeCfg.sourceMode ?? incomingCfg.sourceMode ?? 'card';
-  /** @type {'card' | 'ai_pure'} */
-  const sourceMode = rawSourceMode === 'ai_pure' ? 'ai_pure' : 'card';
+  const sourceMode = normalizeFillBlankSourceMode(
+    resumeCfg.sourceMode ?? incomingCfg.sourceMode ?? 'card'
+  );
+  const isBankOnly = sourceMode === 'bank_only';
+  const isBankHybrid = sourceMode === 'bank_hybrid';
+  const usesQuestionBank = isBankOnly || isBankHybrid;
 
   const rawDataMode =
     resumeCfg.dataMode ?? incomingCfg.dataMode ?? params.dataMode ?? 'vocab';
@@ -939,7 +990,6 @@ export const resolveFillBlankConfig = (params = {}) => {
   const isHellMode = difficulty === 'hell';
   const maxAttempts = isHellMode ? 1 : 2;
 
-  // Chuẩn hóa Multi-Select `contentTiers[]` ưu tiên savedState.config (tương thích ngược `contentTier`)
   const rawTiersInput =
     resumeCfg.contentTiers ??
     resumeCfg.contentTier ??
@@ -965,11 +1015,15 @@ export const resolveFillBlankConfig = (params = {}) => {
     incomingCfg.aiMode ??
     params.isAiMode;
 
-  const effectiveAiMode = Boolean(
-    sourceMode === 'ai_pure' ||
-      (sourceMode === 'card' && aiChallenge) ||
-      rawExplicitAi
-  );
+  // Khóa cứng `bank_only` là Offline 0ms (effectiveAiMode = false); `ai_pure` & `bank_hybrid` bật AI
+  const effectiveAiMode = isBankOnly
+    ? false
+    : Boolean(
+        sourceMode === 'ai_pure' ||
+          isBankHybrid ||
+          (sourceMode === 'card' && aiChallenge) ||
+          rawExplicitAi
+      );
 
   const timerMode = Boolean(
     resumeCfg.timerMode ?? incomingCfg.timerMode ?? false
@@ -991,6 +1045,9 @@ export const resolveFillBlankConfig = (params = {}) => {
     canonicalHarvestLevel,
     dataMode,
     sourceMode,
+    isBankOnly,
+    isBankHybrid,
+    usesQuestionBank,
     difficulty,
     isHellMode,
     maxAttempts,
@@ -1010,7 +1067,6 @@ export const resolveFillBlankConfig = (params = {}) => {
 /**
  * Làm sạch `checkStatus` trước khi lưu/khôi phục phiên chơi:
  * - Diệt Soft-Lock `wrong_retry` khi lưu giữa nhịp 1000ms rung báo sai.
- * - Giữ nguyên bộ giá trị `'idle' | 'correct' | 'wrong'` khớp 100% `FillBlankUI.jsx`.
  *
  * @param {any} rawStatus
  * @returns {'idle' | 'correct' | 'wrong'}
@@ -1022,8 +1078,7 @@ export const sanitizeFillBlankStatusForSave = (rawStatus) => {
 };
 
 /**
- * Khiên chống bẫy React `SyntheticEvent` khi nút UI gọi `onClick={onEndGame}`:
- * Chỉ chấp nhận object thống kê hợp lệ, ngược lại trả về `fallbackStats`.
+ * Khiên chống bẫy React `SyntheticEvent` khi nút UI gọi `onClick={onEndGame}`.
  *
  * @param {any} statsOverride
  * @param {{ correct?: number, score?: number, time?: number, wrong?: number }} [fallbackStats={}]

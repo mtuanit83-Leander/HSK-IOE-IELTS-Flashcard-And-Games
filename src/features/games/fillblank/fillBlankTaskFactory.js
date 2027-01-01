@@ -1,36 +1,32 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/fillBlankTaskFactory.js
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Nhà máy Đúc Đạn Điền Từ
-// PHIÊN BẢN: Ver 1.4
-// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 09:06 (GMT+7)
+// PHIÊN BẢN: Ver 1.5
+// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 22:09 (GMT+7)
 // NHIỆM VỤ: Nhà máy nạp đạn bất đồng bộ cho trò chơi Điền Từ (Fill in the Blank
-//           — 0 React Hook, 0 DOM, 4/4 named exports, 0 export default thừa):
-//           1. Băng đạn AI 100% Tinh khiết (`sourceMode === 'ai_pure'`):
-//              - Khi `ExamEngine.hydrateQuestion` lỗi, quá hạn hoặc trả đạn hỏng /
-//                đạn cứu hộ -> BẮT BUỘC `throw err` để `QueueEngine (Ver 1.1)`
-//                tự backoff & hồi sinh, TUYỆT ĐỐI KHÔNG tự nhét đạn Dự phòng vào
-//                băng đạn AI trong luồng Producer.
-//              - Đồng bộ biên timeout vật lý (`loadingTime + 6s` >= `aiFactory`
-//                `+ 3s` >= `geminiApi`) diệt 100% Request Thây ma ôm `withApiLock`.
-//           2. Nâng cấp Ver 1.4 (Phase 0B — Vá F2 Multi-Level × Multi-Tier &
-//              Multi-Select `Low / Middle / High`):
-//              - Vá F2: truyền trọn mảng `level` (khi người học chọn Multi-Level
-//                ở Header) kèm mảng chính tắc `contentTiers[]` (+ `contentTier`
-//                tương thích ngược) sang `ExamEngine.hydrateQuestion` để hợp nhất
-//                duy nhất 1 túi Stratified Interleaved Shuffle-Bag `Levels[] ×
-//                ContentTiers[]` và giữ Cách ly Sư phạm 100% trên từng câu.
-//              - Ưu tiên dùng `normalized.level` thật của từng câu AI khi ghi
-//                Harvest Excel 12 cột (`harvestSafe`), không ép về 1 level ngẫu
-//                nhiên của phiên.
-//              - Lọc `RetryBag (30%)` khớp phạm vi đa bậc `contentTiers[]` (vẫn
-//                chấp nhận thẻ cũ chưa gắn bậc, chặn tuyệt đối `_isRescued` và
-//                giữ nguyên chốt chuyên đề ghim `grammarFocusId`).
-//              - Xoay vòng `cardMaskTierCursorRef` trên `contentTiers[]` cho nhánh
-//                Card Mode + AI Đục lỗ (`ai_mask`) để biến hóa vị trí đục lỗ đều
-//                giữa các bậc đã tích.
-//           3. Bảo toàn 100% Cứu hộ 2 Tầng Ngẫu nhiên Không Lặp Có Lưu Lịch sử
-//              (`getJitFallbackFillQuestion`: Bộ thẻ -> Kho dự phòng khi `ammo=0`)
-//              và chế độ Địa Ngục 1 lượt Open-Cloze.
+//           — 0 React Hook, 0 DOM, giữ trọn 4/4 named exports, 0 export default
+//           thừa -> Knip = 0, < 640 dòng, sạch tsc & Radar R05/R06A/R06B = 0):
+//           1. Nâng cấp Ver 1.5 (Phase 2A — Thư viện Đề `bank_only` & Hybrid
+//              Waterfall 3 Tầng `bank_hybrid`):
+//              - `bank_only`: Hydrate `CrossGameAdapter.ensureReady` và rút đề
+//                0ms · 0 Token qua `adaptOne`, chống trùng prefetch 4 viên bằng
+//                `sessionBankServedIdsRef`/`sessionBankServedHashesRef`, tự quay
+//                vòng khi đi hết kho phiên và rơi về Cứu hộ 2 Tầng khi kho rỗng.
+//              - `bank_hybrid` (Hybrid Waterfall 3 Tầng):
+//                • Tầng 1: Rút đề MỚI chưa chơi (`onlyUnplayed: true`, 0ms).
+//                • Tầng 2: Hết đề mới -> gọi `ExamEngine.hydrateQuestion` (AI
+//                  1-Shot tự Auto-Vault) + Khóa dội ngược D1 (`excludeHashes` +
+//                  `findBankItemByHash` gắn sẵn `_bankItemId` cho câu AI mới).
+//                • Tầng 3 (Graceful Degradation): Lỗi mạng / 429 / thiếu Key ->
+//                  rút đề LRP đã chơi cũ nhất (`onlyUnplayed: false`) từ Kho Đề.
+//              - Chốt D2 trên `RetryBag (30%)`: kiểm tra `InstantDedupLedger.isBlacklisted`
+//                chặn hồi sinh câu đã `"Xóa & Cấm"` và lọc khớp `levels[]`,
+//                `contentTiers[]`, `grammarFocusId`, `openClozeSafe`.
+//              - Chốt D9: nén `BUILTIN_FILLBLANK_RESCUE_BANK` dạng Tuple giữ tệp
+//                êm dưới trần 650 dòng.
+//           2. Bảo toàn 100% Băng đạn AI tinh khiết (`ai_pure`), Card Mode +
+//              `ai_mask` xoay vòng `cardMaskTierCursorRef`, Cứu hộ 2 Tầng Không
+//              Lặp và đồng bộ biên timeout vật lý `loadingTime + 6s`.
 // ============================================================================
 
 import { Utils } from '../../../utils/helpers.js';
@@ -47,6 +43,8 @@ import {
 } from '../../../utils/fallbackHistoryUtils.js';
 import { pullRetryCardWithLock } from '../../../services/db.js';
 import { normalizeContentTiers } from '../../../engines/pedagogy/grammarSyllabusEngine.js';
+import { InstantDedupLedger } from '../../../engines/bank/instantDedupLedger.js';
+import { CrossGameAdapter } from '../../../engines/bank/crossGameAdapter.js';
 import { GameAlgoEngine } from '../../../engines/gameOfflineEngine.js';
 import { FallbackDataEngine } from '../../../engines/fallbackData.js';
 import { ExamEngine } from '../../../engines/exam/index.js';
@@ -74,6 +72,8 @@ import {
  *   enrichedCardsRef: { current: Array<Record<string, any>> },
  *   deckRef: { current: Array<Record<string, any>> },
  *   globalRetryBagRef: { current: Record<string, any> | null },
+ *   sessionBankServedIdsRef?: { current: Set<string> } | null,
+ *   sessionBankServedHashesRef?: { current: Set<string> } | null,
  *   cardMaskTierCursorRef?: { current: number } | null,
  *   historyQueueRef?: { current: string[] } | null,
  *   isInitializingRef?: { current: boolean } | null,
@@ -88,116 +88,115 @@ import {
  * }} FillBlankTaskFactoryContext
  */
 
-// Bộ câu cứu hộ nội bộ chuẩn ngữ pháp EN (A2) / ZH (HSK 2-3) dùng bổ sung cho Ưu tiên 2 (Kho cứu hộ)
-/** @type {Record<'en' | 'zh', Array<{ displaySentence: string, targetWord: string, distractors: string[], hint: string, explanation: string }>>} */
-const BUILTIN_FILLBLANK_RESCUE_BANK = {
+// Bộ câu cứu hộ nội bộ nén Tuple [displaySentence, targetWord, distractors, hint, explanation] (D9)
+/** @type {Record<'en' | 'zh', Array<[string, string, string[], string, string]>>} */
+const BUILTIN_FILLBLANK_RESCUE_TUPLES = {
   en: [
-    {
-      displaySentence: 'She is very interested [__________] learning how to play the guitar.',
-      targetWord: 'in',
-      distractors: ['on', 'at', 'with'],
-      hint: 'Cô ấy rất hứng thú với việc học chơi đàn ghi-ta.',
-      explanation: 'Cụm tính từ cố định "interested in + V-ing/N" mang nghĩa hứng thú với điều gì đó.'
-    },
-    {
-      displaySentence: 'We [__________] our grandparents in the countryside last weekend.',
-      targetWord: 'visited',
-      distractors: ['visit', 'visiting', 'visits'],
-      hint: 'Chúng tôi đã thăm ông bà ở quê vào cuối tuần trước.',
-      explanation: 'Có dấu hiệu thời gian quá khứ "last weekend" nên động từ chia ở thì Quá khứ đơn (visited).'
-    },
-    {
-      displaySentence: 'This blue backpack is much [__________] than my old one.',
-      targetWord: 'lighter',
-      distractors: ['light', 'lightest', 'lightly'],
-      hint: 'Chiếc ba lô màu xanh này nhẹ hơn nhiều so với chiếc cũ của tôi.',
-      explanation: 'Có từ "than" là dấu hiệu so sánh hơn với tính từ ngắn "light" -> "lighter".'
-    },
-    {
-      displaySentence: 'My brother is really good [__________] solving math puzzles.',
-      targetWord: 'at',
-      distractors: ['in', 'for', 'to'],
-      hint: 'Anh trai tôi thực sự rất giỏi giải các câu đố toán học.',
-      explanation: 'Cấu trúc "be good at + V-ing/N" diễn tả việc giỏi về lĩnh vực hoặc kỹ năng nào đó.'
-    },
-    {
-      displaySentence: 'They usually [__________] to school by bicycle in the morning.',
-      targetWord: 'go',
-      distractors: ['goes', 'went', 'going'],
-      hint: 'Họ thường đi học bằng xe đạp vào buổi sáng.',
-      explanation: 'Trạng từ tần suất "usually" dùng với thì Hiện tại đơn; chủ ngữ số nhiều "They" đi với động từ nguyên mẫu "go".'
-    },
-    {
-      displaySentence: 'Please turn [__________] the lights before you leave the classroom.',
-      targetWord: 'off',
-      distractors: ['in', 'at', 'from'],
-      hint: 'Làm ơn tắt đèn trước khi bạn rời khỏi lớp học.',
-      explanation: 'Cụm động từ quen thuộc "turn off" mang nghĩa tắt thiết bị điện hoặc đèn.'
-    },
-    {
-      displaySentence: 'You [__________] drink enough water every day to stay healthy.',
-      targetWord: 'should',
-      distractors: ['are', 'have', 'were'],
-      hint: 'Bạn nên uống đủ nước mỗi ngày để giữ gìn sức khỏe.',
-      explanation: 'Động từ khuyết thiếu "should + V nguyên mẫu" dùng để đưa ra lời khuyên hợp lý.'
-    },
-    {
-      displaySentence: 'He ran very [__________] to catch the last bus home.',
-      targetWord: 'quickly',
-      distractors: ['quick', 'quicker', 'quickness'],
-      hint: 'Cậu ấy chạy rất nhanh để kịp chuyến xe buýt cuối cùng về nhà.',
-      explanation: 'Cần một trạng từ thể cách ("quickly") để bổ nghĩa cho động từ thường "ran".'
-    }
+    [
+      'She is very interested [__________] learning how to play the guitar.',
+      'in',
+      ['on', 'at', 'with'],
+      'Cô ấy rất hứng thú với việc học chơi đàn ghi-ta.',
+      'Cụm tính từ cố định "interested in + V-ing/N" mang nghĩa hứng thú với điều gì đó.'
+    ],
+    [
+      'We [__________] our grandparents in the countryside last weekend.',
+      'visited',
+      ['visit', 'visiting', 'visits'],
+      'Chúng tôi đã thăm ông bà ở quê vào cuối tuần trước.',
+      'Có dấu hiệu thời gian quá khứ "last weekend" nên động từ chia Quá khứ đơn (visited).'
+    ],
+    [
+      'This blue backpack is much [__________] than my old one.',
+      'lighter',
+      ['light', 'lightest', 'lightly'],
+      'Chiếc ba lô màu xanh này nhẹ hơn nhiều so với chiếc cũ của tôi.',
+      'Có từ "than" là dấu hiệu so sánh hơn với tính từ ngắn "light" -> "lighter".'
+    ],
+    [
+      'My brother is really good [__________] solving math puzzles.',
+      'at',
+      ['in', 'for', 'to'],
+      'Anh trai tôi thực sự rất giỏi giải các câu đố toán học.',
+      'Cấu trúc "be good at + V-ing/N" diễn tả việc giỏi về lĩnh vực hoặc kỹ năng nào đó.'
+    ],
+    [
+      'They usually [__________] to school by bicycle in the morning.',
+      'go',
+      ['goes', 'went', 'going'],
+      'Họ thường đi học bằng xe đạp vào buổi sáng.',
+      'Trạng từ tần suất "usually" dùng Hiện tại đơn; chủ ngữ số nhiều "They" đi với "go".'
+    ],
+    [
+      'Please turn [__________] the lights before you leave the classroom.',
+      'off',
+      ['in', 'at', 'from'],
+      'Làm ơn tắt đèn trước khi bạn rời khỏi lớp học.',
+      'Cụm động từ quen thuộc "turn off" mang nghĩa tắt thiết bị điện hoặc đèn.'
+    ],
+    [
+      'You [__________] drink enough water every day to stay healthy.',
+      'should',
+      ['are', 'have', 'were'],
+      'Bạn nên uống đủ nước mỗi ngày để giữ gìn sức khỏe.',
+      'Động từ khuyết thiếu "should + V nguyên mẫu" dùng để đưa ra lời khuyên hợp lý.'
+    ],
+    [
+      'He ran very [__________] to catch the last bus home.',
+      'quickly',
+      ['quick', 'quicker', 'quickness'],
+      'Cậu ấy chạy rất nhanh để kịp chuyến xe buýt cuối cùng về nhà.',
+      'Cần một trạng từ thể cách ("quickly") để bổ nghĩa cho động từ thường "ran".'
+    ]
   ],
   zh: [
-    {
-      displaySentence: '我每天早上都去公园[__________]汉语。',
-      targetWord: '学习',
-      distractors: ['吃', '睡', '住'],
-      hint: 'Mỗi buổi sáng tôi đều ra công viên học tiếng Trung.',
-      explanation: 'Động từ "学习" (học tập) kết hợp chuẩn với tân ngữ "汉语" (tiếng Trung).'
-    },
-    {
-      displaySentence: '今天天气[__________]好，我们一起去散步吧。',
-      targetWord: '非常',
-      distractors: ['已经', '正在', '马上'],
-      hint: 'Thời tiết hôm nay rất đẹp, chúng ta cùng đi dạo nhé.',
-      explanation: 'Phó từ chỉ mức độ "非常" (rất/vô cùng) đứng trước tính từ "好" làm vị ngữ.'
-    },
-    {
-      displaySentence: '桌子上放着两[__________]中文书。',
-      targetWord: '本',
-      distractors: ['张', '条', '件'],
-      hint: 'Trên bàn đang đặt hai quyển sách tiếng Trung.',
-      explanation: 'Lượng từ chuẩn dùng cho sách vở ("书") trong tiếng Trung là "本".'
-    },
-    {
-      displaySentence: '因为下雨了，[__________]我们没有去踢足球。',
-      targetWord: '所以',
-      distractors: ['但是', '虽然', '或者'],
-      hint: 'Vì trời mưa rồi nên chúng tôi không đi đá bóng.',
-      explanation: 'Cặp liên từ nguyên nhân – kết quả cố định là "因为...所以..." (vì... nên...).'
-    },
-    {
-      displaySentence: '我的家[__________]学校不太远，走路十分钟就到。',
-      targetWord: '离',
-      distractors: ['从', '向', '给'],
-      hint: 'Nhà tôi cách trường không xa lắm, đi bộ mười phút là tới.',
-      explanation: 'Giới từ "离" dùng để biểu thị khoảng cách tĩnh giữa hai địa điểm.'
-    },
-    {
-      displaySentence: '他昨天买了一[__________]很漂亮的新衣服。',
-      targetWord: '件',
-      distractors: ['本', '杯', '个'],
-      hint: 'Hôm qua anh ấy đã mua một bộ quần áo mới rất đẹp.',
-      explanation: 'Lượng từ chuyên biệt dùng cho quần áo ("衣服") là "件".'
-    }
+    [
+      '我每天早上都去公园[__________]汉语。',
+      '学习',
+      ['吃', '睡', '住'],
+      'Mỗi buổi sáng tôi đều ra công viên học tiếng Trung.',
+      'Động từ "学习" (học tập) kết hợp chuẩn với tân ngữ "汉语" (tiếng Trung).'
+    ],
+    [
+      '今天天气[__________]好，我们一起去散步吧。',
+      '非常',
+      ['已经', '正在', '马上'],
+      'Thời tiết hôm nay rất đẹp, chúng ta cùng đi dạo nhé.',
+      'Phó từ chỉ mức độ "非常" (rất/vô cùng) đứng trước tính từ "好" làm vị ngữ.'
+    ],
+    [
+      '桌子上放着两[__________]中文书。',
+      '本',
+      ['张', '条', '件'],
+      'Trên bàn đang đặt hai quyển sách tiếng Trung.',
+      'Lượng từ chuẩn dùng cho sách vở ("书") trong tiếng Trung là "本".'
+    ],
+    [
+      '因为下雨了，[__________]我们没有去踢足球。',
+      '所以',
+      ['但是', '虽然', '或者'],
+      'Vì trời mưa rồi nên chúng tôi không đi đá bóng.',
+      'Cặp liên từ nguyên nhân – kết quả cố định là "因为...所以..." (vì... nên...).'
+    ],
+    [
+      '我的家[__________]学校不太远，走路十分钟就到。',
+      '离',
+      ['从', '向', '给'],
+      'Nhà tôi cách trường không xa lắm, đi bộ mười phút là tới.',
+      'Giới từ "离" dùng để biểu thị khoảng cách tĩnh giữa hai địa điểm.'
+    ],
+    [
+      '他昨天买了一[__________]很漂亮的新衣服。',
+      '件',
+      ['本', '杯', '个'],
+      'Hôm qua anh ấy đã mua một bộ quần áo mới rất đẹp.',
+      'Lượng từ chuyên biệt dùng cho quần áo ("衣服") là "件".'
+    ]
   ]
 };
 
 /**
  * Chuẩn hóa mã chuyên đề ngữ pháp cố định (`'auto'` cho xoay vòng tự động).
- *
  * @param {any} rawFocusId
  * @returns {string}
  */
@@ -205,15 +204,13 @@ const normalizeTaskGrammarFocusId = (rawFocusId) => {
   const clean = String(rawFocusId || '').trim();
   if (!clean) return 'auto';
   const lower = clean.toLowerCase();
-  if (lower === 'auto' || lower === 'random' || lower === 'all') {
-    return 'auto';
-  }
-  return clean;
+  return lower === 'auto' || lower === 'random' || lower === 'all'
+    ? 'auto'
+    : clean;
 };
 
 /**
  * Chuẩn hóa độ khó chơi (`'easy' | 'hard' | 'hell'`, mặc định `'easy'`).
- *
  * @param {any} rawDifficulty
  * @returns {'easy' | 'hard' | 'hell'}
  */
@@ -221,14 +218,11 @@ const normalizeTaskDifficulty = (rawDifficulty) => {
   const clean = String(rawDifficulty || '')
     .trim()
     .toLowerCase();
-  if (clean === 'hard' || clean === 'hell') return clean;
-  return 'easy';
+  return clean === 'hard' || clean === 'hell' ? clean : 'easy';
 };
 
 /**
- * Chuẩn hóa danh sách cấp độ gửi sang `ExamEngine.hydrateQuestion` (Vá F2):
- * giữ nguyên trọn vẹn mảng Multi-Level hợp lệ thay vì cắt còn 1 cấp lẻ.
- *
+ * Chuẩn hóa danh sách cấp độ gửi sang `ExamEngine` & `CrossGameAdapter` (giữ trọn Multi-Level).
  * @param {any} rawLevel
  * @param {string} fallbackLevelStr
  * @returns {string[] | string}
@@ -247,8 +241,25 @@ const resolveLevelInputForExam = (rawLevel, fallbackLevelStr) => {
 };
 
 /**
+ * Tạo tập cấp độ chính tắc `Set<string>` phục vụ lọc khớp `RetryBag`.
+ * @param {any} rawLevel
+ * @param {'en' | 'zh'} safeLang
+ * @returns {Set<string>}
+ */
+const buildCanonicalLevelSet = (rawLevel, safeLang) => {
+  const arr = Array.isArray(rawLevel) ? rawLevel : [rawLevel];
+  /** @type {Set<string>} */
+  const out = new Set();
+  for (let i = 0; i < arr.length; i += 1) {
+    if (!arr[i]) continue;
+    const key = toCanonicalHarvestLevelKey(arr[i], safeLang);
+    if (key) out.add(key);
+  }
+  return out;
+};
+
+/**
  * Ghi log sự kiện vào Hộp đen hệ thống an toàn (nếu cầu nối sẵn sàng).
- *
  * @param {string} title
  * @param {any} detail
  */
@@ -263,47 +274,31 @@ const emitSystemLog = (title, detail) => {
 
 /**
  * Tạo khóa phạm vi cấp độ ngắn ổn định cho ngăn lưu lịch sử `fc_fallback_history`.
- *
  * @param {any} rawLevel
  * @param {'en' | 'zh'} safeLang
  * @returns {string}
  */
 const buildLevelHistoryScope = (rawLevel, safeLang) => {
-  const arr = Array.isArray(rawLevel) ? rawLevel : [rawLevel];
-  const canonical = [
-    ...new Set(
-      arr
-        .map((lvl) => (lvl ? toCanonicalHarvestLevelKey(lvl, safeLang) : ''))
-        .filter(Boolean)
-    )
-  ].sort();
+  const levelSet = buildCanonicalLevelSet(rawLevel, safeLang);
+  const canonical = Array.from(levelSet).sort();
   return canonical.length > 0 ? canonical.join(',') : `${safeLang}_level_4`;
 };
 
 /**
  * Tạo thẻ câu dự phòng song ngữ EN/ZH bất tử (chốt chặn cuối cùng 0% null).
- *
  * @param {'en' | 'zh'} safeLang
  * @param {boolean} [markFallbackLabel=false]
  * @returns {{ term: string, definition: string }}
  */
 const createHardDefaultSentenceCard = (safeLang, markFallbackLabel = false) => {
   const suffix = markFallbackLabel ? ' (Dự phòng)' : '';
-  if (safeLang === 'zh') {
-    return {
-      term: '我喜欢学习汉语。',
-      definition: 'Tôi thích học tiếng Trung.' + suffix
-    };
-  }
-  return {
-    term: 'Learning languages is very fun.',
-    definition: 'Học ngôn ngữ rất thú vị.' + suffix
-  };
+  return safeLang === 'zh'
+    ? { term: '我喜欢学习汉语。', definition: 'Tôi thích học tiếng Trung.' + suffix }
+    : { term: 'Learning languages is very fun.', definition: 'Học ngôn ngữ rất thú vị.' + suffix };
 };
 
 /**
  * Kiểm tra ứng viên từ Kho cứu hộ đã ở dạng câu FillBlank hoàn chỉnh chưa.
- *
  * @param {any} item
  * @returns {boolean}
  */
@@ -319,7 +314,6 @@ const isReadyFillBlankObject = (item) =>
 
 /**
  * Gom đầy đủ danh sách ứng viên cho Ưu tiên 2 (Kho cứu hộ) để chạy Shuffle-Bag không lặp.
- *
  * @param {'en' | 'zh'} activeLang
  * @param {string} activeLevelStr
  * @param {Record<string, any>} curCfg
@@ -343,11 +337,12 @@ const collectFillBlankRescueCandidates = (activeLang, activeLevelStr, curCfg) =>
     candidates.push(item);
   };
 
-  // 1. Ưu tiên các câu mẫu chuẩn đầy đủ distractors & explanation trong bộ cứu hộ nội bộ
-  const builtinList = BUILTIN_FILLBLANK_RESCUE_BANK[activeLang] || [];
-  builtinList.forEach(pushUnique);
+  const tuples = BUILTIN_FILLBLANK_RESCUE_TUPLES[activeLang] || [];
+  for (let i = 0; i < tuples.length; i += 1) {
+    const [displaySentence, targetWord, distractors, hint, explanation] = tuples[i];
+    pushUnique({ displaySentence, targetWord, distractors, hint, explanation });
+  }
 
-  // 2. Gom thêm danh sách từ FallbackDataEngine theo đúng ngôn ngữ & cấp độ
   if (typeof FallbackDataEngine?.getFallbackData === 'function') {
     const preferredMode = curCfg?.dataMode === 'vocab' ? 'vocab' : 'sentence';
     try {
@@ -378,7 +373,6 @@ const collectFillBlankRescueCandidates = (activeLang, activeLevelStr, curCfg) =>
     }
   }
 
-  // 3. Bổ sung 1 mẫu game-ready từ FallbackDataEngine (nếu có thêm câu khác)
   if (typeof FallbackDataEngine?.getGameReadyFallback === 'function') {
     try {
       const readyFb = FallbackDataEngine.getGameReadyFallback(
@@ -396,13 +390,39 @@ const collectFillBlankRescueCandidates = (activeLang, activeLevelStr, curCfg) =>
   return candidates;
 };
 
+/**
+ * Ghi nhận ID và ExactHash của câu hỏi vào tập đã phục vụ trong phiên (chống trùng prefetch).
+ * @param {Record<string, any> | null} item
+ * @param {FillBlankTaskFactoryContext} ctx
+ * @param {'en' | 'zh'} activeLang
+ */
+const trackServedBankIdentity = (item, ctx, activeLang) => {
+  if (!item || typeof item !== 'object') return;
+  const idsSet = ctx?.sessionBankServedIdsRef?.current;
+  const hashesSet = ctx?.sessionBankServedHashesRef?.current;
+
+  if (idsSet instanceof Set && item._bankItemId) {
+    idsSet.add(String(item._bankItemId));
+  }
+  let exactHash = String(item._bankExactHash || '').trim();
+  if (!exactHash && item.displaySentence && item.targetWord) {
+    const fullText = replaceBlankTokens(
+      String(item.displaySentence),
+      String(item.targetWord)
+    ).trim();
+    exactHash = InstantDedupLedger.computeExactHash(fullText, activeLang);
+  }
+  if (hashesSet instanceof Set && exactHash) {
+    hashesSet.add(exactHash);
+  }
+};
+
 // ============================================================================
 // 1. DỰNG BỘ BÀI CARD MODE & TẠO CÂU ĐỐ OFFLINE / CỨU HỘ 2 TẦNG KHÔNG LẶP
 // ============================================================================
 
 /**
  * Nạp đầy bộ bài thẻ hợp lệ cho Card Mode (khử trùng NFC + bù đắp từ FallbackDataEngine).
- *
  * @param {Array<Record<string, any>>} sourceCards
  * @param {Record<string, any>} [cfg={}]
  * @returns {Array<Record<string, any>>}
@@ -470,14 +490,8 @@ export const buildFillBlankCardDeck = (sourceCards, cfg = {}) => {
             { term: '今天天气很好。', definition: 'Thời tiết hôm nay rất đẹp.' }
           ]
         : [
-            {
-              term: 'Learning languages is very fun.',
-              definition: 'Học ngôn ngữ rất thú vị.'
-            },
-            {
-              term: 'I practice English every day.',
-              definition: 'Tôi thực hành tiếng Anh mỗi ngày.'
-            }
+            { term: 'Learning languages is very fun.', definition: 'Học ngôn ngữ rất thú vị.' },
+            { term: 'I practice English every day.', definition: 'Tôi thực hành tiếng Anh mỗi ngày.' }
           ];
     for (let i = 0; i < defaults.length; i += 1) {
       const d = defaults[i];
@@ -496,8 +510,6 @@ export const buildFillBlankCardDeck = (sourceCards, cfg = {}) => {
 
 /**
  * Tạo 1 câu đố Điền Từ Offline từ 1 thẻ gốc qua `GameAlgoEngine.ClozeEngine.offline_mask`.
- * Cam kết luôn trả về 1 `FillBlankQuestion` hợp lệ (0% `null`).
- *
  * @param {Record<string, any> | null} baseCard
  * @param {Record<string, any>} [cfg={}]
  * @param {boolean} [isRescued=false]
@@ -551,7 +563,6 @@ export const buildOfflineFillQuestion = (
   };
 
   const resolvedRescueSource = isRescued ? rescueSource || 'fallback_bank' : null;
-
   const normalized = normalizeFillBlankQuestion(
     {
       ...fallbackPayload,
@@ -568,7 +579,6 @@ export const buildOfflineFillQuestion = (
 
   if (normalized) return normalized;
 
-  // Chốt chặn tuyệt đối chống trả về null
   const emergencyWord = String(safeBaseCard.term || 'Apple').trim() || 'Apple';
   return {
     targetWord: emergencyWord,
@@ -587,14 +597,9 @@ export const buildOfflineFillQuestion = (
 };
 
 /**
- * Cổng cứu hộ tức thời 2 Tầng Ngẫu nhiên Không Lặp Có Lưu Lịch sử
- * (CHỈ được Consumer gọi khi băng đạn AI thực sự bằng `0`):
- * - Ưu tiên 1 (`tier: 'deck'`): Bộ thẻ người dùng (`enrichedCardsRef` -> RAM Mirror 0ms
- *   cùng `lang/dataMode` & đúng `level[]`), trộn ngẫu nhiên không lặp đến hết 1 lượt.
- * - Ưu tiên 2 (`tier: 'rescue'`): Kho cứu hộ (`BUILTIN_FILLBLANK_RESCUE_BANK` +
- *   `FallbackDataEngine`), trộn ngẫu nhiên không lặp đến hết 1 lượt.
- * Cam kết luôn trả về 1 `FillBlankQuestion` hợp lệ (0% `null`).
- *
+ * Cổng cứu hộ tức thời 2 Tầng Ngẫu nhiên Không Lặp Có Lưu Lịch sử:
+ * - Ưu tiên 1 (`tier: 'deck'`): Bộ thẻ người dùng (`enrichedCardsRef` -> RAM Mirror 0ms).
+ * - Ưu tiên 2 (`tier: 'rescue'`): Kho cứu hộ (`BUILTIN_FILLBLANK_RESCUE_TUPLES` + `FallbackDataEngine`).
  * @param {FillBlankTaskFactoryContext} ctx
  * @returns {FillBlankQuestion}
  */
@@ -614,9 +619,7 @@ export const getJitFallbackFillQuestion = (ctx) => {
   const activeLevelStr = pickedLevel || safeLevelString;
   const levelScope = buildLevelHistoryScope(rawLevel, activeLang);
 
-  // --------------------------------------------------------------------------
-  // ƯU TIÊN 1: BỘ THẺ NGƯỜI DÙNG (NGẪU NHIÊN KHÔNG LẶP CÓ LƯU LỊCH SỬ)
-  // --------------------------------------------------------------------------
+  // Ưu tiên 1: Bộ thẻ người dùng (Shuffle-Bag không lặp)
   const userDeckPool = resolveUserDeckFallbackPool({
     cards: allCards,
     lang: activeLang,
@@ -641,12 +644,14 @@ export const getJitFallbackFillQuestion = (ctx) => {
     const chosenCard = pickedDeck.items[0] || userDeckPool.items[0];
     if (chosenCard) {
       emitSystemLog(
-        'Queue AI cạn đạn (ammo=0) — Cứu hộ Tầng 1 (Bộ thẻ)',
+        'Queue cạn đạn (ammo=0) — Cứu hộ Tầng 1 (Bộ thẻ)',
         `source=${userDeckPool.source} | round=${pickedDeck.round} | remain=${pickedDeck.remainingInCycle}/${pickedDeck.totalCandidates}`
       );
       if (typeof ctx?.showToast === 'function') {
         ctx.showToast(
-          'Băng đạn AI tạm cạn — dùng tạm Bộ thẻ của bạn!',
+          curCfg.sourceMode === 'bank_only'
+            ? 'Thư viện Đề chưa có câu khớp bộ lọc — dùng tạm Bộ thẻ của bạn!'
+            : 'Băng đạn tạm cạn — dùng tạm Bộ thẻ của bạn!',
           'warning'
         );
       }
@@ -660,9 +665,7 @@ export const getJitFallbackFillQuestion = (ctx) => {
     }
   }
 
-  // --------------------------------------------------------------------------
-  // ƯU TIÊN 2: KHO CỨU HỘ (NGẪU NHIÊN KHÔNG LẶP CÓ LƯU LỊCH SỬ)
-  // --------------------------------------------------------------------------
+  // Ưu tiên 2: Kho cứu hộ (Shuffle-Bag không lặp)
   const rescueCandidates = collectFillBlankRescueCandidates(
     activeLang,
     activeLevelStr,
@@ -685,12 +688,14 @@ export const getJitFallbackFillQuestion = (ctx) => {
 
     const chosenRescue = pickedRescue.items[0] || rescueCandidates[0];
     emitSystemLog(
-      'Queue AI cạn đạn (ammo=0) — Cứu hộ Tầng 2 (Kho dự phòng)',
+      'Queue cạn đạn (ammo=0) — Cứu hộ Tầng 2 (Kho dự phòng)',
       `round=${pickedRescue.round} | remain=${pickedRescue.remainingInCycle}/${pickedRescue.totalCandidates}`
     );
     if (typeof ctx?.showToast === 'function') {
       ctx.showToast(
-        'Mạng yếu & chưa có thẻ phù hợp — dùng Kho dự phòng!',
+        curCfg.sourceMode === 'bank_only'
+          ? 'Thư viện Đề chưa có câu khớp — dùng Kho dự phòng!'
+          : 'Mạng yếu & chưa có thẻ phù hợp — dùng Kho dự phòng!',
         'warning'
       );
     }
@@ -718,8 +723,7 @@ export const getJitFallbackFillQuestion = (ctx) => {
     );
   }
 
-  // Chốt chặn cuối cùng tuyệt đối (0% null)
-  emitSystemLog('Queue AI cạn đạn (ammo=0) — Hard Default Fallback', activeLang);
+  emitSystemLog('Queue cạn đạn (ammo=0) — Hard Default Fallback', activeLang);
   if (typeof ctx?.showToast === 'function') {
     ctx.showToast('Mạng yếu, đã kích hoạt dữ liệu dự phòng!', 'warning');
   }
@@ -733,17 +737,162 @@ export const getJitFallbackFillQuestion = (ctx) => {
 };
 
 // ============================================================================
-// 2. ĐƯỜNG ỐNG NẠP ĐẠN BẤT ĐỒNG BỘ (BĂNG ĐẠN AI TINH KHIẾT + CARD MODE)
+// 2. ĐƯỜNG ỐNG NẠP ĐẠN 4 CHẾ ĐỘ (AI PURE / BANK ONLY / HYBRID 3 TẦNG / CARD)
 // ============================================================================
 
 /**
- * Tải & chế biến 1 câu hỏi Điền Từ hoàn chỉnh cho `QueueEngine`:
- * - Ở chế độ `ai_pure`: BẮT BUỘC trả câu AI sạch 100% (truyền trọn mảng `level`
- *   + `contentTiers[]` + `grammarFocusId` + `difficulty` sang `ExamEngine.hydrateQuestion`
- *   để hợp nhất 1 túi Shuffle-Bag & giữ Cách ly Sư phạm từng câu) hoặc `throw err`.
- * - Ở chế độ `card`: rút từ `deckRef` và dùng `ai_mask` (xoay vòng `contentTiers[]`
- *   qua `cardMaskTierCursorRef`, truyền bất biến `_contentTier` & `_difficulty`)
- *   hoặc `offline_mask`.
+ * Đúc 1 câu Điền Từ mới qua `ExamEngine.hydrateQuestion`, đồng thời khóa dội ngược
+ * Auto-Vault D1 (`excludeHashes` + `findBankItemByHash` gắn `_bankItemId`).
+ *
+ * @param {FillBlankTaskFactoryContext} ctx
+ * @param {{
+ *   activeLang: 'en' | 'zh',
+ *   currentApiKey: string,
+ *   outerTaskTimeoutMs: number,
+ *   levelInputForExam: string[] | string,
+ *   activeLevelStr: string,
+ *   safeTopicStr: string,
+ *   difficulty: 'easy' | 'hard' | 'hell',
+ *   contentTiers: FillBlankContentTier[],
+ *   primaryContentTier: FillBlankContentTier,
+ *   grammarFocusId: string
+ * }} params
+ * @returns {Promise<FillBlankQuestion>}
+ */
+const forgeAiFillBlankQuestion = async (ctx, params) => {
+  const {
+    activeLang,
+    currentApiKey,
+    outerTaskTimeoutMs,
+    levelInputForExam,
+    activeLevelStr,
+    safeTopicStr,
+    difficulty,
+    contentTiers,
+    primaryContentTier,
+    grammarFocusId
+  } = params;
+
+  if (!currentApiKey) {
+    throw new Error('Chưa cấu hình API Key cho chế độ AI Tự Sinh.');
+  }
+  if (typeof ExamEngine?.hydrateQuestion !== 'function') {
+    throw new Error('ExamEngine.hydrateQuestion không khả dụng.');
+  }
+
+  const meta = {
+    id: 'fillblank_' + String(Date.now()),
+    type: 'ioe_fill_blank',
+    level: levelInputForExam,
+    topic: safeTopicStr,
+    dataMode: 'sentence',
+    lang: activeLang,
+    mode: 'minigame',
+    difficulty,
+    contentTiers,
+    contentTier: primaryContentTier,
+    grammarFocusId
+  };
+  const freshHistory = readFreshAiMemory();
+
+  /** @type {Record<string, any> | null} */
+  const qData = await runWithTimeout(
+    ExamEngine.hydrateQuestion(meta, currentApiKey, freshHistory),
+    outerTaskTimeoutMs,
+    'Timeout tải câu hỏi Điền Từ AI'
+  );
+
+  if (qData?._tokenUsage?.totalTokenCount) {
+    safeAddTotalTokens(qData._tokenUsage);
+  }
+
+  if (!qData || !qData.content || typeof qData.content !== 'object') {
+    throw new Error('AI trả về dữ liệu câu hỏi Điền Từ rỗng.');
+  }
+
+  const isRescued = Boolean(
+    qData._isRescued || qData.content._isRescued || qData.isFallback
+  );
+  if (isRescued || qData.content.isAiGenerated === false) {
+    throw new Error('Từ chối nạp đạn dự phòng vào băng đạn AI tinh khiết.');
+  }
+
+  const normalized = normalizeFillBlankQuestion(
+    {
+      ...qData.content,
+      contentTier: qData.content.contentTier || primaryContentTier,
+      isAiGenerated: true,
+      _isRescued: false,
+      _fromQuestionBank: false
+    },
+    qData.content.origin || null,
+    activeLang
+  );
+
+  if (!normalized) {
+    throw new Error('Câu hỏi Điền Từ AI không đạt chuẩn cấu trúc sau chuẩn hóa.');
+  }
+
+  // Chốt D1: Khóa dội ngược Auto-Vault (gắn `_bankItemId` + đưa ID & Hash vào tập đã phục vụ phiên)
+  const fullSentenceForMem = replaceBlankTokens(
+    normalized.displaySentence,
+    normalized.targetWord
+  ).trim();
+  const exactHash = InstantDedupLedger.computeExactHash(fullSentenceForMem, activeLang);
+  if (exactHash) {
+    normalized._bankExactHash = exactHash;
+    const vaultedItem = CrossGameAdapter.findBankItemByHash(
+      activeLang,
+      'sentence',
+      exactHash
+    );
+    if (vaultedItem && vaultedItem.id) {
+      normalized._bankItemId = String(vaultedItem.id);
+      normalized._bankType = 'sentence';
+      normalized._bankLang = activeLang;
+      normalized._bankSource = String(vaultedItem.source || 'ai');
+    }
+  }
+  trackServedBankIdentity(normalized, ctx, activeLang);
+
+  // Thu hoạch AI 12 cột Excel (giữ nguyên cho câu AI mới đúc, `_fromQuestionBank === false`)
+  if (typeof ctx?.harvestSafe === 'function') {
+    const effectiveHarvestLevel = toCanonicalHarvestLevelKey(
+      normalized.level || activeLevelStr,
+      activeLang
+    );
+    const harvestData = buildFillBlankHarvestPayload(normalized, {
+      safeLang: activeLang,
+      level: effectiveHarvestLevel,
+      topic: safeTopicStr
+    });
+    if (harvestData) {
+      ctx.harvestSafe({
+        rawLevel: effectiveHarvestLevel,
+        safeLang: activeLang,
+        data: harvestData,
+        isRescued: false,
+        isAiGenerated: true
+      });
+    }
+  }
+
+  pushTermToAiMemory(
+    fullSentenceForMem || normalized.targetWord,
+    ctx?.historyQueueRef || null
+  );
+
+  if (ctx?.isInitializingRef?.current && typeof ctx?.showToast === 'function') {
+    ctx.showToast('Đang nạp đạn AI...', 'info');
+  }
+
+  return normalized;
+};
+
+/**
+ * Tải & chế biến 1 câu hỏi Điền Từ hoàn chỉnh cho `QueueEngine` hỗ trợ đủ 4 nguồn:
+ * `bank_only` (0ms Offline), `bank_hybrid` (Hybrid Waterfall 3 Tầng + D1),
+ * `ai_pure` (AI tinh khiết 100%) và `card` (Bộ thẻ gốc + AI/Offline Cloze).
  *
  * @param {FillBlankTaskFactoryContext} ctx
  * @returns {Promise<FillBlankQuestion>}
@@ -752,7 +901,13 @@ export const fetchFillBlankTask = async (ctx) => {
   const curCfg = ctx?.configRef?.current || {};
   /** @type {'en' | 'zh'} */
   const activeLang = toSafeLang(curCfg.safeLang || curCfg.lang);
-  const isPureMode = curCfg.sourceMode === 'ai_pure';
+  const sourceMode = String(curCfg.sourceMode || 'card')
+    .trim()
+    .toLowerCase();
+  const isPureMode = sourceMode === 'ai_pure';
+  const isBankOnlyMode = sourceMode === 'bank_only';
+  const isBankHybridMode = sourceMode === 'bank_hybrid';
+  const usesQuestionBank = isBankOnlyMode || isBankHybridMode;
   const difficulty = normalizeTaskDifficulty(curCfg.difficulty);
   const contentTiers = normalizeContentTiers(
     curCfg.contentTiers ?? curCfg.contentTier
@@ -763,7 +918,6 @@ export const fetchFillBlankTask = async (ctx) => {
     ? ctx.enrichedCardsRef.current
     : [];
 
-  // Chuẩn hóa Array Armor cho Level & Topic (giữ nguyên mảng Multi-Level cho ExamEngine)
   const { pickedLevel, pickedTopic, safeLevelString } = normalizeLevelAndTopic(
     curCfg.level ?? curCfg.safeLevelString,
     curCfg.topic,
@@ -774,13 +928,11 @@ export const fetchFillBlankTask = async (ctx) => {
     curCfg.level ?? curCfg.safeLevelString,
     activeLevelStr
   );
+  const activeLevelSet = buildCanonicalLevelSet(levelInputForExam, activeLang);
   const safeTopicStr = String(pickedTopic || '').trim();
 
   // 1. Đánh chặn 30%: Bốc từ Túi Nháp bằng khóa nguyên tử ('fillblank')
-  // - Chặn tuyệt đối thẻ cứu hộ (`_isRescued`) ở mọi chế độ.
-  // - Ở `ai_pure`: chỉ nhận thẻ `isAiGenerated === true`, khớp chuyên đề ghim
-  //   (nếu `grammarFocusId !== 'auto'`) hoặc thuộc `contentTiers[]` hiện tại
-  //   (vẫn tương thích ngược thẻ cũ chưa gắn `contentTier`).
+  // - Chặn tuyệt đối thẻ cứu hộ (`_isRescued`) & câu nằm trong Sổ Đen Blacklist (D2/E11).
   try {
     if (
       typeof pullRetryCardWithLock === 'function' &&
@@ -796,25 +948,55 @@ export const fetchFillBlankTask = async (ctx) => {
         const isRescuedCard = Boolean(
           pulledCard._isRescued || pulledCard.origin?._isRescued
         );
+        const retryFullText = replaceBlankTokens(
+          String(pulledCard.displaySentence || ''),
+          String(pulledCard.targetWord || '')
+        ).trim();
+        const retryHash =
+          String(pulledCard._bankExactHash || '').trim() ||
+          InstantDedupLedger.computeExactHash(retryFullText, activeLang);
+        const isBlacklistedRetry = Boolean(
+          retryHash && InstantDedupLedger.isBlacklisted(activeLang, retryHash)
+        );
+
         const retryTier = String(
           pulledCard.contentTier || pulledCard.origin?.contentTier || ''
         )
           .trim()
           .toLowerCase();
+        const retryLevelRaw = String(
+          pulledCard.level || pulledCard.origin?.level || ''
+        ).trim();
+        const retryLevelCanonical = retryLevelRaw
+          ? toCanonicalHarvestLevelKey(retryLevelRaw, activeLang)
+          : '';
+
+        const enforceSyllabusFilter = isPureMode || usesQuestionBank;
+        const matchesLevelScope =
+          !usesQuestionBank ||
+          !retryLevelCanonical ||
+          activeLevelSet.size === 0 ||
+          activeLevelSet.has(retryLevelCanonical);
         const matchesTierScope =
-          !isPureMode ||
+          !enforceSyllabusFilter ||
           !retryTier ||
-          contentTiers.includes(
-            /** @type {FillBlankContentTier} */ (retryTier)
-          );
+          contentTiers.includes(/** @type {FillBlankContentTier} */ (retryTier));
         const matchesPinnedFocus =
-          !isPureMode ||
+          !enforceSyllabusFilter ||
           grammarFocusId === 'auto' ||
           String(pulledCard.grammarTopicId || '').trim() === grammarFocusId;
+        const matchesHellOpenCloze =
+          !usesQuestionBank ||
+          difficulty !== 'hell' ||
+          pulledCard.openClozeSafe === true;
+
         const isAllowedForMode =
           !isRescuedCard &&
+          !isBlacklistedRetry &&
           (!isPureMode || pulledCard.isAiGenerated === true) &&
+          matchesLevelScope &&
           matchesPinnedFocus &&
+          matchesHellOpenCloze &&
           (grammarFocusId !== 'auto' || matchesTierScope);
 
         if (isAllowedForMode) {
@@ -831,8 +1013,6 @@ export const fetchFillBlankTask = async (ctx) => {
     console.warn('[fillBlankTaskFactory] RetryBag pull warning:', err);
   }
 
-  // Quét API Key 4 tầng & đồng bộ biên timeout vật lý:
-  // geminiApi (outer - 2.5s) <= aiFactory (loadingTime + 3s) <= TaskFactory (loadingTime + 6s)
   const currentApiKey = resolveActiveApiKey(curCfg.apiKey);
   const { loadingTime } = readAiCoreConfig({ defaultLoadingTime: 22 });
   const outerTaskTimeoutMs = Math.max(
@@ -840,105 +1020,119 @@ export const fetchFillBlankTask = async (ctx) => {
     Math.round(loadingTime * 1000) + 6000
   );
 
-  // 2. AI PURE MODE: BĂNG ĐẠN AI 100% TINH KHIẾT (LỖI -> THROW, KHÔNG NHÉT FALLBACK)
-  if (isPureMode) {
-    if (!currentApiKey) {
-      throw new Error('Chưa cấu hình API Key cho chế độ AI Tự Sinh.');
-    }
-    if (typeof ExamEngine?.hydrateQuestion !== 'function') {
-      throw new Error('ExamEngine.hydrateQuestion không khả dụng.');
-    }
+  // 2. CHẾ ĐỘ THƯ VIỆN ĐỀ (`bank_only`) & LAI THÔNG MINH (`bank_hybrid` — 3 TẦNG)
+  if (usesQuestionBank) {
+    await CrossGameAdapter.ensureReady('fillblank', activeLang, 'sentence');
 
-    try {
-      const meta = {
-        id: 'fillblank_' + String(Date.now()),
-        type: 'ioe_fill_blank',
-        level: levelInputForExam,
-        topic: safeTopicStr,
-        dataMode: 'sentence',
-        lang: activeLang,
-        mode: 'minigame',
-        difficulty,
-        contentTiers,
-        contentTier: primaryContentTier,
-        grammarFocusId
-      };
-      const freshHistory = readFreshAiMemory();
+    const bankQueryBase = {
+      gameType: 'fillblank',
+      lang: activeLang,
+      levels: levelInputForExam,
+      contentTiers,
+      grammarFocusId,
+      difficulty,
+      openClozeSafeOnly: difficulty === 'hell'
+    };
 
-      /** @type {Record<string, any> | null} */
-      const qData = await runWithTimeout(
-        ExamEngine.hydrateQuestion(meta, currentApiKey, freshHistory),
-        outerTaskTimeoutMs,
-        'Timeout tải câu hỏi Điền Từ AI'
-      );
+    const idsSet = ctx?.sessionBankServedIdsRef?.current;
+    const hashesSet = ctx?.sessionBankServedHashesRef?.current;
 
-      if (qData?._tokenUsage?.totalTokenCount) {
-        safeAddTotalTokens(qData._tokenUsage);
+    /** @param {{ onlyUnplayed: boolean }} opts */
+    const pullFromBank = ({ onlyUnplayed }) => {
+      const excludeIds = idsSet instanceof Set ? Array.from(idsSet) : [];
+      const excludeHashes = hashesSet instanceof Set ? Array.from(hashesSet) : [];
+
+      let picked = CrossGameAdapter.adaptOne({
+        ...bankQueryBase,
+        onlyUnplayed,
+        excludeIds,
+        excludeHashes
+      });
+
+      // Nếu đã đi hết vòng đề phiên hiện tại ở nhánh không khóa unplayed -> reset vòng phiên 1 lần
+      if (
+        !picked &&
+        !onlyUnplayed &&
+        (excludeIds.length > 0 || excludeHashes.length > 0)
+      ) {
+        if (idsSet instanceof Set) idsSet.clear();
+        if (hashesSet instanceof Set) hashesSet.clear();
+        picked = CrossGameAdapter.adaptOne({
+          ...bankQueryBase,
+          onlyUnplayed: false
+        });
       }
 
-      if (!qData || !qData.content || typeof qData.content !== 'object') {
-        throw new Error('AI trả về dữ liệu câu hỏi Điền Từ rỗng.');
-      }
-
-      const isRescued = Boolean(
-        qData._isRescued || qData.content._isRescued || qData.isFallback
-      );
-      if (isRescued || qData.content.isAiGenerated === false) {
-        throw new Error('Từ chối nạp đạn dự phòng vào băng đạn AI tinh khiết.');
-      }
-
-      const normalized = normalizeFillBlankQuestion(
-        {
-          ...qData.content,
-          contentTier: qData.content.contentTier || primaryContentTier,
-          isAiGenerated: true,
-          _isRescued: false
-        },
-        qData.content.origin || null,
+      if (!picked) return null;
+      const normalizedBank = normalizeFillBlankQuestion(
+        picked,
+        picked.origin || null,
         activeLang
       );
+      if (!normalizedBank) return null;
+      trackServedBankIdentity(normalizedBank, ctx, activeLang);
+      return normalizedBank;
+    };
 
-      if (!normalized) {
-        throw new Error('Câu hỏi Điền Từ AI không đạt chuẩn cấu trúc sau chuẩn hóa.');
-      }
+    // 2A. THƯ VIỆN ĐỀ OFFLINE 0ms · 0 TOKEN (`bank_only`)
+    if (isBankOnlyMode) {
+      const fromBank = pullFromBank({ onlyUnplayed: false });
+      return fromBank || getJitFallbackFillQuestion(ctx);
+    }
 
-      // Thu hoạch AI chuẩn 2 tham số & 12 cột Excel — ưu tiên cấp độ thật của từng câu AI
-      if (typeof ctx?.harvestSafe === 'function') {
-        const effectiveHarvestLevel = toCanonicalHarvestLevelKey(
-          normalized.level || activeLevelStr,
-          activeLang
-        );
-        const harvestData = buildFillBlankHarvestPayload(normalized, {
-          safeLang: activeLang,
-          level: effectiveHarvestLevel,
-          topic: safeTopicStr
+    // 2B. LAI THÔNG MINH (`bank_hybrid` — HYBRID WATERFALL 3 TẦNG)
+    // Tầng 1: Ưu tiên tuyệt đối đề MỚI chưa chơi (`playCount === 0`) từ Kho Đề (0ms)
+    const freshFromBank = pullFromBank({ onlyUnplayed: true });
+    if (freshFromBank) return freshFromBank;
+
+    // Tầng 2: Hết đề mới -> gọi AI 1-Shot (tự Auto-Vault + Khóa dội ngược D1)
+    if (currentApiKey && typeof ExamEngine?.hydrateQuestion === 'function') {
+      try {
+        return await forgeAiFillBlankQuestion(ctx, {
+          activeLang,
+          currentApiKey,
+          outerTaskTimeoutMs,
+          levelInputForExam,
+          activeLevelStr,
+          safeTopicStr,
+          difficulty,
+          contentTiers,
+          primaryContentTier,
+          grammarFocusId
         });
-        if (harvestData) {
-          ctx.harvestSafe({
-            rawLevel: effectiveHarvestLevel,
-            safeLang: activeLang,
-            data: harvestData,
-            isRescued: false,
-            isAiGenerated: true
-          });
-        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err || '');
+        console.warn(
+          '[fillBlankTaskFactory] bank_hybrid Tầng 2 AI lỗi -> hạ cấp mượt Tầng 3 LRP:',
+          errMsg
+        );
+        emitSystemLog('Lai Thông minh (Tầng 2 AI -> Tầng 3 Kho LRP)', err);
       }
+    }
 
-      // Lưu câu hoàn chỉnh vào bộ nhớ chống lặp (tránh đẩy từ chức năng ngắn gây trùng giả)
-      const fullSentenceForMem = replaceBlankTokens(
-        normalized.displaySentence,
-        normalized.targetWord
-      ).trim();
-      pushTermToAiMemory(
-        fullSentenceForMem || normalized.targetWord,
-        ctx?.historyQueueRef || null
-      );
+    // Tầng 3 (Graceful Degradation): Rút đề LRP đã chơi cũ nhất từ Kho Đề
+    const lrpFromBank = pullFromBank({ onlyUnplayed: false });
+    if (lrpFromBank) return lrpFromBank;
 
-      if (ctx?.isInitializingRef?.current && typeof ctx?.showToast === 'function') {
-        ctx.showToast('Đang nạp đạn AI...', 'info');
-      }
+    // Chốt chặn cuối cùng: Kho rỗng & AI không khả dụng -> Cứu hộ 2 Tầng
+    return getJitFallbackFillQuestion(ctx);
+  }
 
-      return normalized;
+  // 3. AI PURE MODE: BĂNG ĐẠN AI 100% TINH KHIẾT (LỖI -> THROW, KHÔNG NHÉT FALLBACK)
+  if (isPureMode) {
+    try {
+      return await forgeAiFillBlankQuestion(ctx, {
+        activeLang,
+        currentApiKey,
+        outerTaskTimeoutMs,
+        levelInputForExam,
+        activeLevelStr,
+        safeTopicStr,
+        difficulty,
+        contentTiers,
+        primaryContentTier,
+        grammarFocusId
+      });
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err || '');
       console.warn('[fillBlankTaskFactory] AI Pure rejected (no fallback injection):', errMsg);
@@ -947,7 +1141,7 @@ export const fetchFillBlankTask = async (ctx) => {
     }
   }
 
-  // 3. CARD MODE: Rút thẻ gốc từ `deckRef` (tự tái nạp bộ thẻ khi hết vòng)
+  // 4. CARD MODE: Rút thẻ gốc từ `deckRef` (tự tái nạp bộ thẻ khi hết vòng)
   /** @type {Record<string, any> | null} */
   let baseCard = null;
   if (!Array.isArray(ctx?.deckRef?.current) || ctx.deckRef.current.length === 0) {
@@ -959,7 +1153,6 @@ export const fetchFillBlankTask = async (ctx) => {
     baseCard = ctx.deckRef.current.shift() || null;
   }
 
-  // 4. Cứu hộ khẩn cấp cho Card Mode nếu bộ thẻ trống hoàn toàn
   if (!baseCard) {
     return getJitFallbackFillQuestion(ctx);
   }
@@ -971,7 +1164,7 @@ export const fetchFillBlankTask = async (ctx) => {
     isSentenceLikeTerm(baseCard.term, activeLang);
   const maskType = isSentenceCard ? 'sentence' : 'word';
 
-  // 5. Động cơ đục lỗ AI cho Card Mode (`ai_mask` — xoay vòng `contentTiers[]` & bất biến)
+  // 5. Động cơ đục lỗ AI cho Card Mode (`ai_mask` xoay vòng `contentTiers[]`)
   if (
     curCfg.effectiveAiMode &&
     currentApiKey &&
@@ -1030,9 +1223,7 @@ export const fetchFillBlankTask = async (ctx) => {
         activeLang
       );
 
-      if (normalizedAiMask) {
-        return normalizedAiMask;
-      }
+      if (normalizedAiMask) return normalizedAiMask;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err || '');
       console.warn(
@@ -1044,6 +1235,5 @@ export const fetchFillBlankTask = async (ctx) => {
     }
   }
 
-  // 6. Chế độ Offline thuần túy cho Card Mode (0% null)
   return buildOfflineFillQuestion(baseCard, curCfg, false, allCards, null);
 };

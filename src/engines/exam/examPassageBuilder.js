@@ -1,18 +1,35 @@
 // ============================================================================
-// FILE 27c/114: src/engines/exam/examPassageBuilder.js
-// NGUỒN GỐC: Tầng 3 - Sóng 4B-1 (Giải phẫu src/engines/exam/index.js Ver 1.4)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 12/12/2026 - 05:58 (GMT+7)
+// FILE: src/engines/exam/examPassageBuilder.js
+// NGUỒN GỐC: Tầng 3 (Engines/Exam) — Luồng Đọc Hiểu & Tổ Kén (Passage Builder)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 13:11 (GMT+7)
 // NHIỆM VỤ: Mô-đun chuyên trách Luồng Đọc Hiểu (Passage Grouping & Reading đơn):
-//           quản lý khóa đồng thời `_passageLocks` / `_passageLockTimers` (5 phút)
-//           chống Poisoned Cache trên `engineCtx`, bẻ kén câu hỏi con (`mcq`,
-//           `tfng`, `fill_blank`), tự vá tổ kén thiếu câu, kiểm định QA & Commit
-//           pha 2 lên `originalMetadata`.
+//           1. Quản lý khóa đồng thời `_passageLocks` / `_passageLockTimers` (5p)
+//              chống Poisoned Cache trên `engineCtx`, bẻ kén câu hỏi con (`mcq`,
+//              `tfng`, `fill_blank`), tự vá tổ kén thiếu câu, kiểm định QA &
+//              Commit pha 2 lên `originalMetadata`.
+//           2. Nâng cấp Ver 1.1 (Phase 1 — Lượt 4/6):
+//              - Nạp Merge-Safe (`ensureHydrated`) cho `InstantDedupLedger` &
+//                `QuestionBankStore` (`cocoon`) trước khi AI đúc Tổ Kén.
+//              - Bơm khối `buildScopedAvoidancePrompt(..., { isCocoon: true })`
+//                từ `aiFactoryUtils.js` (<= 12 đoạn văn cùng phân vùng + <= 8
+//                thực thể bão hòa, cô lập tuyệt đối EN / ZH).
+//              - Kiểm định trùng Tổ Kén 3 tầng (`Blacklist` + `Exact FNV-1a` +
+//                `Jaccard >= 0.55`) đúng 1 lần duy nhất trong `loadOrForgePassage`:
+//                nếu trùng thì ném `[Duplicate Detected]` kích hoạt nhánh `.catch`
+//                tự giải phóng `_passageLocks[groupId]` chống Poisoned Cache.
+//              - Zero-Delay Commit (0ms) vào `InstantDedupLedger` và Auto-Vault
+//                đúng 1 lần vào `fc_qbank_{lang}_cocoon` qua `QuestionBankStore`.
+//           - Bảo toàn 1/1 named export (`hydratePassageFlow`), 0 export default
+//             thừa (`Knip = 0`), sạch `tsc` & Radar (`R05 = 0`, `R06A = 0`, `R06B = 0`).
 // ============================================================================
 
 import { shuffleArray } from '../../utils/helpers.js';
 import { hasPositionLockedOption } from '../../utils/aiRuntimeUtils.js';
 import { AiFactoryEngine } from '../aiFactory.js';
+import { buildScopedAvoidancePrompt } from '../factory/aiFactoryUtils.js';
+import { InstantDedupLedger } from '../bank/instantDedupLedger.js';
+import { QuestionBankStore } from '../bank/questionBankStore.js';
 import {
   getErrorMessage,
   normalizeCompare,
@@ -26,7 +43,8 @@ import {
 } from './examLanguageGuard.js';
 
 /**
- * Hợp đồng ngữ cảnh khóa cứng 16/16 thuộc tính truyền từ `examAiHydrator.js`.
+ * Hợp đồng ngữ cảnh truyền từ `examAiHydrator.js` (bảo toàn 16/16 thuộc tính gốc
+ * và hỗ trợ tùy chọn metadata chuyên đề cho Phase 1).
  * @typedef {Object} PassageHydrateContext
  * @property {Record<string, any>} engineCtx
  * @property {Record<string, any> | null | undefined} originalMetadata
@@ -44,6 +62,9 @@ import {
  * @property {string} userGrammarConstraint
  * @property {(targetType: any) => any} fetchFromOfflinePool
  * @property {(itemType: any) => string} autoHarvest
+ * @property {string} [contentTier]
+ * @property {string} [grammarTopicId]
+ * @property {string} [grammarLabel]
  */
 
 /**
@@ -53,13 +74,64 @@ import {
  * @typedef {{ earlyReturn: true, result: Record<string, any> } | { earlyReturn: false, generatedData: Record<string, any>, harvestId: string | null, isNewHarvest: boolean, isFromHarvestPool: boolean }} PassageHydrateResult
  */
 
+/**
+ * Nạp an toàn RAM Mirror của Sổ Tay Chống Trùng & Kho Tổ Kén trước khi gọi AI.
+ * @param {'en' | 'zh'} targetLang
+ * @returns {Promise<void>}
+ */
+const ensureCocoonBankHydrated = async (targetLang) => {
+  const safeLedger = /** @type {any} */ (InstantDedupLedger);
+  const safeBank = /** @type {any} */ (QuestionBankStore);
+  /** @type {Promise<any>[]} */
+  const tasks = [];
+
+  if (safeLedger && typeof safeLedger.ensureHydrated === 'function') {
+    tasks.push(safeLedger.ensureHydrated(targetLang).catch(() => null));
+  }
+  if (safeBank && typeof safeBank.ensureHydrated === 'function') {
+    tasks.push(safeBank.ensureHydrated(targetLang, 'cocoon').catch(() => null));
+  }
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+  }
+};
+
+/**
+ * Dựng khối chỉ dẫn chống lặp đúng chuyên đề & đa dạng hóa nhân vật cho Tổ Kén.
+ * @param {Record<string, any>} cocoonScopeCtx
+ * @param {'en' | 'zh'} targetLang
+ * @returns {string}
+ */
+const buildCocoonScopedPrompt = (cocoonScopeCtx, targetLang) => {
+  const safeLedger = /** @type {any} */ (InstantDedupLedger);
+  if (!safeLedger) return '';
+
+  let scope = null;
+  if (typeof safeLedger.buildPromptScope === 'function') {
+    scope = safeLedger.buildPromptScope(cocoonScopeCtx);
+  } else if (typeof safeLedger.getScopedAvoidanceContext === 'function') {
+    scope = safeLedger.getScopedAvoidanceContext(cocoonScopeCtx);
+  }
+  if (!scope || typeof scope !== 'object') return '';
+
+  return buildScopedAvoidancePrompt({
+    recentExamples: Array.isArray(scope.recentExamples) ? scope.recentExamples : [],
+    overusedEntities: Array.isArray(scope.overusedEntities)
+      ? scope.overusedEntities
+      : [],
+    lang: targetLang,
+    isCocoon: true
+  });
+};
+
 // ============================================================================
 // CHIẾN DỊCH ĐỌC HIỂU: THUẬT TOÁN "BẺ KÉN" (PASSAGE GROUPING + READING ĐƠN)
 // ============================================================================
 
 /**
  * Điều phối nạp/đúc Tổ kén Đọc Hiểu (có chống Poisoned Cache bằng `_passageLocks`
- * trên `engineCtx`) và bẻ kén câu hỏi con cho Mock Test hoặc trả nguyên Tổ kén cho Mini-Game.
+ * trên `engineCtx`), chống lặp 3 tầng + Auto-Vault đúng 1 lần vào `fc_qbank_{lang}_cocoon`
+ * và bẻ kén câu hỏi con cho Mock Test hoặc trả nguyên Tổ kén cho Mini-Game.
  * @param {PassageHydrateContext} ctx
  * @returns {Promise<PassageHydrateResult>}
  */
@@ -80,12 +152,30 @@ export const hydratePassageFlow = async (ctx) => {
     passedHistory,
     userGrammarConstraint,
     fetchFromOfflinePool,
-    autoHarvest
+    autoHarvest,
+    contentTier,
+    grammarTopicId,
+    grammarLabel
   } = ctx;
 
   const safeFactory = /** @type {any} */ (AiFactoryEngine);
+  const safeLedger = /** @type {any} */ (InstantDedupLedger);
+  const safeBank = /** @type {any} */ (QuestionBankStore);
   const groupId = safeMeta.passageGroup || null;
   const qIndex = safeMeta.questionIndexInPassage || 0;
+
+  const resolvedTier =
+    contentTier ||
+    safeMeta.contentTier ||
+    (Array.isArray(safeMeta.contentTiers) ? safeMeta.contentTiers[0] : '') ||
+    'middle';
+  const resolvedTopicId =
+    grammarTopicId ||
+    (safeMeta.grammarFocusId && safeMeta.grammarFocusId !== 'auto'
+      ? String(safeMeta.grammarFocusId)
+      : '') ||
+    '';
+  const resolvedGrammarLabel = grammarLabel || safeMeta.grammarLabel || '';
 
   const loadOrForgePassage = async () => {
     /** @type {any} */
@@ -123,12 +213,34 @@ export const hydratePassageFlow = async (ctx) => {
     if (!pData) {
       try {
         if (!apiKey) throw new Error('Missing API Key');
+
+        // Merge-Safe Hydration trước khi dựng Prompt & kiểm định trùng lặp
+        await ensureCocoonBankHydrated(targetLang);
+
+        const cocoonScopeCtx = {
+          lang: targetLang,
+          bankType: 'cocoon',
+          type: pType,
+          level,
+          contentTier: resolvedTier,
+          grammarTopicId: resolvedTopicId,
+          grammarLabel: resolvedGrammarLabel,
+          topic: aiTopic || safeMeta.topic || 'General',
+          originGame: 'reading',
+          source: 'ai'
+        };
+
         const freshHistory = getMergedHistory(passedHistory);
-        let historyPrompt =
+        const scopedAvoidancePrompt = buildCocoonScopedPrompt(
+          cocoonScopeCtx,
+          targetLang
+        );
+        const baseHistoryPrompt =
           safeFactory && freshHistory.length > 0
             ? safeFactory.getHistoryPrompt(freshHistory)
             : '';
-        historyPrompt = userGrammarConstraint + historyPrompt;
+        const historyPrompt =
+          userGrammarConstraint + scopedAvoidancePrompt + baseHistoryPrompt;
 
         const parsed = await safeFactory.forgeContext(
           'reading_passage',
@@ -157,6 +269,25 @@ export const hydratePassageFlow = async (ctx) => {
 
         parsed.questions = validQuestions;
         safeAddTotalTokens(parsed._tokenUsage);
+
+        // Chốt D5 & E10: Kiểm định trùng lặp 3 tầng (Blacklist + Exact + Jaccard >= 0.55)
+        // đúng 1 lần trong loadOrForgePassage -> nếu trùng ném lỗi để .catch() xóa khóa chống Poisoned Cache
+        if (safeLedger && typeof safeLedger.checkCandidate === 'function') {
+          const dupCheck = safeLedger.checkCandidate(parsed, cocoonScopeCtx);
+          if (dupCheck && dupCheck.isDuplicate) {
+            throw new Error(
+              `[Duplicate Detected] Tổ kén Đọc Hiểu trùng lặp (${dupCheck.reason || 'duplicate'}). Ép AI đúc lại.`
+            );
+          }
+        }
+
+        // Zero-Delay Producer Commit (0ms) vào Sổ Tay Chống Trùng + Auto-Vault 1 lần vào fc_qbank_{lang}_cocoon
+        if (safeLedger && typeof safeLedger.commitCandidate === 'function') {
+          safeLedger.commitCandidate(parsed, cocoonScopeCtx);
+        }
+        if (safeBank && typeof safeBank.autoVault === 'function') {
+          safeBank.autoVault(parsed, cocoonScopeCtx);
+        }
         if (typeof engineCtx._syncMemory === 'function') {
           engineCtx._syncMemory(parsed, pType);
         }

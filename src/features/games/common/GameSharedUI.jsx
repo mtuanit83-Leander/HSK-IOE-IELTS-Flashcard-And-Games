@@ -1,32 +1,37 @@
 // ============================================================================
 // FILE: src/features/games/common/GameSharedUI.jsx
-// NGUỒN GỐC: Tầng 5 (Features/Games/Common) — Thư viện UI dùng chung 10 Mini-Games
-// PHIÊN BẢN: Ver 1.3
-// NGÀY GIỜ NÂNG CẤP: 29/12/2026 - 05:51 (GMT+7)
-// NHIỆM VỤ: Chứa các Sub-components giao diện dùng chung cho 10 Mini-Games:
-//           Nâng cấp Ver 1.3 (Phanh AI Option A & Minh bạch Trạng thái Băng đạn):
-//           1. Nâng cấp `GameResultFooter` chuẩn Phanh AI `Option A`:
-//              - Khi `aiWaitTime > 0`: khóa cứng `disabled`, đổi màu xám mờ rõ rệt
-//                (`bg-gray-200 text-gray-400 border-gray-300 shadow-none`) và hiển
-//                thị trực tiếp nhãn `Chờ AI (Xs)` kèm biểu tượng đồng hồ trên CẢ
-//                nút `Tiếp theo` lẫn nút `Bỏ qua`, đồng thời chặn click 2 lớp.
-//              - Khi `isAiMode && isQueueFetching && aiAmmoCount === 0`: hiển thị
-//                trực quan spinner + trạng thái `Đang tạo đạn AI...` (hỗ trợ tùy
-//                chọn `lockWhenAmmoEmpty` cho các game muốn khóa chờ đúc xong).
-//              - Bổ sung bảng màu tĩnh `FOOTER_NEXT_BTN_THEMES` chống Tailwind JIT purge.
-//           2. Nâng cấp `SourceAndAmmoBadges`:
-//              - Hỗ trợ `isQueueFetching` (hiển thị badge `Đang nạp AI...` khi
-//                `showAmmo && queueLength === 0`) và `rescueSource` (`'deck'` vs
-//                `'fallback_bank'`) phân biệt rõ cứu hộ từ Bộ thẻ hay Kho dự phòng.
-//           3. Bảo toàn 100% Kiến trúc Hiển thị Đa Thiết bị Ver 1.2 (`.game-play-footer`,
-//              `DeckCycleBadge` 3 bậc độ rộng) & trọn bộ 9 components + Exports
-//              (`Zero Breaking Changes`, `0` lỗi `tsc` & `Knip`, `0` Radar).
+// NGUỒN GỐC: Tầng 5 (Features/Games/Common) — Thin Facade UI dùng chung 10 Games
+// PHIÊN BẢN: Ver 1.4
+// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 21:46 (GMT+7)
+// NHIỆM VỤ: Vỏ Thin Facade UI dùng chung cho 10/10 Mini-Games (< 600 dòng, bảo
+//           toàn 100% hợp đồng Exports/Props cũ — Zero Breaking Changes):
+//           1. Giải phẫu Thin Facade Phase 2A (`quy_uoc.md` Mục 7.1): tách
+//              `SourceModeSelector` (4 chế độ nguồn), `GrammarTrapSelector` và
+//              `BankQuestionActionButton` ("Xóa & Cấm" 2 nhịp) sang mô-đun con
+//              `./GameSourceControls` và re-export nguyên vẹn tại đây.
+//           2. Nâng cấp `SourceAndAmmoBadges`: bổ sung props `isFromBank` &
+//              `bankSource` hiển thị badge xanh ngọc `Nguồn: Thư viện Đề` (ưu
+//              tiên sau `isRescued`, trước `isAiGenerated`), giữ nguyên `isQueueFetching`
+//              & `rescueSource` (`'deck'` vs `'fallback_bank'`).
+//           3. Bảo toàn 100% `DeckCycleBadge` (3 bậc độ rộng), `ConfirmExitModal`,
+//              `GameResultFooter` chuẩn Phanh AI Option A, `GameSummaryScreen`,
+//              `ResumeSessionBanner` và `GameTopHUD` (sạch tsc, Knip, Radar 0/0/0).
 // ============================================================================
 
-import React, { useMemo } from 'react';
+import React from 'react';
 import { Icons } from '../../../components/common/Icons';
-import { LevelSelector, TopicSelectorDropdown } from '../../../components/common/Controls';
-import { getGrammarTopics } from '../../../engines/microPrompts';
+import {
+  GrammarTrapSelector,
+  SourceModeSelector,
+  BankQuestionActionButton
+} from './GameSourceControls';
+
+// Re-export nguyên vẹn các điều khiển nguồn dữ liệu & Kho Đề (Zero Breaking Changes)
+export {
+  GrammarTrapSelector,
+  SourceModeSelector,
+  BankQuestionActionButton
+};
 
 // Bảng màu tĩnh chống Tailwind JIT purge dành riêng cho DeckCycleBadge
 /** @type {Record<string, { wrapper: string, icon: string, roundText: string, countText: string, barTrack: string, barFill: string }>} */
@@ -125,7 +130,8 @@ const FOOTER_NEXT_BTN_THEMES = {
  * Lấy bảng lớp Tailwind tĩnh cho DeckCycleBadge.
  * @param {string} color
  */
-const getDeckCycleTheme = (color) => DECK_CYCLE_THEMES[color] || DECK_CYCLE_THEMES.blue;
+const getDeckCycleTheme = (color) =>
+  DECK_CYCLE_THEMES[color] || DECK_CYCLE_THEMES.blue;
 
 /**
  * Lấy màu nền tĩnh cho nút Tiếp theo khi không đúng.
@@ -134,17 +140,25 @@ const getDeckCycleTheme = (color) => DECK_CYCLE_THEMES[color] || DECK_CYCLE_THEM
 const getFooterNextBtnTheme = (color) =>
   FOOTER_NEXT_BTN_THEMES[color] || FOOTER_NEXT_BTN_THEMES.blue;
 
+/**
+ * Tạo mô tả tooltip chuẩn cho câu rút từ Thư viện Đề theo nguồn gốc bản ghi.
+ * @param {string | null | undefined} bankSource
+ * @returns {string}
+ */
+const formatBankSourceTooltip = (bankSource) => {
+  const src = String(bankSource || '').trim().toLowerCase();
+  if (src === 'sheet') return 'Rút 0ms từ Thư viện Đề (Nguồn Google Sheets)';
+  if (src === 'excel') return 'Rút 0ms từ Thư viện Đề (Nguồn Excel)';
+  if (src === 'legacy') return 'Rút 0ms từ Thư viện Đề (Ngân hàng Đề thi)';
+  return 'Rút 0ms từ Thư viện Đề (Offline • 0 Token)';
+};
+
 // ============================================================================
 // 0. ĐỒNG HỒ THEO DÕI TIẾN ĐỘ VÒNG THẺ (DECK CYCLE BADGE - THÍCH ỨNG 3 ĐỘ RỘNG)
 // ============================================================================
 
 /**
- * Hiển thị tiến độ hoàn thành vòng hiện tại trong bộ thẻ gốc trên đúng 1 dòng gọn:
- * - Siêu hẹp (< 380px, Sony XA1): `V1 • 0/132`
- * - Điện thoại chuẩn (380–639px, iPhone 13): `Vòng 1 • 0/132`
- * - Tablet & Desktop (>= 640px): `Vòng 1 • 0/132 thẻ` + thanh progress siêu mảnh
- * Kèm nhãn `Ôn lại` / `Dự phòng` cho lượt không cộng vào tiến độ vòng.
- * Tự ẩn hoàn toàn khi `!cycleInfo?.enabled` (chế độ `ai_pure` hoặc bộ thẻ rỗng).
+ * Hiển thị tiến độ hoàn thành vòng hiện tại trong bộ thẻ gốc trên đúng 1 dòng gọn.
  *
  * @param {Object} props
  * @param {{
@@ -192,14 +206,19 @@ export const DeckCycleBadge = ({
       } ${theme.wrapper}`}
       title={`Vòng ${safeRound}: đã hoàn thành ${safeCompleted}/${safeTotal} thẻ gốc (${safePercent}%). Các câu lặp lại 30% từ Túi Nháp không tính vào tiến độ vòng.`}
     >
-      <Icons.RefreshCw size={10} className={`shrink-0 sm:w-[11px] sm:h-[11px] ${theme.icon}`} />
+      <Icons.RefreshCw
+        size={10}
+        className={`shrink-0 sm:w-[11px] sm:h-[11px] ${theme.icon}`}
+      />
       <span className={`whitespace-nowrap ${theme.roundText}`}>
         {compact ? (
           <>V{safeRound}</>
         ) : (
           <>
             <span className="[@media(min-width:380px)]:hidden">V{safeRound}</span>
-            <span className="hidden [@media(min-width:380px)]:inline">Vòng {safeRound}</span>
+            <span className="hidden [@media(min-width:380px)]:inline">
+              Vòng {safeRound}
+            </span>
           </>
         )}
       </span>
@@ -245,12 +264,24 @@ export const DeckCycleBadge = ({
 };
 
 // ============================================================================
-// 1. POPUP XÁC NHẬN THOÁT SỚM (CONFIRM EXIT MODAL - CHUẨN TANG_5.JS)
+// 1. POPUP XÁC NHẬN THOÁT SỚM (CONFIRM EXIT MODAL)
 // ============================================================================
+
+/**
+ * @param {{
+ *   isOpen?: boolean,
+ *   onCancel?: () => void,
+ *   onConfirm?: () => void,
+ *   title?: string,
+ *   message?: string,
+ *   cancelText?: string,
+ *   confirmText?: string
+ * }} props
+ */
 export const ConfirmExitModal = ({
   isOpen = false,
-  onCancel,
-  onConfirm,
+  onCancel = undefined,
+  onConfirm = undefined,
   title = 'Kết thúc sớm?',
   message = 'Tiến trình của câu hỏi hiện tại sẽ không được lưu lại. Bạn có chắc chắn muốn thoát?',
   cancelText = 'Chơi tiếp',
@@ -294,11 +325,29 @@ export const ConfirmExitModal = ({
 };
 
 // ============================================================================
-// 2. HUY HIỆU NGUỒN CÂU HỎI, BĂNG ĐẠN AI & ĐỒNG HỒ PHANH UI
+// 2. HUY HIỆU NGUỒN CÂU HỎI (THƯ VIỆN ĐỀ / AI / THẺ / CỨU HỘ), BĂNG ĐẠN & PHANH UI
 // ============================================================================
+
+/**
+ * @param {{
+ *   isRescued?: boolean,
+ *   rescueSource?: string | null,
+ *   isFromBank?: boolean,
+ *   bankSource?: string | null,
+ *   isAiGenerated?: boolean,
+ *   showAmmo?: boolean,
+ *   queueLength?: number,
+ *   isQueueFetching?: boolean,
+ *   ammoLabel?: string,
+ *   aiWaitTime?: number,
+ *   hideOnMobile?: boolean
+ * }} props
+ */
 export const SourceAndAmmoBadges = ({
   isRescued = false,
   rescueSource = null,
+  isFromBank = false,
+  bankSource = null,
   isAiGenerated = false,
   showAmmo = false,
   queueLength = 0,
@@ -334,6 +383,14 @@ export const SourceAndAmmoBadges = ({
           )}
           <span className="hidden sm:inline">Nguồn: </span>
           {isDeckRescue ? 'Bộ thẻ (Tạm)' : 'Kho dự phòng'}
+        </span>
+      ) : isFromBank ? (
+        <span
+          className={`${displayClass} shrink-0 whitespace-nowrap text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 bg-emerald-100 text-emerald-700 border border-emerald-200 shadow-sm`}
+          title={formatBankSourceTooltip(bankSource)}
+        >
+          <Icons.Database size={11} className="text-emerald-600 shrink-0" />
+          <span className="hidden sm:inline">Nguồn: </span>Thư viện Đề
         </span>
       ) : isAiGenerated ? (
         <span
@@ -379,7 +436,8 @@ export const SourceAndAmmoBadges = ({
           className="flex shrink-0 whitespace-nowrap text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider items-center gap-1 shadow-sm bg-indigo-50 text-indigo-600 border border-indigo-200 animate-pulse tabular-nums"
           title="Thời gian làm nguội AI an toàn"
         >
-          <Icons.Clock size={11} className="text-indigo-500 shrink-0" /> {safeAiWait}s
+          <Icons.Clock size={11} className="text-indigo-500 shrink-0" />{' '}
+          {safeAiWait}s
         </span>
       )}
     </div>
@@ -389,6 +447,31 @@ export const SourceAndAmmoBadges = ({
 // ============================================================================
 // 3. FOOTER ĐIỀU KHIỂN KẾT QUẢ & CHUYỂN CÂU (GAME RESULT FOOTER - CHUẨN OPTION A)
 // ============================================================================
+
+/**
+ * @param {{
+ *   isFinishedState?: boolean,
+ *   isCorrect?: boolean,
+ *   isGenerating?: boolean,
+ *   aiWaitTime?: number,
+ *   isAiMode?: boolean,
+ *   aiAmmoCount?: number | null,
+ *   isQueueFetching?: boolean,
+ *   lockWhenAmmoEmpty?: boolean,
+ *   resultTimer?: number,
+ *   isResultPaused?: boolean,
+ *   onToggleResultPause?: () => void,
+ *   onNext?: () => void,
+ *   onSkip?: () => void,
+ *   onRequestEnd?: () => void,
+ *   nextLabel?: string,
+ *   skipLabel?: string,
+ *   pauseLabel?: string,
+ *   mainColor?: string,
+ *   extraResultButtons?: React.ReactNode,
+ *   customActionContent?: React.ReactNode
+ * }} props
+ */
 export const GameResultFooter = ({
   isFinishedState = false,
   isCorrect = false,
@@ -400,10 +483,10 @@ export const GameResultFooter = ({
   lockWhenAmmoEmpty = false,
   resultTimer = 0,
   isResultPaused = false,
-  onToggleResultPause,
-  onNext,
-  onSkip,
-  onRequestEnd,
+  onToggleResultPause = undefined,
+  onNext = undefined,
+  onSkip = undefined,
+  onRequestEnd = undefined,
   nextLabel = 'Tiếp theo',
   skipLabel = 'Bỏ qua câu này',
   pauseLabel = 'Xem',
@@ -441,7 +524,6 @@ export const GameResultFooter = ({
 
   return (
     <div className="game-play-footer w-full p-3 sm:p-4 bg-white border-t border-gray-200 shrink-0 flex items-center justify-between gap-2 sm:gap-3 z-40 pb-safe shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)]">
-      {/* Nút Kết thúc (Bên trái - Flex sạch chống chồng lấn trên màn hình 360px) */}
       {onRequestEnd && (
         <button
           type="button"
@@ -453,7 +535,6 @@ export const GameResultFooter = ({
         </button>
       )}
 
-      {/* Khu vực điều khiển chính (Căn giữa/phải) */}
       <div className="flex-1 min-w-0 flex justify-center sm:justify-end max-w-md ml-auto">
         {customActionContent ? (
           customActionContent
@@ -476,7 +557,8 @@ export const GameResultFooter = ({
                   </>
                 ) : (
                   <>
-                    <Icons.Pause size={16} fill="currentColor" /> {pauseLabel} ({resultTimer}s)
+                    <Icons.Pause size={16} fill="currentColor" /> {pauseLabel} (
+                    {resultTimer}s)
                   </>
                 )}
               </button>
@@ -519,7 +601,10 @@ export const GameResultFooter = ({
               ) : (
                 <>
                   <span>{nextLabel}</span>
-                  <Icons.ChevronRight size={20} className="sm:w-5 sm:h-5 shrink-0" />
+                  <Icons.ChevronRight
+                    size={20}
+                    className="sm:w-5 sm:h-5 shrink-0"
+                  />
                 </>
               )}
             </button>
@@ -548,7 +633,10 @@ export const GameResultFooter = ({
               ) : (
                 <>
                   <span>{skipLabel}</span>
-                  <Icons.SkipForward size={18} className="sm:w-5 sm:h-5 shrink-0" />
+                  <Icons.SkipForward
+                    size={18}
+                    className="sm:w-5 sm:h-5 shrink-0"
+                  />
                 </>
               )}
             </button>
@@ -562,14 +650,28 @@ export const GameResultFooter = ({
 // ============================================================================
 // 4. MÀN HÌNH TỔNG KẾT ĐIỂM DÙNG CHUNG (GAME SUMMARY SCREEN)
 // ============================================================================
+
+/**
+ * @param {{
+ *   score?: number,
+ *   correctCount?: number,
+ *   totalQuestions?: number,
+ *   onRestart?: () => void,
+ *   onBack?: () => void,
+ *   mainColor?: string,
+ *   t?: ((key: string) => string) | null,
+ *   title?: string | null,
+ *   subtitle?: string | null
+ * }} props
+ */
 export const GameSummaryScreen = ({
   score = 0,
   correctCount = 0,
   totalQuestions = 0,
-  onRestart,
-  onBack,
+  onRestart = undefined,
+  onBack = undefined,
   mainColor = 'blue',
-  t,
+  t = null,
   title = null,
   subtitle = null
 }) => {
@@ -597,7 +699,9 @@ export const GameSummaryScreen = ({
       <h2 className="text-2xl sm:text-3xl font-black text-gray-800 mb-1">
         {title || (t ? t('finishTitle') : 'Hoàn thành!')}
       </h2>
-      <p className="text-sm font-bold text-gray-500 mb-6">{subtitle || rankLabel}</p>
+      <p className="text-sm font-bold text-gray-500 mb-6">
+        {subtitle || rankLabel}
+      </p>
 
       <div className="grid grid-cols-2 gap-4 w-full max-w-sm mb-8">
         <div
@@ -649,10 +753,19 @@ export const GameSummaryScreen = ({
 // ============================================================================
 // 5. BANNER KHÔI PHỤC PHIÊN CHƠI ĐANG DANG DỞ (RESUME SESSION BANNER)
 // ============================================================================
+
+/**
+ * @param {{
+ *   savedSession?: Record<string, any> | null,
+ *   onResume?: () => void,
+ *   onClear?: () => void,
+ *   mainColor?: string
+ * }} props
+ */
 export const ResumeSessionBanner = ({
-  savedSession,
-  onResume,
-  onClear,
+  savedSession = null,
+  onResume = undefined,
+  onClear = undefined,
   mainColor = 'blue'
 }) => {
   if (!savedSession) return null;
@@ -666,16 +779,23 @@ export const ResumeSessionBanner = ({
       className={`w-full p-3.5 mb-4 rounded-xl bg-gradient-to-r from-${mainColor}-50 to-indigo-50 border-2 border-${mainColor}-200 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3 animate-in slide-in-from-top-2`}
     >
       <div className="flex items-center gap-3">
-        <div className={`p-2.5 rounded-full bg-${mainColor}-600 text-white shadow`}>
+        <div
+          className={`p-2.5 rounded-full bg-${mainColor}-600 text-white shadow`}
+        >
           <Icons.Clock size={20} />
         </div>
         <div className="text-left">
-          <div className={`text-xs font-black uppercase tracking-wider text-${mainColor}-800`}>
+          <div
+            className={`text-xs font-black uppercase tracking-wider text-${mainColor}-800`}
+          >
             Phát hiện phiên chơi đang dở!
           </div>
           <div className="text-xs text-gray-600 font-medium mt-0.5">
-            Tiến trình: <b className="text-gray-800">Câu {currentStep}/{totalStep}</b> • Điểm:{' '}
-            <b className="text-orange-600">{savedScore}</b>
+            Tiến trình:{' '}
+            <b className="text-gray-800">
+              Câu {currentStep}/{totalStep}
+            </b>{' '}
+            • Điểm: <b className="text-orange-600">{savedScore}</b>
           </div>
         </div>
       </div>
@@ -704,233 +824,28 @@ export const ResumeSessionBanner = ({
 };
 
 // ============================================================================
-// 6. BỘ CHỌN CHUYÊN ĐỀ BẪY NGỮ PHÁP (GRAMMAR TRAP SELECTOR)
+// 6. THANH TRẠNG THÁI ĐỈNH TRONG GAME (IN-GAME TOP HUD BAR)
 // ============================================================================
-export const GrammarTrapSelector = ({
-  gameType = 'quiz',
-  lang = 'en',
-  currentLevel,
-  selectedTrap,
-  onSelectTrap,
-  disabled = false
-}) => {
-  const topics = useMemo(() => {
-    const repLevel = Array.isArray(currentLevel) ? currentLevel[0] : currentLevel;
-    return getGrammarTopics(gameType, lang, repLevel);
-  }, [gameType, lang, currentLevel]);
 
-  const groupedTopics = useMemo(() => {
-    /** @type {Record<string, any[]>} */
-    const groups = {};
-    topics.forEach((item) => {
-      const g = item.group || 'Chuyên đề Khác';
-      if (!groups[g]) groups[g] = [];
-      groups[g].push(item);
-    });
-    return groups;
-  }, [topics]);
-
-  if (!topics || topics.length === 0) return null;
-
-  return (
-    <div className="w-full bg-indigo-50 p-3.5 rounded-2xl border border-indigo-100 text-left space-y-2 animate-in fade-in">
-      <div className="flex items-center justify-between">
-        <label className="text-xs sm:text-sm font-bold text-indigo-800 flex items-center gap-1.5">
-          <Icons.Target size={16} className="text-indigo-600" />
-          Chuyên đề Ngữ pháp (Bẫy AI)
-        </label>
-        {selectedTrap && selectedTrap !== 'random' && !disabled && (
-          <button
-            type="button"
-            onClick={() => onSelectTrap('random')}
-            className="text-[10px] font-bold text-indigo-600 hover:text-red-500 underline"
-          >
-            Đặt lại ngẫu nhiên
-          </button>
-        )}
-      </div>
-
-      <select
-        value={selectedTrap || 'random'}
-        onChange={(e) => onSelectTrap(e.target.value)}
-        disabled={disabled}
-        className={`w-full p-2.5 border rounded-xl text-xs sm:text-sm font-medium outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm transition-all ${
-          disabled
-            ? 'bg-gray-100 border-gray-200 text-gray-400 opacity-70 cursor-not-allowed'
-            : 'bg-white border-indigo-200 text-gray-700'
-        }`}
-      >
-        <option value="random">🎲 Trộn ngẫu nhiên toàn bộ</option>
-        {Object.entries(groupedTopics).map(([groupName, items]) => (
-          <optgroup key={groupName} label={`--- ${groupName} ---`}>
-            {items.map((tItem) => (
-              <option key={tItem.id} value={tItem.id}>
-                {tItem.label}
-              </option>
-            ))}
-          </optgroup>
-        ))}
-      </select>
-    </div>
-  );
-};
-
-// ============================================================================
-// 7. BỘ CHỌN NGUỒN DỮ LIỆU & BỘ LỌC CẤP ĐỘ (SOURCE MODE SELECTOR)
-// ============================================================================
-export const SourceModeSelector = ({
-  sourceMode = 'card',
-  setSourceMode,
-  cardsCount = 0,
-  minCards = 2,
-  lang = 'en',
-  currentLevel,
-  setCurrentLevel,
-  currentTopic,
-  setCurrentTopic,
-  dataMode,
-  setDataMode,
-  mainColor = 'blue',
-  onMissingKey,
-  hideDataModeToggle = false,
-  cardSubtitle = 'Ôn tập trong Flashcard',
-  aiSubtitle = 'Tạo thử thách mới vô tận'
-}) => {
-  const isCardSource = sourceMode === 'card' || sourceMode === 'local';
-  const isAiPureSource = sourceMode === 'ai_pure' || sourceMode === 'ai';
-  const hasEnoughLocalCards = cardsCount >= minCards;
-
-  const handleSelectAiSource = () => {
-    let hasKey = '';
-    try {
-      hasKey =
-        localStorage.getItem('fc_gemini_api_key') ||
-        localStorage.getItem('fc_apikey') ||
-        localStorage.getItem('fc_paid_apikey') ||
-        localStorage.getItem('fc_apikey_pool') ||
-        '';
-    } catch {
-      hasKey = '';
-    }
-    if (!hasKey && onMissingKey) {
-      onMissingKey();
-      return;
-    }
-    setSourceMode('ai_pure');
-  };
-
-  return (
-    <div className="w-full space-y-3">
-      <div className="grid grid-cols-2 gap-3">
-        <button
-          type="button"
-          onClick={() => setSourceMode('card')}
-          className={`p-2.5 rounded-2xl border-2 flex flex-col items-center gap-1 transition-all ${
-            isCardSource
-              ? `border-${mainColor}-500 bg-${mainColor}-50 shadow-sm`
-              : 'border-gray-100 bg-white opacity-60 hover:opacity-100'
-          } hover:scale-105`}
-        >
-          <Icons.Layers
-            size={24}
-            className={isCardSource ? `text-${mainColor}-600` : 'text-gray-400'}
-          />
-          <div className="text-center">
-            <div className="font-bold text-gray-800 text-sm">Thẻ của tôi</div>
-            <div
-              className={`text-[10px] ${
-                hasEnoughLocalCards ? 'text-gray-500' : 'text-orange-500 font-medium'
-              }`}
-            >
-              {cardsCount > 0 ? `${cardSubtitle} (${cardsCount})` : cardSubtitle}
-            </div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleSelectAiSource}
-          className={`p-2.5 rounded-2xl border-2 flex flex-col items-center gap-1 transition-all ${
-            isAiPureSource
-              ? 'border-blue-500 bg-blue-50 shadow-sm'
-              : 'border-gray-100 bg-white opacity-60 hover:opacity-100'
-          } hover:scale-105`}
-        >
-          <Icons.Sparkles
-            size={24}
-            className={isAiPureSource ? 'text-blue-600' : 'text-gray-400'}
-          />
-          <div className="text-center">
-            <div className="font-bold text-gray-800 text-sm">AI Tự Sinh</div>
-            <div className="text-[10px] text-gray-500">{aiSubtitle}</div>
-          </div>
-        </button>
-      </div>
-
-      {/* Bộ lọc Cấp độ, Chủ đề & Chế độ Từ/Câu tùy chọn khi bật AI Tự Sinh */}
-      {isAiPureSource && (setCurrentLevel || setCurrentTopic || setDataMode) && (
-        <div className="p-3 bg-indigo-50/60 rounded-xl border border-indigo-100 space-y-2.5 animate-in fade-in">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-indigo-800 uppercase tracking-wider flex items-center gap-1">
-              <Icons.Sparkles size={13} className="text-indigo-600" /> Cấu hình Lò đúc AI
-            </span>
-            {!hideDataModeToggle && setDataMode && (
-              <div className="flex bg-white p-0.5 rounded-lg border border-indigo-200 shadow-sm">
-                <button
-                  type="button"
-                  onClick={() => setDataMode('vocab')}
-                  className={`px-2.5 py-1 text-[10px] font-bold rounded-md transition-colors ${
-                    dataMode === 'vocab' ? 'bg-indigo-600 text-white' : 'text-gray-500'
-                  }`}
-                >
-                  Từ vựng
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDataMode('sentence')}
-                  className={`px-2.5 py-1 text-[10px] font-bold rounded-md transition-colors ${
-                    dataMode === 'sentence' ? 'bg-indigo-600 text-white' : 'text-gray-500'
-                  }`}
-                >
-                  Câu văn
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            {setCurrentLevel && (
-              <div className="h-[42px]">
-                <LevelSelector
-                  lang={lang}
-                  currentLevel={currentLevel}
-                  onSelectLevel={setCurrentLevel}
-                  mainColor="indigo"
-                />
-              </div>
-            )}
-            {setCurrentTopic && (
-              <div className="h-[42px]">
-                <TopicSelectorDropdown
-                  currentLevel={currentLevel}
-                  currentTopic={currentTopic}
-                  onSelectTopic={setCurrentTopic}
-                  mainColor="indigo"
-                />
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
-
-// ============================================================================
-// 8. THANH TRẠNG THÁI ĐỈNH TRONG GAME (IN-GAME TOP HUD BAR)
-// ============================================================================
+/**
+ * @param {{
+ *   onExit?: () => void,
+ *   currentRound?: number,
+ *   maxRounds?: number,
+ *   isEndless?: boolean,
+ *   score?: number,
+ *   streak?: number,
+ *   timeLeft?: number | null,
+ *   ammoCount?: number,
+ *   isAiSource?: boolean,
+ *   onSaveWord?: (() => void) | null,
+ *   onOpenHanzi?: (() => void) | null,
+ *   lang?: string,
+ *   mainColor?: string
+ * }} props
+ */
 export const GameTopHUD = ({
-  onExit,
+  onExit = undefined,
   currentRound = 1,
   maxRounds = 20,
   isEndless = false,
@@ -946,7 +861,6 @@ export const GameTopHUD = ({
 }) => {
   return (
     <div className="w-full flex items-center justify-between gap-2 pb-3 mb-3 border-b border-gray-100 shrink-0">
-      {/* Nút Thoát & Tiến độ câu */}
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -959,12 +873,13 @@ export const GameTopHUD = ({
 
         <div className="px-3 py-1.5 bg-gray-100 rounded-xl font-bold text-xs text-gray-700 flex items-center gap-1">
           <span>Câu</span>
-          <span className={`text-${mainColor}-600 font-black`}>{currentRound}</span>
+          <span className={`text-${mainColor}-600 font-black`}>
+            {currentRound}
+          </span>
           <span>/</span>
           <span>{isEndless ? '∞' : maxRounds}</span>
         </div>
 
-        {/* Huy hiệu Đạn AI dự trữ */}
         {isAiSource && (
           <div
             className="hidden sm:flex items-center gap-1 px-2.5 py-1 bg-purple-50 text-purple-700 border border-purple-200 rounded-full text-[10px] font-bold"
@@ -976,7 +891,6 @@ export const GameTopHUD = ({
         )}
       </div>
 
-      {/* Khu vực Điểm số, Combo, Đồng hồ & Tiện ích */}
       <div className="flex items-center gap-1.5 sm:gap-2">
         {timeLeft !== null && (
           <div
@@ -1039,6 +953,7 @@ export const GameSharedUI = {
   ResumeSessionBanner,
   GrammarTrapSelector,
   SourceModeSelector,
+  BankQuestionActionButton,
   GameTopHUD
 };
 

@@ -1,37 +1,31 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/FillBlankSetup.jsx
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Màn hình Cài đặt Điền Từ
-// PHIÊN BẢN: Ver 1.2
-// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 08:54 (GMT+7)
-// NHIỆM VỤ: Màn hình Cài đặt trò chơi Điền Từ (FillBlankSetup) & bảng màu tĩnh
-//           dùng chung (`getFillBlankTheme`):
-//           1. Phòng thủ Kép Tầng 1 (Vá dứt điểm lỗi lệch CN/HSK -> EN/Movers):
-//              - Đọc trực tiếp Single Source of Truth từ `useContext(AppContext)`
-//                (không dùng `useAppContext()` để an toàn 100% trong Unit Test
-//                độc lập không bọc `<AppProvider>`).
-//              - Xác định `activeLang` theo chuỗi ưu tiên 3 bậc:
-//                `propLang` -> `appCtx?.state?.lang ?? appCtx?.coreState?.lang`
-//                -> `localStorage.getItem(STORAGE_KEYS?.LANG || 'fc_lang')`.
-//              - Xác định `activeLevel` theo chuỗi ưu tiên 3 bậc:
-//                `propLevel` -> `appCtx?.state?.currentLevel ?? appCtx?.coreState?.currentLevel`
-//                -> `fc_current_level_${activeLang}`, kèm bộ lọc chống nhiễm chéo
-//                prefix giữa `en_level_*` và `zh_level_*`.
-//           2. Nâng cấp Phase 0B (Multi-Select `Low / Middle / High` & Pinned Guard):
-//              - Chuyển trạng thái chọn bậc sang mảng chính tắc `contentTiers[]`
-//                chuẩn hóa qua `normalizeContentTiers` (đọc fallback mượt cấu hình
-//                cũ chỉ có `contentTier` từ `fc_fillblank_config`).
-//              - Đấu nối `<ContentTierSelector />` (Multi-Select Checkbox) và
-//                `<SyllabusFocusSelector />` (truyền `contentTiers={contentTiers}`).
-//              - Triển khai `Pinned Guard` qua `reconcileGrammarFocus`: tích thêm
-//                bậc giữ nguyên chuyên đề đang ghim nếu còn hợp lệ; bỏ tích bậc
-//                chứa chuyên đề ghim hoặc đổi Level/Ngôn ngữ tự trả về `'auto'`.
-//              - Lưu & truyền song song `contentTiers` + `contentTier: safeTiers[0]`
-//                qua `Utils.safeLocalStorageSet` (`R05 = 0`).
-//           3. Xuất đúng 2/2 named exports (`getFillBlankTheme`, `FillBlankSetup`),
-//              0 `export default` thừa, < 500 dòng, sạch `tsc` / `Knip` / Radar.
+// PHIÊN BẢN: Ver 1.3
+// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 22:02 (GMT+7)
+// NHIỆM VỤ: Màn hình Cài đặt trò chơi Điền Từ (`FillBlankSetup`) & bảng màu
+//           tĩnh dùng chung (`getFillBlankTheme`):
+//           1. Nâng cấp Ver 1.3 (Phase 2A — 4 Chế độ Nguồn & Thư viện Đề):
+//              - Tích hợp `<SourceModeSelector enableQuestionBank={true} />`
+//                từ `../common/GameSharedUI` (lưới 2x2 đủ 4 nguồn: `card`,
+//                `ai_pure`, `bank_only`, `bank_hybrid` kèm cảnh báo `0` đề có
+//                nút 1-chạm chuyển sang `Lai Thông minh`, D8).
+//              - StrictMode-safe Hydration qua `CrossGameAdapter.ensureReady`
+//                và đếm số đề thật theo thời gian thực qua `countAvailable`
+//                khớp 1:1 `Levels[] × ContentTiers[] × Chuyên đề × Độ khó`
+//                (bao gồm lọc `openClozeSafeOnly` khi bật Địa Ngục).
+//              - Mở `<SyllabusFocusSelector />` cho cả 3 chế độ (`ai_pure`,
+//                `bank_only`, `bank_hybrid`) kèm `Pinned Guard`.
+//              - Lưu & xuất chuẩn 4 mã `sourceMode` qua `Utils.safeLocalStorageSet`
+//                (khóa cứng `aiMode: false` cho `bank_only` — Offline 0ms · 0 Token).
+//           2. Bảo toàn 100% Phòng thủ Kép ngữ cảnh 3 bậc (`Props -> AppContext
+//              -> STORAGE_KEYS.LANG` lọc chéo prefix EN/ZH), Multi-Select
+//              `Low / Middle / High`, luật `2 / 2 / 1` & Timer Hell Mode.
+//           3. Giữ đúng 2/2 named exports (`getFillBlankTheme`, `FillBlankSetup`),
+//              0 `export default` thừa (`Knip = 0`), < 550 dòng, sạch `tsc` & Radar.
 // ============================================================================
 
-import React, { useState, useMemo, useCallback, useContext } from 'react';
+import React, { useState, useMemo, useCallback, useContext, useEffect } from 'react';
 import { STORAGE_KEYS } from '@/config/constants';
 import { AppContext } from '@/context/AppContext';
 import { Icons } from '@/components/common/Icons';
@@ -42,6 +36,8 @@ import {
   reconcileGrammarFocus,
   getSyllabusTopics
 } from '@/engines/pedagogy/grammarSyllabusEngine';
+import { CrossGameAdapter } from '@/engines/bank/crossGameAdapter';
+import { SourceModeSelector } from '../common/GameSharedUI';
 import {
   ContentTierSelector,
   SyllabusFocusSelector
@@ -49,6 +45,7 @@ import {
 
 /**
  * @typedef {'low' | 'middle' | 'high'} SyllabusTierKey
+ * @typedef {'card' | 'ai_pure' | 'bank_only' | 'bank_hybrid'} FillBlankSourceMode
  */
 
 const CONFIG_STORAGE_KEY = 'fc_fillblank_config';
@@ -202,6 +199,21 @@ export const getFillBlankTheme = (mainColor = 'blue') =>
   FILL_COLOR_THEMES[mainColor] || FILL_COLOR_THEMES.blue;
 
 /**
+ * Chuẩn hóa mã chế độ nguồn hợp lệ về 1 trong 4 mã chuẩn Phase 2A.
+ * @param {any} rawMode
+ * @returns {FillBlankSourceMode}
+ */
+const normalizeSetupSourceMode = (rawMode) => {
+  const clean = String(rawMode || '')
+    .trim()
+    .toLowerCase();
+  if (clean === 'card' || clean === 'local' || clean === 'cards') return 'card';
+  if (clean === 'bank_only') return 'bank_only';
+  if (clean === 'bank_hybrid') return 'bank_hybrid';
+  return 'ai_pure';
+};
+
+/**
  * Chuẩn hóa mã ngôn ngữ học hợp lệ (`'en' | 'zh' | null`, R06A = 0).
  * @param {any} rawValue
  * @returns {'en' | 'zh' | null}
@@ -218,9 +230,7 @@ const parseLangCode = (rawValue) => {
 
 /**
  * Xác định ngôn ngữ học tập hiện hành theo chuỗi ưu tiên 3 bậc:
- * 1. `propLang` (truyền tường minh từ `GameView.jsx`)
- * 2. `ctxLang` (`AppContext`: Single Source of Truth reactive 0ms)
- * 3. `localStorage` theo khóa chuẩn `STORAGE_KEYS?.LANG || 'fc_lang'`
+ * 1. `propLang` -> 2. `AppContext` -> 3. `localStorage` (`STORAGE_KEYS.LANG`).
  *
  * @param {any} propLang
  * @param {any} ctxLang
@@ -251,8 +261,7 @@ const readActiveLang = (propLang, ctxLang) => {
 };
 
 /**
- * Chuẩn hóa một nguồn cấp độ (`string[] | string`) và loại bỏ cấp độ lệch ngôn ngữ
- * (`en_level_*` khi đang học `'zh'` hoặc `zh_level_*` khi đang học `'en'`).
+ * Chuẩn hóa một nguồn cấp độ (`string[] | string`) và loại bỏ cấp độ lệch ngôn ngữ.
  *
  * @param {any} candidate
  * @param {'en' | 'zh'} activeLang
@@ -270,17 +279,11 @@ const extractMatchingLevels = (candidate, activeLang) => {
   }
 
   if (rawList.length === 0) return [];
-  return rawList.filter(
-    (lv) => !lv.toLowerCase().startsWith(foreignPrefix)
-  );
+  return rawList.filter((lv) => !lv.toLowerCase().startsWith(foreignPrefix));
 };
 
 /**
- * Xác định danh sách cấp độ hiện hành theo chuỗi ưu tiên 3 bậc:
- * 1. `propLevel` (truyền tường minh từ `GameView.jsx`)
- * 2. `ctxLevel` (`AppContext`: Single Source of Truth reactive 0ms)
- * 3. `localStorage` (`fc_current_level_en` / `fc_current_level_zh`)
- * Hỗ trợ đầy đủ Multi-select mảng cấp độ và chống nhiễm chéo ngôn ngữ.
+ * Xác định danh sách cấp độ hiện hành theo chuỗi ưu tiên 3 bậc chống nhiễm chéo EN/ZH.
  *
  * @param {any} propLevel
  * @param {any} ctxLevel
@@ -323,9 +326,9 @@ const readActiveLevel = (propLevel, ctxLevel, activeLang) => {
 
 /**
  * Đọc cấu hình đã lưu từ LocalStorage qua `Utils.safeJsonParse` kèm kiểm duyệt whitelist
- * và nâng mượt khóa cũ `contentTier` -> `contentTiers[]`.
+ * đủ 4 chế độ `sourceMode` và nâng mượt khóa cũ `contentTier` -> `contentTiers[]`.
  * @returns {{
- *   sourceMode: 'card' | 'ai_pure',
+ *   sourceMode: FillBlankSourceMode,
  *   timerMode: boolean,
  *   timeLimit: number,
  *   difficulty: 'easy' | 'hard' | 'hell',
@@ -352,7 +355,7 @@ const getSavedFillBlankConfig = () => {
   const safeFocus = rawFocus ? rawFocus : 'auto';
 
   return {
-    sourceMode: cfg.sourceMode === 'card' ? 'card' : 'ai_pure',
+    sourceMode: normalizeSetupSourceMode(cfg.sourceMode),
     timerMode: Boolean(cfg.timerMode),
     timeLimit: safeLimit,
     difficulty: /** @type {'easy' | 'hard' | 'hell'} */ (safeDifficulty),
@@ -373,6 +376,7 @@ const getSavedFillBlankConfig = () => {
  *   mainColor?: string,
  *   lang?: string,
  *   currentLevel?: any,
+ *   cardsCount?: number,
  *   onStart?: (config: Record<string, any>) => void,
  *   onBack?: () => void
  * }} props
@@ -381,6 +385,7 @@ export const FillBlankSetup = ({
   mainColor = 'blue',
   lang = undefined,
   currentLevel = undefined,
+  cardsCount = undefined,
   onStart = undefined,
   onBack = undefined
 }) => {
@@ -389,6 +394,15 @@ export const FillBlankSetup = ({
   const ctxLang = appCtx?.state?.lang ?? appCtx?.coreState?.lang;
   const ctxLevel =
     appCtx?.state?.currentLevel ?? appCtx?.coreState?.currentLevel;
+  const ctxCardsLen = Array.isArray(appCtx?.state?.cards)
+    ? appCtx.state.cards.length
+    : Array.isArray(appCtx?.coreState?.cards)
+      ? appCtx.coreState.cards.length
+      : 0;
+  const effectiveCardsCount =
+    typeof cardsCount === 'number' && Number.isFinite(cardsCount)
+      ? Math.max(0, Math.floor(cardsCount))
+      : ctxCardsLen;
 
   const theme = getFillBlankTheme(mainColor);
   const initialCfg = useMemo(() => getSavedFillBlankConfig(), []);
@@ -401,8 +415,8 @@ export const FillBlankSetup = ({
     [currentLevel, ctxLevel, activeLang]
   );
 
-  const [mode, setMode] = useState(() =>
-    initialCfg.sourceMode === 'card' ? 'cards' : 'ai'
+  const [sourceMode, setSourceMode] = useState(
+    /** @type {() => FillBlankSourceMode} */ (() => initialCfg.sourceMode)
   );
   const [timerMode, setTimerMode] = useState(() => initialCfg.timerMode);
   const [timeLimit, setTimeLimit] = useState(() => initialCfg.timeLimit);
@@ -415,7 +429,38 @@ export const FillBlankSetup = ({
     () => initialCfg.grammarFocusId
   );
 
-  const showTierControls = mode === 'ai' || (mode === 'cards' && aiChallenge);
+  // StrictMode-safe Hydration cho Kho Câu Văn (`fc_qbank_{en|zh}_sentence`)
+  const [isBankLoading, setIsBankLoading] = useState(true);
+  const [bankHydrateTick, setBankHydrateTick] = useState(0);
+
+  useEffect(() => {
+    let isCancelled = false;
+    setIsBankLoading(true);
+    CrossGameAdapter.ensureReady('fillblank', activeLang, 'sentence')
+      .then(() => {
+        if (!isCancelled) {
+          setIsBankLoading(false);
+          setBankHydrateTick((n) => n + 1);
+        }
+      })
+      .catch(() => {
+        if (!isCancelled) {
+          setIsBankLoading(false);
+        }
+      });
+    return () => {
+      isCancelled = true;
+    };
+  }, [activeLang]);
+
+  const isCardMode = sourceMode === 'card';
+  const isAiPureMode = sourceMode === 'ai_pure';
+  const isBankOnlyMode = sourceMode === 'bank_only';
+  const isBankHybridMode = sourceMode === 'bank_hybrid';
+  const usesQuestionBank = isBankOnlyMode || isBankHybridMode;
+
+  const showSyllabusFocus = isAiPureMode || isBankOnlyMode || isBankHybridMode;
+  const showTierControls = showSyllabusFocus || (isCardMode && aiChallenge);
   const effectiveLimitPreview =
     difficulty === 'hell' ? Math.min(15, timeLimit) : timeLimit;
 
@@ -435,6 +480,31 @@ export const FillBlankSetup = ({
     () => reconcileGrammarFocus(grammarFocusId, availableTopics),
     [grammarFocusId, availableTopics]
   );
+
+  // Bộ đếm số đề thật trong Kho khớp 1:1 Levels[] × ContentTiers[] × Chuyên đề × Độ khó
+  const bankStats = useMemo(() => {
+    void bankHydrateTick;
+    return CrossGameAdapter.countAvailable({
+      gameType: 'fillblank',
+      lang: activeLang,
+      levels: activeLevel,
+      contentTiers,
+      grammarFocusId: effectiveGrammarFocusId,
+      difficulty,
+      openClozeSafeOnly: difficulty === 'hell'
+    });
+  }, [
+    activeLang,
+    activeLevel,
+    contentTiers,
+    effectiveGrammarFocusId,
+    difficulty,
+    bankHydrateTick
+  ]);
+
+  const handleSourceModeChange = useCallback((/** @type {string} */ nextMode) => {
+    setSourceMode(normalizeSetupSourceMode(nextMode));
+  }, []);
 
   const handleTiersChange = useCallback(
     /** @param {SyllabusTierKey[]} nextTiers */
@@ -456,11 +526,20 @@ export const FillBlankSetup = ({
 
   const handleStart = () => {
     const safeTiers = normalizeContentTiers(contentTiers);
-    const safeFocusId = mode === 'ai' ? effectiveGrammarFocusId : 'auto';
+    const safeSource = normalizeSetupSourceMode(sourceMode);
+    const safeFocusId =
+      safeSource === 'card' ? 'auto' : effectiveGrammarFocusId;
+    const isAiEnabled =
+      safeSource === 'bank_only'
+        ? false
+        : safeSource === 'ai_pure' ||
+          safeSource === 'bank_hybrid' ||
+          (safeSource === 'card' && aiChallenge);
 
     const config = {
-      sourceMode: mode === 'ai' ? 'ai_pure' : 'card',
-      aiMode: mode === 'ai' || (mode === 'cards' && aiChallenge),
+      sourceMode: safeSource,
+      aiMode: isAiEnabled,
+      effectiveAiMode: isAiEnabled,
       timerMode: Boolean(timerMode),
       timeLimit: VALID_TIME_LIMITS.includes(timeLimit) ? timeLimit : 30,
       difficulty: VALID_DIFFICULTIES.includes(difficulty) ? difficulty : 'easy',
@@ -500,85 +579,49 @@ export const FillBlankSetup = ({
         </p>
 
         <div className="w-full flex-1 min-h-0 overflow-y-auto custom-scrollbar space-y-3.5 sm:space-y-4 px-1 pb-4">
-          <button
-            type="button"
-            onClick={() => setMode('ai')}
-            aria-pressed={mode === 'ai'}
-            className={
-              'w-full p-3.5 sm:p-4 rounded-2xl border-2 flex items-center gap-3.5 sm:gap-4 transition-all ' +
-              (mode === 'ai'
-                ? theme.cardActive
-                : 'border-gray-200 hover:border-gray-300 bg-white')
-            }
-          >
-            <div
-              className={
-                'p-2.5 sm:p-3 rounded-xl shrink-0 ' +
-                (mode === 'ai'
-                  ? theme.iconActive
-                  : 'bg-gray-100 text-gray-500')
-              }
-            >
-              <Icons.Sparkles size={24} />
-            </div>
-            <div className="text-left flex-1 min-w-0">
-              <div
-                className={
-                  'font-bold text-base sm:text-lg ' +
-                  (mode === 'ai' ? theme.titleActive : 'text-gray-700')
-                }
-              >
-                AI Sinh Câu Hỏi
-              </div>
-              <div className="text-xs text-gray-500 mt-0.5 sm:mt-1">
-                Vô hạn ngữ cảnh theo giáo trình chuẩn
-              </div>
-            </div>
-            {mode === 'ai' && (
-              <Icons.CheckCircle size={20} className={theme.checkIcon + ' shrink-0'} />
-            )}
-          </button>
+          {/* Lưới 2x2 đủ 4 chế độ nguồn (Thẻ / AI Thuần / Thư viện Đề 0ms / Lai Thông minh) */}
+          <SourceModeSelector
+            sourceMode={sourceMode}
+            setSourceMode={handleSourceModeChange}
+            cardsCount={effectiveCardsCount}
+            minCards={2}
+            lang={activeLang}
+            mainColor={mainColor}
+            cardSubtitle="Ôn từ đã lưu"
+            aiSubtitle="Đúc mới vô hạn"
+            enableQuestionBank={true}
+            bankStats={bankStats}
+            isBankLoading={isBankLoading}
+            bankSubtitle="Offline 0ms • 0 Token"
+            hybridSubtitle="Đề mới trước • Tự gọi AI"
+          />
 
-          <button
-            type="button"
-            onClick={() => setMode('cards')}
-            aria-pressed={mode === 'cards'}
-            className={
-              'w-full p-3.5 sm:p-4 rounded-2xl border-2 flex items-center gap-3.5 sm:gap-4 transition-all ' +
-              (mode === 'cards'
-                ? 'border-gray-800 bg-gray-50 shadow-md'
-                : 'border-gray-200 hover:border-gray-300 bg-white')
-            }
-          >
-            <div
-              className={
-                'p-2.5 sm:p-3 rounded-xl shrink-0 ' +
-                (mode === 'cards'
-                  ? 'bg-gray-800 text-white'
-                  : 'bg-gray-100 text-gray-500')
-              }
-            >
-              <Icons.Layers size={24} />
+          {/* Dải tóm tắt nhanh trạng thái Kho Đề khi chơi Lai Thông minh hoặc Địa Ngục */}
+          {usesQuestionBank && !isBankLoading && (
+            <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+              <span className="flex items-center gap-1.5 font-medium">
+                <Icons.Database size={13} className="text-emerald-600 shrink-0" />
+                {isBankHybridMode ? (
+                  <span>
+                    Kho khớp bộ lọc: <b className="text-slate-800">{bankStats.total}</b> đề (
+                    <b className="text-emerald-700">{bankStats.unplayed} mới</b>)
+                  </span>
+                ) : (
+                  <span>
+                    Đề sẵn sàng Offline: <b className="text-emerald-700">{bankStats.total}</b> câu (
+                    <b className="text-slate-800">{bankStats.unplayed} chưa chơi</b>)
+                  </span>
+                )}
+              </span>
+              {difficulty === 'hell' && (
+                <span className="shrink-0 px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 font-bold text-[10px]">
+                  Open-Cloze
+                </span>
+              )}
             </div>
-            <div className="text-left flex-1 min-w-0">
-              <div
-                className={
-                  'font-bold text-base sm:text-lg ' +
-                  (mode === 'cards' ? 'text-gray-800' : 'text-gray-700')
-                }
-              >
-                Dùng Bộ Thẻ Gốc
-              </div>
-              <div className="text-xs text-gray-500 mt-0.5 sm:mt-1">
-                Ôn tập chính xác từ đã lưu
-              </div>
-            </div>
-            {mode === 'cards' && (
-              <Icons.CheckCircle size={20} className="text-gray-800 shrink-0" />
-            )}
-          </button>
+          )}
 
-          {mode === 'cards' && (
+          {isCardMode && (
             <div className="animate-in fade-in slide-in-from-top-2">
               <MenuToggle
                 active={aiChallenge}
@@ -604,7 +647,7 @@ export const FillBlankSetup = ({
                 compact={true}
               />
 
-              {mode === 'ai' && (
+              {showSyllabusFocus && (
                 <SyllabusFocusSelector
                   value={effectiveGrammarFocusId}
                   onChange={setGrammarFocusId}
