@@ -1,23 +1,24 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/FillBlankPlayScreen.jsx
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Màn hình Chơi Điền Từ
-// PHIÊN BẢN: Ver 1.4
-// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 22:36 (GMT+7)
+// PHIÊN BẢN: Ver 1.5
+// NGÀY GIỜ NÂNG CẤP: 02/01/2027 - 07:19 (GMT+7)
 // NHIỆM VỤ: Màn hình chơi chính trò chơi Điền Từ (`FillBlankPlayScreen`,
-//           < 645 dòng, 1/1 named export, 0 export default thừa, sạch tsc/Knip/Radar):
-//           1. Nâng cấp Ver 1.4 (Phase 2A — 4 Chế độ Nguồn & Thư viện Đề):
-//              - Vá D10: tắt nháy `GlobalLoadingScreen` ở `bank_only` (như `card`
-//                offline); hiển thị thông điệp & nhãn cấp độ rõ ràng cho `bank_hybrid`.
-//              - Vá D11: tách `isBankOnly` / `isBankHybrid` / `isBankMode` để bật
-//                pill `LOW / MID / HIGH` cho cả `bank_only` & `bank_hybrid`, truyền
-//                `isFromBank` & `bankSource` vào `SourceAndAmmoBadges` (kèm pill
-//                gọn trên Mobile) và truyền `isAiMode` chuẩn vào `GameResultFooter`.
-//              - Vá D12: gắn `<BankQuestionActionButton />` xác nhận 2 nhịp tại chỗ
-//                ngay chân khung Kết quả khi câu hỏi có `_bankItemId` (không làm
-//                chật `GameResultFooter` trên Mobile 360px, hỗ trợ cả
-//                `onBlacklistQuestion` lẫn `handleBlacklistCurrentQuestion`).
-//           2. Bảo toàn 100% Ver 1.3: Phanh AI `Option A`, Luật `2 / 2 / 1`,
-//              badge chuyên đề chỉ hiện sau chốt đáp án, Anti-Cheat Bookmark lock,
+//           < 650 dòng, 1/1 named export, 0 export default thừa, sạch tsc/Knip/Radar):
+//           1. Nâng cấp Ver 1.5 (Chế độ Auto-Farm AI Vô Hạn — Chốt F14 & Hot-Toggle):
+//              - Tích hợp `<AiFarmColdStartScreen />` cho pha Cold-Start khi
+//                `isFarmMode && !currentQuestion` (tuyệt đối không nháy màn chờ
+//                22s hay màn lỗi nạp dữ liệu; tự lên sân ngay khi Viên #1 đúc xong).
+//              - Tích hợp `<AiFarmHudBanner />` ngay dưới Header khi đang ở chế độ
+//                `ai_pure`, hiển thị nhịp ngẫu nhiên 5–10s, `+X vào Kho`, băng đạn
+//                `ammo/2`, đếm ngược Adaptive Backoff và nút Hot-Toggle `Dừng Farm` /
+//                `Bật Farm AI` không mất đạn AI đang có.
+//              - Tạm ẩn thanh đếm ngược `timerMode` và tắt auto-focus ô gõ khi
+//                `isFarmMode === true` (tránh bật bàn phím ảo Mobile mỗi vòng Farm),
+//                đồng thời khóa `lockWhenAmmoEmpty={isFarmMode}` trên `GameResultFooter`.
+//           2. Bảo toàn 100% Ver 1.4: 4 chế độ nguồn (`card`/`ai_pure`/`bank_only`/
+//              `bank_hybrid`), pill bậc `formatFillBlankTierBadge`, nút `"Xóa & Cấm"`
+//              2 nhịp tại chỗ, Phanh AI `Option A`, Luật `2/2/1`, Anti-Cheat Bookmark,
 //              IME Guard & A11y.
 // ============================================================================
 
@@ -31,6 +32,11 @@ import {
   GameResultFooter,
   BankQuestionActionButton
 } from '../common/GameSharedUI';
+import { AI_FARM_DEFAULTS } from '../common/useAiFarmController';
+import {
+  AiFarmHudBanner,
+  AiFarmColdStartScreen
+} from '../common/AiFarmControls';
 import { getFillBlankTheme } from './FillBlankSetup';
 import {
   formatFillBlankTierBadge,
@@ -43,7 +49,7 @@ const OPTION_LABELS = ['A', 'B', 'C', 'D'];
 const NOOP = () => {};
 
 /**
- * Chuẩn hóa nhãn cấp độ hiển thị trên Header & GlobalLoadingScreen.
+ * Chuẩn hóa nhãn cấp độ hiển thị trên Header, Cold-Start & GlobalLoadingScreen.
  * @param {string | string[] | undefined} levelInput
  * @returns {string}
  */
@@ -93,6 +99,11 @@ const formatLevelBadge = (levelInput) => {
  *   isCurrentBlacklisted?: boolean,
  *   handleBlacklistCurrentQuestion?: () => boolean,
  *   onBlacklistQuestion?: () => boolean,
+ *   isFarmMode?: boolean,
+ *   canToggleFarmMode?: boolean,
+ *   farmStats?: import('../common/useAiFarmController').AiFarmStats | null,
+ *   handleToggleFarmMode?: (next: boolean) => void,
+ *   handleStopFarm?: () => void,
  *   checkAnswer?: () => void,
  *   handleNext?: () => void,
  *   handleSkip?: () => void,
@@ -131,6 +142,11 @@ export const FillBlankPlayScreen = ({
   isCurrentBlacklisted = false,
   handleBlacklistCurrentQuestion = undefined,
   onBlacklistQuestion = undefined,
+  isFarmMode = false,
+  canToggleFarmMode = false,
+  farmStats = null,
+  handleToggleFarmMode = undefined,
+  handleStopFarm = undefined,
   checkAnswer = undefined,
   handleNext = undefined,
   handleSkip = undefined,
@@ -152,6 +168,7 @@ export const FillBlankPlayScreen = ({
 
   const onBackClick = onBack || handleSaveAndBack;
   const onBlacklistClick = onBlacklistQuestion || handleBlacklistCurrentQuestion;
+  const isFarmActive = Boolean(isFarmMode);
   const isResultState = checkStatus === 'correct' || checkStatus === 'wrong';
   const isHellMode = config?.difficulty === 'hell';
   const isHintDisabled = config?.difficulty === 'hard' || isHellMode;
@@ -164,7 +181,6 @@ export const FillBlankPlayScreen = ({
         : 2;
   const remainingAttempts = Math.max(0, maxAttempts - (Number(attempts) || 0));
 
-  // Tách rạch ròi 4 chế độ nguồn (`card`, `ai_pure`, `bank_only`, `bank_hybrid` — D10/D11)
   const sourceMode = String(config?.sourceMode || 'card')
     .trim()
     .toLowerCase();
@@ -179,6 +195,7 @@ export const FillBlankPlayScreen = ({
         config?.effectiveAiMode)
   );
   const showTierPill = isAiActiveMode || isBankMode;
+  const showRoundTimer = Boolean(config?.timerMode && !isFarmActive);
   const isZhLang =
     String(config?.safeLang || config?.lang || '')
       .trim()
@@ -204,7 +221,6 @@ export const FillBlankPlayScreen = ({
     currentQuestion?._bankItemId || currentQuestion?.origin?._bankItemId || ''
   ).trim();
 
-  // Pill bậc độ sâu kiến thức gọn 1 dòng (LOW / MID / HIGH cho câu AI & Kho Đề · L+M / 3 BẬC cho câu cứu hộ)
   const tierBadge = useMemo(
     () =>
       formatFillBlankTierBadge(
@@ -220,7 +236,6 @@ export const FillBlankPlayScreen = ({
     ]
   );
 
-  // Nhãn cấp độ trên Header: ưu tiên cấp độ thật của từng câu AI / Kho Đề khi chơi Multi-Level
   const headerLevelBadge = formatLevelBadge(
     (!isRescuedQuestion && currentQuestion?.level) || config?.level
   );
@@ -236,18 +251,18 @@ export const FillBlankPlayScreen = ({
     Math.min(100, (Math.max(0, Number(timeLeft) || 0) / effectiveTimeLimit) * 100)
   );
 
-  // Tự động đóng gợi ý và focus ô nhập liệu khi sang câu mới
+  // Tự đóng gợi ý và chỉ focus ô gõ khi chơi tay (tránh bật bàn phím Mobile lúc Farm)
   useEffect(() => {
     const focusTimer = setTimeout(() => {
       setShowHint(false);
-      if (checkStatus === 'idle' && inputRef.current) {
+      if (checkStatus === 'idle' && !isFarmActive && inputRef.current) {
         inputRef.current.focus();
       }
     }, 50);
     return () => clearTimeout(focusTimer);
-  }, [currentQuestion, checkStatus]);
+  }, [currentQuestion, checkStatus, isFarmActive]);
 
-  // Đóng Modal xác nhận thoát bằng phím Escape (bảo vệ bộ gõ IME)
+  // Đóng Modal xác nhận thoát bằng phím Escape (có khiên IME)
   useEffect(() => {
     if (!showConfirmEnd) return undefined;
     /** @param {KeyboardEvent} e */
@@ -265,33 +280,24 @@ export const FillBlankPlayScreen = ({
     if (!currentQuestion || !currentQuestion.targetWord) return [];
     /** @type {string[]} */
     const candidates = [String(currentQuestion.targetWord).trim()];
+    const rawList = Array.isArray(currentQuestion.distractors)
+      ? currentQuestion.distractors
+      : Array.isArray(currentQuestion.options)
+        ? currentQuestion.options
+        : [];
 
-    if (Array.isArray(currentQuestion.distractors)) {
-      currentQuestion.distractors.forEach((d) => {
-        if (typeof d === 'string' && d.trim()) {
-          candidates.push(d.trim());
-        } else if (
-          d &&
-          typeof d === 'object' &&
-          typeof d.text === 'string' &&
-          d.text.trim()
-        ) {
-          candidates.push(d.text.trim());
-        }
-      });
-    } else if (Array.isArray(currentQuestion.options)) {
-      currentQuestion.options.forEach((o) => {
-        if (typeof o === 'string' && o.trim()) {
-          candidates.push(o.trim());
-        } else if (
-          o &&
-          typeof o === 'object' &&
-          typeof o.text === 'string' &&
-          o.text.trim()
-        ) {
-          candidates.push(o.text.trim());
-        }
-      });
+    for (let i = 0; i < rawList.length; i += 1) {
+      const entry = rawList[i];
+      if (typeof entry === 'string' && entry.trim()) {
+        candidates.push(entry.trim());
+      } else if (
+        entry &&
+        typeof entry === 'object' &&
+        typeof entry.text === 'string' &&
+        entry.text.trim()
+      ) {
+        candidates.push(entry.text.trim());
+      }
     }
 
     const seen = new Set();
@@ -329,7 +335,6 @@ export const FillBlankPlayScreen = ({
     return exp;
   }, [currentQuestion, resolvedHint]);
 
-  // Chỉ trích xuất tên chuyên đề ngữ pháp cho câu hợp lệ (ẩn trên câu cứu hộ & trước khi chốt)
   const resolvedGrammarLabel = useMemo(() => {
     if (!currentQuestion || isRescuedQuestion) return '';
     return String(
@@ -343,8 +348,7 @@ export const FillBlankPlayScreen = ({
     if (!currentQuestion) return '';
     const target = String(currentQuestion.targetWord || '').trim();
     const display = String(currentQuestion.displaySentence || '').trim();
-    if (!display) return target;
-    return replaceBlankTokens(display, target);
+    return display ? replaceBlankTokens(display, target) : target;
   }, [currentQuestion]);
 
   const sentenceParts = useMemo(() => {
@@ -372,14 +376,12 @@ export const FillBlankPlayScreen = ({
       const cleanSentence = rawSentence
         ? replaceBlankTokens(rawSentence, target)
         : target;
-
       const underlinedTarget = target
         ? target
             .split('')
             .map((c) => c + '\u0332')
             .join('')
         : '';
-
       const displayWithUnderline = rawSentence
         ? replaceBlankTokens(rawSentence, underlinedTarget)
         : target;
@@ -394,7 +396,22 @@ export const FillBlankPlayScreen = ({
     [currentQuestion, onSaveToNotebook, resolvedExplanation, resolvedHint]
   );
 
-  // Màn hình chờ khi đang khởi tạo câu hỏi đầu tiên (D10: không nháy Loading AI ở `bank_only`)
+  // Chốt F14: Màn chờ riêng cho Cold-Start Auto-Farm AI (0% Fallback, tự lên sân khi có Viên #1)
+  if (isFarmActive && !currentQuestion && !isFinished) {
+    return (
+      <AiFarmColdStartScreen
+        farmStats={farmStats}
+        ammoCount={aiAmmoCount}
+        maxAmmo={AI_FARM_DEFAULTS.MAX_AMMO}
+        isQueueFetching={isQueueFetching || isGenerating}
+        levelLabel={formatLevelBadge(config?.level)}
+        onStopFarm={handleStopFarm}
+        onBack={onBackClick}
+      />
+    );
+  }
+
+  // Màn hình chờ khi đang khởi tạo câu hỏi đầu tiên (chơi tay)
   if (isGenerating && !currentQuestion) {
     if ((sourceMode === 'card' && !config?.aiMode) || isBankOnly) {
       return (
@@ -403,7 +420,6 @@ export const FillBlankPlayScreen = ({
     }
 
     const levelBadgeStr = formatLevelBadge(config?.level);
-
     return (
       <GlobalLoadingScreen
         duration={aiCountdown > 0 ? aiCountdown : 0}
@@ -430,7 +446,7 @@ export const FillBlankPlayScreen = ({
     );
   }
 
-  // Fallback an toàn nếu không nạp được câu hỏi
+  // Fallback an toàn nếu không nạp được câu hỏi (chơi tay)
   if (!isGenerating && !currentQuestion && !isFinished) {
     return (
       <div className="w-full h-full bg-gray-50 rounded-2xl shadow-xl flex flex-col border-2 border-gray-200 items-center justify-center animate-in fade-in p-6 text-center">
@@ -527,15 +543,16 @@ export const FillBlankPlayScreen = ({
       : 'inherit';
 
   const showMobileStatusStrip = Boolean(
-    isRescuedQuestion ||
-      isFromBankQuestion ||
-      (isAiActiveMode && aiAmmoCount === 0 && isQueueFetching)
+    !isFarmActive &&
+      (isRescuedQuestion ||
+        isFromBankQuestion ||
+        (isAiActiveMode && aiAmmoCount === 0 && isQueueFetching))
   );
 
   return (
     <div className="game-play-shell flex flex-col h-full w-full max-w-4xl mx-auto bg-gray-50 relative overflow-hidden min-h-0">
-      {/* Thanh đếm ngược thời gian chuẩn Hell Mode */}
-      {config?.timerMode && !isResultState && !isGenerating && (
+      {/* Thanh đếm ngược thời gian chuẩn Hell Mode (tự ẩn khi đang Auto-Farm AI) */}
+      {showRoundTimer && !isResultState && !isGenerating && (
         <div className="absolute top-0 left-0 w-full h-1.5 bg-gray-100 z-50">
           <div
             className={
@@ -576,7 +593,9 @@ export const FillBlankPlayScreen = ({
               Kết thúc phiên học?
             </h3>
             <p className="text-gray-600 text-sm mb-6">
-              Tiến trình của câu hiện tại sẽ không được lưu tiếp. Bạn có chắc chắn muốn thoát?
+              {isFarmActive
+                ? 'Chế độ Auto-Farm AI sẽ dừng lại và lưu toàn bộ câu đã gom vào Thư viện Đề.'
+                : 'Tiến trình của câu hiện tại sẽ không được lưu tiếp. Bạn có chắc chắn muốn thoát?'}
             </p>
             <div className="flex w-full gap-3">
               <button
@@ -607,8 +626,8 @@ export const FillBlankPlayScreen = ({
         </div>
       )}
 
-      {/* Overlay nhẹ khi đang tải vòng tiếp theo */}
-      {isGenerating && currentQuestion && (
+      {/* Overlay nhẹ khi đang tải vòng tiếp theo (chơi tay) */}
+      {isGenerating && currentQuestion && !isFarmActive && (
         <div className="absolute inset-0 z-[90] bg-white/40 backdrop-blur-sm flex items-center justify-center animate-in fade-in duration-200">
           <div className="px-6 py-4 bg-white/95 rounded-2xl shadow-2xl border-2 border-gray-200 flex items-center gap-4">
             <div className="w-6 h-6 border-4 border-gray-200 border-t-indigo-600 rounded-full animate-spin" />
@@ -671,7 +690,7 @@ export const FillBlankPlayScreen = ({
             </span>
           </div>
 
-          {config?.timerMode && !isResultState && (
+          {showRoundTimer && !isResultState && (
             <div
               className={
                 'text-xs sm:text-sm font-mono font-bold px-2.5 py-1 rounded-full border flex items-center gap-1 tabular-nums ' +
@@ -711,11 +730,11 @@ export const FillBlankPlayScreen = ({
             isFromBank={isFromBankQuestion}
             bankSource={bankSource}
             isAiGenerated={Boolean(currentQuestion?.isAiGenerated)}
-            showAmmo={isAiActiveMode}
+            showAmmo={isAiActiveMode && !isFarmActive}
             queueLength={aiAmmoCount}
             isQueueFetching={isQueueFetching}
             ammoLabel={isBankHybrid ? 'Đạn' : 'Đạn AI'}
-            aiWaitTime={aiWaitTime}
+            aiWaitTime={isFarmActive ? 0 : aiWaitTime}
             hideOnMobile={true}
           />
 
@@ -742,10 +761,24 @@ export const FillBlankPlayScreen = ({
         </div>
       </div>
 
+      {/* DẢI HUD ĐIỀU KHIỂN AUTO-FARM AI (HỖ TRỢ HOT-TOGGLE BẬT/DỪNG KHÔNG MẤT ĐẠN) */}
+      {(canToggleFarmMode || isFarmActive) && (
+        <AiFarmHudBanner
+          isFarmActive={isFarmActive}
+          farmStats={farmStats}
+          ammoCount={aiAmmoCount}
+          maxAmmo={AI_FARM_DEFAULTS.MAX_AMMO}
+          isQueueFetching={isQueueFetching}
+          onToggleFarm={handleToggleFarmMode}
+          onStopFarm={handleStopFarm}
+          showStartPillWhenOff={Boolean(canToggleFarmMode)}
+          disabled={Boolean(isGenerating)}
+        />
+      )}
+
       {/* BODY */}
       <div className="game-play-body flex-1 min-h-0 overflow-y-auto custom-scrollbar p-3 sm:p-4 md:p-6 flex flex-col items-center">
         <div className="game-play-stage shrink-0 my-auto w-full max-w-3xl bg-white p-5 sm:p-6 md:p-8 rounded-3xl shadow-sm border border-gray-100 flex flex-col items-center relative animate-in zoom-in duration-300">
-          {/* Nhãn trạng thái nhỏ gọn trên Mobile (Thư viện Đề / Cứu hộ 2 tầng / Đang nạp AI) */}
           {showMobileStatusStrip && (
             <div className="sm:hidden w-full flex items-center justify-center gap-1.5 flex-wrap mb-3">
               {isRescuedQuestion ? (
@@ -907,25 +940,28 @@ export const FillBlankPlayScreen = ({
             </button>
           </div>
 
-          {/* Thông báo số lượt thử chuẩn 2 / 2 / 1 (Cảnh báo Sudden Death cho Địa Ngục) */}
           {!isResultState && (
             <p
               className={
                 'text-xs text-center mt-3 sm:mt-4 ' +
-                (isHellMode || maxAttempts === 1
-                  ? 'text-purple-600 font-bold'
-                  : remainingAttempts <= 1
-                    ? 'text-orange-500 font-semibold'
-                    : 'text-gray-400 font-medium')
+                (isFarmActive
+                  ? 'text-amber-600 font-semibold'
+                  : isHellMode || maxAttempts === 1
+                    ? 'text-purple-600 font-bold'
+                    : remainingAttempts <= 1
+                      ? 'text-orange-500 font-semibold'
+                      : 'text-gray-400 font-medium')
               }
             >
-              {isHellMode || maxAttempts === 1
-                ? '⚡ Địa Ngục: Bạn chỉ có 1 lượt thử duy nhất! Bấm Enter để chốt.'
-                : `Bạn còn ${remainingAttempts}/${maxAttempts} lượt thử. Bấm Enter để kiểm tra.`}
+              {isFarmActive
+                ? '⚡ Auto-Farm AI đang tự động điền đúng 100% và gom đề vào Kho...'
+                : isHellMode || maxAttempts === 1
+                  ? '⚡ Địa Ngục: Bạn chỉ có 1 lượt thử duy nhất! Bấm Enter để chốt.'
+                  : `Bạn còn ${remainingAttempts}/${maxAttempts} lượt thử. Bấm Enter để kiểm tra.`}
             </p>
           )}
 
-          {/* Bảng Kết Quả + Nghĩa + Giải thích & Badge Chuyên đề + Nút "Xóa & Cấm" (D12) */}
+          {/* Bảng Kết Quả + Nghĩa + Giải thích & Badge Chuyên đề + Nút "Xóa & Cấm" */}
           {isResultState && (
             <div
               className={
@@ -1016,7 +1052,6 @@ export const FillBlankPlayScreen = ({
                   </div>
                 )}
 
-                {/* Nút "Xóa & Cấm" xác nhận 2 nhịp tại chân khung Kết quả (D12) */}
                 {bankItemId && typeof onBlacklistClick === 'function' && (
                   <div className="w-full max-w-2xl pt-2.5 border-t border-gray-100 flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-[11px] text-gray-400 font-medium text-left">
@@ -1036,17 +1071,17 @@ export const FillBlankPlayScreen = ({
         </div>
       </div>
 
-      {/* FOOTER CHUẨN PHANH AI OPTION A (Tắt chờ đạn AI ở `bank_only`, bật chuẩn ở `ai_pure`/`bank_hybrid`) */}
+      {/* FOOTER CHUẨN PHANH AI OPTION A (Tự đồng bộ trạng thái chờ đạn khi đang Auto-Farm AI) */}
       <GameResultFooter
         isFinishedState={isResultState}
         isCorrect={checkStatus === 'correct'}
         isGenerating={isGenerating}
-        aiWaitTime={aiWaitTime}
+        aiWaitTime={isFarmActive ? 0 : aiWaitTime}
         isAiMode={isAiActiveMode}
         aiAmmoCount={aiAmmoCount}
         isQueueFetching={isQueueFetching}
-        lockWhenAmmoEmpty={false}
-        resultTimer={resultTimer}
+        lockWhenAmmoEmpty={isFarmActive}
+        resultTimer={isFarmActive ? 0 : resultTimer}
         isResultPaused={isResultPaused}
         onToggleResultPause={toggleResultPause}
         onNext={handleNext}

@@ -1,32 +1,24 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/fillBlankTaskFactory.js
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Nhà máy Đúc Đạn Điền Từ
-// PHIÊN BẢN: Ver 1.5
-// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 22:09 (GMT+7)
+// PHIÊN BẢN: Ver 1.6
+// NGÀY GIỜ NÂNG CẤP: 02/01/2027 - 07:05 (GMT+7)
 // NHIỆM VỤ: Nhà máy nạp đạn bất đồng bộ cho trò chơi Điền Từ (Fill in the Blank
 //           — 0 React Hook, 0 DOM, giữ trọn 4/4 named exports, 0 export default
-//           thừa -> Knip = 0, < 640 dòng, sạch tsc & Radar R05/R06A/R06B = 0):
-//           1. Nâng cấp Ver 1.5 (Phase 2A — Thư viện Đề `bank_only` & Hybrid
-//              Waterfall 3 Tầng `bank_hybrid`):
-//              - `bank_only`: Hydrate `CrossGameAdapter.ensureReady` và rút đề
-//                0ms · 0 Token qua `adaptOne`, chống trùng prefetch 4 viên bằng
-//                `sessionBankServedIdsRef`/`sessionBankServedHashesRef`, tự quay
-//                vòng khi đi hết kho phiên và rơi về Cứu hộ 2 Tầng khi kho rỗng.
-//              - `bank_hybrid` (Hybrid Waterfall 3 Tầng):
-//                • Tầng 1: Rút đề MỚI chưa chơi (`onlyUnplayed: true`, 0ms).
-//                • Tầng 2: Hết đề mới -> gọi `ExamEngine.hydrateQuestion` (AI
-//                  1-Shot tự Auto-Vault) + Khóa dội ngược D1 (`excludeHashes` +
-//                  `findBankItemByHash` gắn sẵn `_bankItemId` cho câu AI mới).
-//                • Tầng 3 (Graceful Degradation): Lỗi mạng / 429 / thiếu Key ->
-//                  rút đề LRP đã chơi cũ nhất (`onlyUnplayed: false`) từ Kho Đề.
-//              - Chốt D2 trên `RetryBag (30%)`: kiểm tra `InstantDedupLedger.isBlacklisted`
-//                chặn hồi sinh câu đã `"Xóa & Cấm"` và lọc khớp `levels[]`,
-//                `contentTiers[]`, `grammarFocusId`, `openClozeSafe`.
-//              - Chốt D9: nén `BUILTIN_FILLBLANK_RESCUE_BANK` dạng Tuple giữ tệp
-//                êm dưới trần 650 dòng.
-//           2. Bảo toàn 100% Băng đạn AI tinh khiết (`ai_pure`), Card Mode +
-//              `ai_mask` xoay vòng `cardMaskTierCursorRef`, Cứu hộ 2 Tầng Không
-//              Lặp và đồng bộ biên timeout vật lý `loadingTime + 6s`.
+//           thừa -> Knip = 0, < 650 dòng, sạch tsc & Radar R05/R06A/R06B = 0):
+//           1. Nâng cấp Ver 1.6 (Chế độ Auto-Farm AI Vô Hạn — Chốt F7 & Cô lập):
+//              - Tắt 100% nhánh đánh chặn `30% RetryBag` khi `curCfg.farmMode === true`
+//                (hỗ trợ Hot-Toggle tức thì) để BOT chỉ đúc câu AI mới vào Kho Đề
+//                và tuyệt đối không chạm vào Sổ tay Lỗi sai của người học.
+//              - Áp trần vòng tròn `SESSION_SERVED_RING_CAP = 300` (FIFO eviction O(1))
+//                trên `sessionBankServedIdsRef` & `sessionBankServedHashesRef` để giữ
+//                RAM phẳng tuyệt đối khi treo máy Farm nhiều giờ liền.
+//              - Tắt Toast khởi tạo lặp khi đang ở chế độ Farm (mọi trạng thái hiện
+//                êm trên Farm HUD).
+//           2. Bảo toàn 100% Ver 1.5: `bank_only` (0ms Offline), `bank_hybrid`
+//              (Hybrid Waterfall 3 Tầng + khóa dội ngược Auto-Vault D1), `ai_pure`
+//              tinh khiết (`throw err`), `card` + `ai_mask` xoay vòng `contentTiers[]`
+//              và Cứu hộ 2 Tầng Không Lặp.
 // ============================================================================
 
 import { Utils } from '../../../utils/helpers.js';
@@ -63,6 +55,8 @@ import {
   buildFillBlankHarvestPayload
 } from './fillBlankUtils.js';
 
+const SESSION_SERVED_RING_CAP = 300;
+
 /**
  * @typedef {import('./fillBlankUtils.js').FillBlankQuestion} FillBlankQuestion
  * @typedef {import('./fillBlankUtils.js').FillBlankContentTier} FillBlankContentTier
@@ -88,7 +82,7 @@ import {
  * }} FillBlankTaskFactoryContext
  */
 
-// Bộ câu cứu hộ nội bộ nén Tuple [displaySentence, targetWord, distractors, hint, explanation] (D9)
+// Bộ câu cứu hộ nội bộ nén Tuple [displaySentence, targetWord, distractors, hint, explanation]
 /** @type {Record<'en' | 'zh', Array<[string, string, string[], string, string]>>} */
 const BUILTIN_FILLBLANK_RESCUE_TUPLES = {
   en: [
@@ -196,6 +190,23 @@ const BUILTIN_FILLBLANK_RESCUE_TUPLES = {
 };
 
 /**
+ * Thêm phần tử vào `Set` theo giới hạn vòng tròn FIFO O(1) chống phình RAM (Chốt F7).
+ * @param {Set<string> | null | undefined} targetSet
+ * @param {string} value
+ * @param {number} [maxSize=SESSION_SERVED_RING_CAP]
+ */
+const addToRingCappedSet = (targetSet, value, maxSize = SESSION_SERVED_RING_CAP) => {
+  if (!(targetSet instanceof Set) || !value) return;
+  if (targetSet.has(value)) return;
+  while (targetSet.size >= maxSize) {
+    const oldest = targetSet.values().next().value;
+    if (oldest === undefined) break;
+    targetSet.delete(oldest);
+  }
+  targetSet.add(value);
+};
+
+/**
  * Chuẩn hóa mã chuyên đề ngữ pháp cố định (`'auto'` cho xoay vòng tự động).
  * @param {any} rawFocusId
  * @returns {string}
@@ -222,7 +233,7 @@ const normalizeTaskDifficulty = (rawDifficulty) => {
 };
 
 /**
- * Chuẩn hóa danh sách cấp độ gửi sang `ExamEngine` & `CrossGameAdapter` (giữ trọn Multi-Level).
+ * Chuẩn hóa danh sách cấp độ gửi sang `ExamEngine` & `CrossGameAdapter`.
  * @param {any} rawLevel
  * @param {string} fallbackLevelStr
  * @returns {string[] | string}
@@ -391,7 +402,8 @@ const collectFillBlankRescueCandidates = (activeLang, activeLevelStr, curCfg) =>
 };
 
 /**
- * Ghi nhận ID và ExactHash của câu hỏi vào tập đã phục vụ trong phiên (chống trùng prefetch).
+ * Ghi nhận ID và ExactHash vào tập đã phục vụ theo Ring-Cap 300 FIFO (chống trùng
+ * prefetch và giữ RAM phẳng tuyệt đối khi treo máy Auto-Farm nhiều giờ).
  * @param {Record<string, any> | null} item
  * @param {FillBlankTaskFactoryContext} ctx
  * @param {'en' | 'zh'} activeLang
@@ -401,8 +413,8 @@ const trackServedBankIdentity = (item, ctx, activeLang) => {
   const idsSet = ctx?.sessionBankServedIdsRef?.current;
   const hashesSet = ctx?.sessionBankServedHashesRef?.current;
 
-  if (idsSet instanceof Set && item._bankItemId) {
-    idsSet.add(String(item._bankItemId));
+  if (item._bankItemId) {
+    addToRingCappedSet(idsSet, String(item._bankItemId));
   }
   let exactHash = String(item._bankExactHash || '').trim();
   if (!exactHash && item.displaySentence && item.targetWord) {
@@ -412,8 +424,8 @@ const trackServedBankIdentity = (item, ctx, activeLang) => {
     ).trim();
     exactHash = InstantDedupLedger.computeExactHash(fullText, activeLang);
   }
-  if (hashesSet instanceof Set && exactHash) {
-    hashesSet.add(exactHash);
+  if (exactHash) {
+    addToRingCappedSet(hashesSet, exactHash);
   }
 };
 
@@ -755,7 +767,8 @@ export const getJitFallbackFillQuestion = (ctx) => {
  *   difficulty: 'easy' | 'hard' | 'hell',
  *   contentTiers: FillBlankContentTier[],
  *   primaryContentTier: FillBlankContentTier,
- *   grammarFocusId: string
+ *   grammarFocusId: string,
+ *   isFarmMode: boolean
  * }} params
  * @returns {Promise<FillBlankQuestion>}
  */
@@ -770,7 +783,8 @@ const forgeAiFillBlankQuestion = async (ctx, params) => {
     difficulty,
     contentTiers,
     primaryContentTier,
-    grammarFocusId
+    grammarFocusId,
+    isFarmMode
   } = params;
 
   if (!currentApiKey) {
@@ -833,7 +847,7 @@ const forgeAiFillBlankQuestion = async (ctx, params) => {
     throw new Error('Câu hỏi Điền Từ AI không đạt chuẩn cấu trúc sau chuẩn hóa.');
   }
 
-  // Chốt D1: Khóa dội ngược Auto-Vault (gắn `_bankItemId` + đưa ID & Hash vào tập đã phục vụ phiên)
+  // Khóa dội ngược Auto-Vault + Ring-Cap 300 FIFO (F7)
   const fullSentenceForMem = replaceBlankTokens(
     normalized.displaySentence,
     normalized.targetWord
@@ -855,7 +869,7 @@ const forgeAiFillBlankQuestion = async (ctx, params) => {
   }
   trackServedBankIdentity(normalized, ctx, activeLang);
 
-  // Thu hoạch AI 12 cột Excel (giữ nguyên cho câu AI mới đúc, `_fromQuestionBank === false`)
+  // Giữ gọi `harvestSafe` (no-op sạch chống ghi kép) để tương thích ngược hợp đồng
   if (typeof ctx?.harvestSafe === 'function') {
     const effectiveHarvestLevel = toCanonicalHarvestLevelKey(
       normalized.level || activeLevelStr,
@@ -882,7 +896,11 @@ const forgeAiFillBlankQuestion = async (ctx, params) => {
     ctx?.historyQueueRef || null
   );
 
-  if (ctx?.isInitializingRef?.current && typeof ctx?.showToast === 'function') {
+  if (
+    !isFarmMode &&
+    ctx?.isInitializingRef?.current &&
+    typeof ctx?.showToast === 'function'
+  ) {
     ctx.showToast('Đang nạp đạn AI...', 'info');
   }
 
@@ -892,7 +910,7 @@ const forgeAiFillBlankQuestion = async (ctx, params) => {
 /**
  * Tải & chế biến 1 câu hỏi Điền Từ hoàn chỉnh cho `QueueEngine` hỗ trợ đủ 4 nguồn:
  * `bank_only` (0ms Offline), `bank_hybrid` (Hybrid Waterfall 3 Tầng + D1),
- * `ai_pure` (AI tinh khiết 100%) và `card` (Bộ thẻ gốc + AI/Offline Cloze).
+ * `ai_pure` (AI tinh khiết 100% + Auto-Farm AI) và `card` (Bộ thẻ gốc + AI/Offline Cloze).
  *
  * @param {FillBlankTaskFactoryContext} ctx
  * @returns {Promise<FillBlankQuestion>}
@@ -908,6 +926,7 @@ export const fetchFillBlankTask = async (ctx) => {
   const isBankOnlyMode = sourceMode === 'bank_only';
   const isBankHybridMode = sourceMode === 'bank_hybrid';
   const usesQuestionBank = isBankOnlyMode || isBankHybridMode;
+  const isFarmMode = Boolean(isPureMode && curCfg.farmMode);
   const difficulty = normalizeTaskDifficulty(curCfg.difficulty);
   const contentTiers = normalizeContentTiers(
     curCfg.contentTiers ?? curCfg.contentTier
@@ -931,86 +950,87 @@ export const fetchFillBlankTask = async (ctx) => {
   const activeLevelSet = buildCanonicalLevelSet(levelInputForExam, activeLang);
   const safeTopicStr = String(pickedTopic || '').trim();
 
-  // 1. Đánh chặn 30%: Bốc từ Túi Nháp bằng khóa nguyên tử ('fillblank')
-  // - Chặn tuyệt đối thẻ cứu hộ (`_isRescued`) & câu nằm trong Sổ Đen Blacklist (D2/E11).
-  try {
-    if (
-      typeof pullRetryCardWithLock === 'function' &&
-      ctx?.globalRetryBagRef?.current
-    ) {
-      /** @type {Record<string, any> | null} */
-      const pulledCard = pullRetryCardWithLock(
-        'fillblank',
-        ctx.globalRetryBagRef.current,
-        activeLang
-      );
-      if (pulledCard) {
-        const isRescuedCard = Boolean(
-          pulledCard._isRescued || pulledCard.origin?._isRescued
+  // 1. Đánh chặn 30%: Bốc từ Túi Nháp — TẮT 100% khi đang Auto-Farm AI để chỉ đúc đề mới
+  if (!isFarmMode) {
+    try {
+      if (
+        typeof pullRetryCardWithLock === 'function' &&
+        ctx?.globalRetryBagRef?.current
+      ) {
+        /** @type {Record<string, any> | null} */
+        const pulledCard = pullRetryCardWithLock(
+          'fillblank',
+          ctx.globalRetryBagRef.current,
+          activeLang
         );
-        const retryFullText = replaceBlankTokens(
-          String(pulledCard.displaySentence || ''),
-          String(pulledCard.targetWord || '')
-        ).trim();
-        const retryHash =
-          String(pulledCard._bankExactHash || '').trim() ||
-          InstantDedupLedger.computeExactHash(retryFullText, activeLang);
-        const isBlacklistedRetry = Boolean(
-          retryHash && InstantDedupLedger.isBlacklisted(activeLang, retryHash)
-        );
-
-        const retryTier = String(
-          pulledCard.contentTier || pulledCard.origin?.contentTier || ''
-        )
-          .trim()
-          .toLowerCase();
-        const retryLevelRaw = String(
-          pulledCard.level || pulledCard.origin?.level || ''
-        ).trim();
-        const retryLevelCanonical = retryLevelRaw
-          ? toCanonicalHarvestLevelKey(retryLevelRaw, activeLang)
-          : '';
-
-        const enforceSyllabusFilter = isPureMode || usesQuestionBank;
-        const matchesLevelScope =
-          !usesQuestionBank ||
-          !retryLevelCanonical ||
-          activeLevelSet.size === 0 ||
-          activeLevelSet.has(retryLevelCanonical);
-        const matchesTierScope =
-          !enforceSyllabusFilter ||
-          !retryTier ||
-          contentTiers.includes(/** @type {FillBlankContentTier} */ (retryTier));
-        const matchesPinnedFocus =
-          !enforceSyllabusFilter ||
-          grammarFocusId === 'auto' ||
-          String(pulledCard.grammarTopicId || '').trim() === grammarFocusId;
-        const matchesHellOpenCloze =
-          !usesQuestionBank ||
-          difficulty !== 'hell' ||
-          pulledCard.openClozeSafe === true;
-
-        const isAllowedForMode =
-          !isRescuedCard &&
-          !isBlacklistedRetry &&
-          (!isPureMode || pulledCard.isAiGenerated === true) &&
-          matchesLevelScope &&
-          matchesPinnedFocus &&
-          matchesHellOpenCloze &&
-          (grammarFocusId !== 'auto' || matchesTierScope);
-
-        if (isAllowedForMode) {
-          const normalizedRetry = normalizeFillBlankQuestion(
-            { ...pulledCard, _fromRetryBag: true },
-            pulledCard.origin || null,
-            activeLang
+        if (pulledCard) {
+          const isRescuedCard = Boolean(
+            pulledCard._isRescued || pulledCard.origin?._isRescued
           );
-          if (normalizedRetry) return normalizedRetry;
+          const retryFullText = replaceBlankTokens(
+            String(pulledCard.displaySentence || ''),
+            String(pulledCard.targetWord || '')
+          ).trim();
+          const retryHash =
+            String(pulledCard._bankExactHash || '').trim() ||
+            InstantDedupLedger.computeExactHash(retryFullText, activeLang);
+          const isBlacklistedRetry = Boolean(
+            retryHash && InstantDedupLedger.isBlacklisted(activeLang, retryHash)
+          );
+
+          const retryTier = String(
+            pulledCard.contentTier || pulledCard.origin?.contentTier || ''
+          )
+            .trim()
+            .toLowerCase();
+          const retryLevelRaw = String(
+            pulledCard.level || pulledCard.origin?.level || ''
+          ).trim();
+          const retryLevelCanonical = retryLevelRaw
+            ? toCanonicalHarvestLevelKey(retryLevelRaw, activeLang)
+            : '';
+
+          const enforceSyllabusFilter = isPureMode || usesQuestionBank;
+          const matchesLevelScope =
+            !usesQuestionBank ||
+            !retryLevelCanonical ||
+            activeLevelSet.size === 0 ||
+            activeLevelSet.has(retryLevelCanonical);
+          const matchesTierScope =
+            !enforceSyllabusFilter ||
+            !retryTier ||
+            contentTiers.includes(/** @type {FillBlankContentTier} */ (retryTier));
+          const matchesPinnedFocus =
+            !enforceSyllabusFilter ||
+            grammarFocusId === 'auto' ||
+            String(pulledCard.grammarTopicId || '').trim() === grammarFocusId;
+          const matchesHellOpenCloze =
+            !usesQuestionBank ||
+            difficulty !== 'hell' ||
+            pulledCard.openClozeSafe === true;
+
+          const isAllowedForMode =
+            !isRescuedCard &&
+            !isBlacklistedRetry &&
+            (!isPureMode || pulledCard.isAiGenerated === true) &&
+            matchesLevelScope &&
+            matchesPinnedFocus &&
+            matchesHellOpenCloze &&
+            (grammarFocusId !== 'auto' || matchesTierScope);
+
+          if (isAllowedForMode) {
+            const normalizedRetry = normalizeFillBlankQuestion(
+              { ...pulledCard, _fromRetryBag: true },
+              pulledCard.origin || null,
+              activeLang
+            );
+            if (normalizedRetry) return normalizedRetry;
+          }
         }
       }
+    } catch (err) {
+      console.warn('[fillBlankTaskFactory] RetryBag pull warning:', err);
     }
-  } catch (err) {
-    console.warn('[fillBlankTaskFactory] RetryBag pull warning:', err);
   }
 
   const currentApiKey = resolveActiveApiKey(curCfg.apiKey);
@@ -1049,7 +1069,6 @@ export const fetchFillBlankTask = async (ctx) => {
         excludeHashes
       });
 
-      // Nếu đã đi hết vòng đề phiên hiện tại ở nhánh không khóa unplayed -> reset vòng phiên 1 lần
       if (
         !picked &&
         !onlyUnplayed &&
@@ -1074,18 +1093,14 @@ export const fetchFillBlankTask = async (ctx) => {
       return normalizedBank;
     };
 
-    // 2A. THƯ VIỆN ĐỀ OFFLINE 0ms · 0 TOKEN (`bank_only`)
     if (isBankOnlyMode) {
       const fromBank = pullFromBank({ onlyUnplayed: false });
       return fromBank || getJitFallbackFillQuestion(ctx);
     }
 
-    // 2B. LAI THÔNG MINH (`bank_hybrid` — HYBRID WATERFALL 3 TẦNG)
-    // Tầng 1: Ưu tiên tuyệt đối đề MỚI chưa chơi (`playCount === 0`) từ Kho Đề (0ms)
     const freshFromBank = pullFromBank({ onlyUnplayed: true });
     if (freshFromBank) return freshFromBank;
 
-    // Tầng 2: Hết đề mới -> gọi AI 1-Shot (tự Auto-Vault + Khóa dội ngược D1)
     if (currentApiKey && typeof ExamEngine?.hydrateQuestion === 'function') {
       try {
         return await forgeAiFillBlankQuestion(ctx, {
@@ -1098,7 +1113,8 @@ export const fetchFillBlankTask = async (ctx) => {
           difficulty,
           contentTiers,
           primaryContentTier,
-          grammarFocusId
+          grammarFocusId,
+          isFarmMode: false
         });
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err || '');
@@ -1110,11 +1126,9 @@ export const fetchFillBlankTask = async (ctx) => {
       }
     }
 
-    // Tầng 3 (Graceful Degradation): Rút đề LRP đã chơi cũ nhất từ Kho Đề
     const lrpFromBank = pullFromBank({ onlyUnplayed: false });
     if (lrpFromBank) return lrpFromBank;
 
-    // Chốt chặn cuối cùng: Kho rỗng & AI không khả dụng -> Cứu hộ 2 Tầng
     return getJitFallbackFillQuestion(ctx);
   }
 
@@ -1131,7 +1145,8 @@ export const fetchFillBlankTask = async (ctx) => {
         difficulty,
         contentTiers,
         primaryContentTier,
-        grammarFocusId
+        grammarFocusId,
+        isFarmMode
       });
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err || '');

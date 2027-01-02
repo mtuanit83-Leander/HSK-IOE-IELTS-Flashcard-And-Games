@@ -1,24 +1,26 @@
 // ============================================================================
 // FILE: src/engines/queueEngine.js
 // NGUỒN GỐC: Tầng 3 (Engines) — Block 2.5 (Queue Engine)
-// PHIÊN BẢN: Ver 1.1
-// NGÀY GIỜ NÂNG CẤP: 28/12/2026 - 22:41 (GMT+7)
+// PHIÊN BẢN: Ver 1.2
+// NGÀY GIỜ NÂNG CẤP: 02/01/2027 - 06:49 (GMT+7)
 // NHIỆM VỤ: Động cơ nạp đạn ngầm bất đồng bộ (Sequential Early Resolve,
 //           Batch Queue Coordinator & Mock Test Chunking), tự động cắt tiến
 //           trình treo (_triggerZombieKiller / _disarmZombieKiller) và quản lý
 //           an toàn vòng đời AbortController + Timer.
-//           Nâng cấp Ver 1.1 (Băng đạn AI Tinh khiết & Tự hồi sinh Backoff):
-//           1. Bổ sung tùy chọn `strictAiOnly` (+ `setStrictAiOnly(bool)`):
-//              tuyệt đối từ chối đẩy đạn cứu hộ (`_isRescued === true` hoặc
-//              `isAiGenerated === false`) vào băng đạn AI tinh khiết.
-//           2. Thay thế trạng thái "tắt vĩnh viễn sau 4 lỗi" bằng cơ chế tự
-//              hồi sinh ngầm sau `RECOVERY_BACKOFF_MS = 15000ms` (tự dọn sạch
-//              khi `destroy()`), kết hợp backoff tăng dần `2.5s -> 5s -> 8s`
-//              nhanh hơn và ổn định hơn mức treo cứng `10s` cũ.
-//           3. Xuất `isQueueFetching()` phục vụ UI báo trạng thái đang nạp khi
-//              `ammo === 0`, và hỗ trợ `pop({ skipMaintain: true })` giúp
-//              `useGameQueueCoordinator` xóa triệt để lỗi gọi đúp `maintain()`.
-//           4. Bảo toàn 100% hợp đồng Exports & tương thích ngược mọi caller.
+//           Nâng cấp Ver 1.2 (Hạ tầng Auto-Farm AI Vô Hạn & Hot-Toggle):
+//           1. Thuộc tính động `maxSize` + `maxSizeOverride` (ưu tiên cao hơn
+//              `fc_ai_config.maxAmmo`) & `updateRuntimeOptions(opts)` đổi nóng
+//              giữa ván không làm mất đạn AI đang có trong băng.
+//           2. Cổng Giãn Nhịp Chéo Producer (`interFetchGapRangeMs: [min, max]`):
+//              Viên #1 bắn 0ms, từ Viên #2 giãn nhịp ngẫu nhiên chống burst và
+//              tự bỏ qua `aiConfig.delayMs` cố định tránh cộng dồn độ trễ kép,
+//              kèm Cancellable Gap Sleep hủy 0ms khi Hot-Toggle tắt Farm.
+//           3. `earlyResolveOnFirstItem`: đặt `enforcedWaitMs = 0` và nhả Viên #1
+//              ngay khi đúc xong thay vì chờ oan hết `loadingTime` (22s).
+//           4. Adaptive Backoff lũy tiến (`adaptiveRecoveryStepsMs` -> 15/30/60/120s,
+//              xuất `getBackoffRemainingSec()`) & Fatal Key Circuit Breaker 1/1
+//              (`isFatalApiKeyError` -> `isBankrupt = true`, xuất `getFatalError()`).
+//           5. Bảo toàn 100% hợp đồng Exports & tương thích ngược mọi caller Ver 1.1.
 // ============================================================================
 
 import { safeJsonParse } from '../utils/helpers.js';
@@ -34,6 +36,10 @@ const ZOMBIE_KILLER_DURATION_MS = 1500;
 /**
  * @typedef {Object} QueueCoordinatorOptions
  * @property {boolean} [strictAiOnly=false]
+ * @property {number | null} [maxSizeOverride=null]
+ * @property {[number, number] | null} [interFetchGapRangeMs=null]
+ * @property {boolean} [earlyResolveOnFirstItem=false]
+ * @property {number[] | null} [adaptiveRecoveryStepsMs=null]
  */
 
 /**
@@ -81,6 +87,56 @@ const readQueueAiConfig = (defaultMaxConcurrent) => {
 };
 
 /**
+ * Chuẩn hóa khoảng giãn nhịp chéo Producer `[minMs, maxMs]`.
+ * @param {any} rawRange
+ * @returns {[number, number] | null}
+ */
+const normalizeGapRangeMs = (rawRange) => {
+  if (!Array.isArray(rawRange) || rawRange.length < 2) return null;
+  const minVal = Math.max(0, Math.round(Number(rawRange[0]) || 0));
+  const maxVal = Math.max(minVal, Math.round(Number(rawRange[1]) || minVal));
+  if (maxVal <= 0) return null;
+  return [minVal, maxVal];
+};
+
+/**
+ * Chuẩn hóa mảng bước ngủ Adaptive Backoff lũy tiến.
+ * @param {any} rawSteps
+ * @returns {number[] | null}
+ */
+const normalizeRecoveryStepsMs = (rawSteps) => {
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) return null;
+  const clean = rawSteps
+    .map((v) => Math.round(Number(v)))
+    .filter((v) => Number.isFinite(v) && v >= 1000);
+  return clean.length > 0 ? clean : null;
+};
+
+/**
+ * Tính trần băng đạn hiệu lực (ưu tiên `maxSizeOverride` nếu hợp lệ).
+ * @param {number} baseMaxAmmo
+ * @param {any} overrideVal
+ * @returns {number}
+ */
+const resolveEffectiveMaxSize = (baseMaxAmmo, overrideVal) => {
+  const num = Number(overrideVal);
+  if (Number.isFinite(num) && num >= 1) {
+    return Math.floor(num);
+  }
+  return Math.max(1, Math.floor(Number(baseMaxAmmo) || 4));
+};
+
+/**
+ * Rút ngẫu nhiên thời gian giãn nhịp trong đoạn `[minMs, maxMs]`.
+ * @param {[number, number]} range
+ * @returns {number}
+ */
+const pickRandomInRangeMs = ([minMs, maxMs]) => {
+  if (maxMs <= minMs) return minMs;
+  return Math.round(minMs + Math.random() * (maxMs - minMs));
+};
+
+/**
  * Trích xuất thông điệp lỗi an toàn từ unknown.
  * @param {any} err
  * @returns {string}
@@ -107,6 +163,28 @@ const isAbortLikeError = (err) => {
     msg.includes('User exited') ||
     msg.includes('Zombies Terminated') ||
     msg.includes('Người dùng đã hủy')
+  );
+};
+
+/**
+ * Nhận diện lỗi Fatal API Key (không thể tự hồi phục bằng retry -> ngắt mạch 1/1).
+ * @param {any} err
+ * @returns {boolean}
+ */
+const isFatalApiKeyError = (err) => {
+  if (!err) return false;
+  const msg = getErrorMessage(err);
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('chưa cấu hình api key') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('invalid_api_key') ||
+    lower.includes('api key not valid') ||
+    lower.includes('api key is invalid') ||
+    lower.includes('invalid api key') ||
+    lower.includes('api key expired') ||
+    lower.includes('permission_denied') ||
+    lower.includes('missing api key')
   );
 };
 
@@ -192,8 +270,7 @@ const registerActiveAbortController = (reason) => {
 };
 
 /**
- * Chỉ abort và kích hoạt Zombie Killer nếu controller này vẫn là phiên đang chạy
- * (tránh game cũ unmount muộn bắn chết game mới vừa khởi tạo).
+ * Chỉ abort và kích hoạt Zombie Killer nếu controller này vẫn là phiên đang chạy.
  * @param {AbortController | null} ownAbortCtrl
  * @param {() => void} onTriggerKiller
  */
@@ -220,7 +297,6 @@ const releaseOwnedAbortController = (ownAbortCtrl, onTriggerKiller) => {
         win.__currentGameAbortController = null;
         isStillOwner = true;
       } else {
-        // Đã có Coordinator mới thay thế — tuyệt đối không phá phiên mới
         isStillOwner = false;
       }
     }
@@ -232,7 +308,8 @@ const releaseOwnedAbortController = (ownAbortCtrl, onTriggerKiller) => {
 };
 
 /**
- * Tạo bộ quản lý Timer cục bộ cho mỗi Coordinator để dọn sạch 100% khi destroy().
+ * Tạo bộ quản lý Timer cục bộ cho mỗi Coordinator (dọn sạch 100% khi destroy()
+ * và hỗ trợ hủy riêng Cancellable Gap Sleep trong 0ms khi Hot-Toggle).
  */
 const createTimerRegistry = () => {
   /** @type {Set<ReturnType<typeof setTimeout>>} */
@@ -255,9 +332,7 @@ const createTimerRegistry = () => {
     return id;
   };
 
-  /**
-   * @param {ReturnType<typeof setTimeout> | null | undefined} id
-   */
+  /** @param {ReturnType<typeof setTimeout> | null | undefined} id */
   const cancel = (id) => {
     if (id !== null && id !== undefined) {
       clearTimeout(id);
@@ -266,17 +341,24 @@ const createTimerRegistry = () => {
   };
 
   /**
-   * Ngủ có thể bị hủy tức thì khi clearAll() chạy.
+   * Tạo giấc ngủ có thể bị đánh thức tức thì bằng hàm `cancel()` riêng lẻ hoặc `clearAll()`.
    * @param {number} ms
-   * @returns {Promise<void>}
+   * @returns {{ promise: Promise<void>, cancel: () => void }}
    */
-  const sleep = (ms) => {
+  const sleepInterruptible = (ms) => {
     const safeMs = Math.max(0, Number(ms) || 0);
-    if (safeMs === 0) return Promise.resolve();
-    return new Promise((resolve) => {
+    if (safeMs === 0) {
+      return { promise: Promise.resolve(), cancel: () => {} };
+    }
+    /** @type {() => void} */
+    let cancelFn = () => {};
+    const promise = new Promise((resolve) => {
       /** @type {ReturnType<typeof setTimeout> | null} */
       let timerId = null;
+      let settled = false;
       const done = () => {
+        if (settled) return;
+        settled = true;
         if (timerId !== null) {
           clearTimeout(timerId);
           timers.delete(timerId);
@@ -285,11 +367,19 @@ const createTimerRegistry = () => {
         sleepResolvers.delete(done);
         resolve(undefined);
       };
+      cancelFn = done;
       sleepResolvers.add(done);
       timerId = setTimeout(done, safeMs);
       timers.add(timerId);
     });
+    return { promise, cancel: cancelFn };
   };
+
+  /**
+   * @param {number} ms
+   * @returns {Promise<void>}
+   */
+  const sleep = (ms) => sleepInterruptible(ms).promise;
 
   const clearAll = () => {
     timers.forEach((id) => clearTimeout(id));
@@ -305,7 +395,7 @@ const createTimerRegistry = () => {
     });
   };
 
-  return { schedule, cancel, sleep, clearAll };
+  return { schedule, cancel, sleep, sleepInterruptible, clearAll };
 };
 
 // Trạng thái nội bộ của bộ tiêu diệt tiến trình treo (Zombie Killer)
@@ -320,7 +410,7 @@ const zombieKillerState = {
 
 /**
  * Tạo lõi điều phối dùng chung cho cả Single (`createQueueCoordinator`) và
- * Batch (`createBatchQueueCoordinator`) để tránh trùng lặp mã nguồn.
+ * Batch (`createBatchQueueCoordinator`).
  * @param {(...args: any[]) => Promise<any>} fetchDataFn
  * @param {number} defaultMaxConcurrent
  * @param {boolean} isBatchMode
@@ -334,7 +424,7 @@ const buildQueueCoordinator = (
 ) => {
   QueueEngine._disarmZombieKiller();
   const aiConfig = readQueueAiConfig(defaultMaxConcurrent);
-  const maxConcurrent = aiConfig.maxAmmo;
+  const baseMaxAmmo = aiConfig.maxAmmo;
   const abortCtrl = registerActiveAbortController('New coordinator initialized');
   const timerReg = createTimerRegistry();
 
@@ -344,7 +434,11 @@ const buildQueueCoordinator = (
     isFetching: false,
     isActive: true,
     isBankrupt: false,
+    maxSize: resolveEffectiveMaxSize(baseMaxAmmo, options?.maxSizeOverride),
     strictAiOnly: Boolean(options && options.strictAiOnly),
+    interFetchGapRangeMs: normalizeGapRangeMs(options?.interFetchGapRangeMs),
+    earlyResolveOnFirstItem: Boolean(options && options.earlyResolveOnFirstItem),
+    adaptiveRecoveryStepsMs: normalizeRecoveryStepsMs(options?.adaptiveRecoveryStepsMs),
     /** @type {Promise<void> | null} */
     _currentPromise: null,
     _isResolved: false,
@@ -354,10 +448,17 @@ const buildQueueCoordinator = (
     _lastOfflineFastTrack: false,
     /** @type {ReturnType<typeof setTimeout> | null} */
     _recoveryTimerId: null,
+    _recoveryStepIndex: 0,
+    _backoffUntilMs: 0,
+    _nextAllowedFetchAt: 0,
+    /** @type {(() => void) | null} */
+    _cancelGapSleep: null,
+    /** @type {string | null} */
+    _fatalError: null,
     _abortCtrl: abortCtrl,
 
     /**
-     * Bật/tắt chế độ Băng đạn AI Tinh khiết (từ chối đẩy đạn `_isRescued` / non-AI vào băng).
+     * Bật/tắt chế độ Băng đạn AI Tinh khiết.
      * @param {boolean} enabled
      */
     setStrictAiOnly: function (enabled) {
@@ -365,36 +466,113 @@ const buildQueueCoordinator = (
     },
 
     /**
-     * Kiểm tra bộ điều phối có đang chạy vòng đúc đạn ngầm hay không.
-     * @returns {boolean}
+     * Cập nhật nóng tham số vận hành giữa ván (Hot-Toggle Auto-Farm AI) mà
+     * tuyệt đối không làm mất đạn AI đang có trong băng.
+     * @param {QueueCoordinatorOptions | null} [nextOptions=null]
      */
+    updateRuntimeOptions: function (nextOptions = null) {
+      if (!nextOptions || typeof nextOptions !== 'object') return;
+
+      if (nextOptions.strictAiOnly !== undefined) {
+        this.strictAiOnly = Boolean(nextOptions.strictAiOnly);
+      }
+      if (nextOptions.maxSizeOverride !== undefined) {
+        this.maxSize = resolveEffectiveMaxSize(
+          baseMaxAmmo,
+          nextOptions.maxSizeOverride
+        );
+      }
+      if (nextOptions.earlyResolveOnFirstItem !== undefined) {
+        this.earlyResolveOnFirstItem = Boolean(nextOptions.earlyResolveOnFirstItem);
+      }
+      if (nextOptions.adaptiveRecoveryStepsMs !== undefined) {
+        this.adaptiveRecoveryStepsMs = normalizeRecoveryStepsMs(
+          nextOptions.adaptiveRecoveryStepsMs
+        );
+        this._recoveryStepIndex = 0;
+      }
+      if (nextOptions.interFetchGapRangeMs !== undefined) {
+        const nextRange = normalizeGapRangeMs(nextOptions.interFetchGapRangeMs);
+        this.interFetchGapRangeMs = nextRange;
+        if (!nextRange) {
+          // Tắt Pacing Farm -> hủy ngay giấc ngủ gap đang chờ trong 0ms
+          this._nextAllowedFetchAt = 0;
+          if (typeof this._cancelGapSleep === 'function') {
+            const cancel = this._cancelGapSleep;
+            this._cancelGapSleep = null;
+            cancel();
+          }
+        }
+      }
+
+      if (
+        this.isActive &&
+        !this.isBankrupt &&
+        !this.isFetching &&
+        this._recoveryTimerId === null &&
+        this.queue.length < this.maxSize
+      ) {
+        this.maintain(false, 22000, this._lastOfflineFastTrack).catch(() => {});
+      }
+    },
+
+    /** @returns {boolean} */
     isQueueFetching: function () {
       return Boolean(this.isFetching);
     },
 
     /**
-     * Lên lịch tự hồi sinh ngầm sau 15s nếu vòng đúc bị ngắt vì đạt ngưỡng lỗi liên tiếp.
+     * Số giây còn lại của chu kỳ Adaptive Backoff (0 nếu không trong thời gian chờ hồi).
+     * @returns {number}
+     */
+    getBackoffRemainingSec: function () {
+      if (!this._backoffUntilMs) return 0;
+      const remainMs = this._backoffUntilMs - Date.now();
+      return remainMs > 0 ? Math.ceil(remainMs / 1000) : 0;
+    },
+
+    /**
+     * Trả về thông điệp lỗi Fatal API Key nếu Circuit Breaker đã ngắt mạch.
+     * @returns {string | null}
+     */
+    getFatalError: function () {
+      return this._fatalError;
+    },
+
+    /**
+     * Lên lịch tự hồi sinh ngầm theo bậc lũy tiến (15s -> 30s -> 60s -> 120s hoặc 15s mặc định).
      */
     _scheduleRecovery: function () {
       if (
         !this.isActive ||
         this.isBankrupt ||
-        this.queue.length >= maxConcurrent ||
+        this.queue.length >= this.maxSize ||
         this._recoveryTimerId !== null
       ) {
         return;
       }
+      const steps =
+        Array.isArray(this.adaptiveRecoveryStepsMs) &&
+        this.adaptiveRecoveryStepsMs.length > 0
+          ? this.adaptiveRecoveryStepsMs
+          : [RECOVERY_BACKOFF_MS];
+      const stepIdx = Math.min(this._recoveryStepIndex, steps.length - 1);
+      const delayMs = steps[stepIdx];
+      this._recoveryStepIndex = Math.min(this._recoveryStepIndex + 1, steps.length - 1);
+      this._backoffUntilMs = Date.now() + delayMs;
+
       this._recoveryTimerId = timerReg.schedule(() => {
         this._recoveryTimerId = null;
+        this._backoffUntilMs = 0;
         if (
           this.isActive &&
           !this.isBankrupt &&
           !this.isFetching &&
-          this.queue.length < maxConcurrent
+          this.queue.length < this.maxSize
         ) {
           this.maintain(false, 22000, this._lastOfflineFastTrack).catch(() => {});
         }
-      }, RECOVERY_BACKOFF_MS);
+      }, delayMs);
     },
 
     /**
@@ -409,12 +587,12 @@ const buildQueueCoordinator = (
       isOfflineFastTrack = false
     ) {
       if (!this.isActive || this.isBankrupt) return Promise.resolve();
-      if (this.queue.length >= maxConcurrent) return Promise.resolve();
+      if (this.queue.length >= this.maxSize) return Promise.resolve();
 
-      // Đã có tín hiệu duy trì mới -> hủy timer hồi sinh cũ để tránh chồng lấn
       if (this._recoveryTimerId !== null) {
         timerReg.cancel(this._recoveryTimerId);
         this._recoveryTimerId = null;
+        this._backoffUntilMs = 0;
       }
 
       if (isInitial || isOfflineFastTrack) {
@@ -471,10 +649,30 @@ const buildQueueCoordinator = (
           let hitErrorLimit = false;
           try {
             while (
-              this.queue.length < maxConcurrent &&
+              this.queue.length < this.maxSize &&
               this.isActive &&
               !this.isBankrupt
             ) {
+              // Cổng Giãn Nhịp Chéo Producer (0ms cho Viên #1; ngẫu nhiên 5-10s từ Viên #2)
+              if (this.interFetchGapRangeMs && this._nextAllowedFetchAt > 0) {
+                const gapWaitMs = this._nextAllowedFetchAt - Date.now();
+                if (gapWaitMs > 0) {
+                  const sleepHandle = timerReg.sleepInterruptible(gapWaitMs);
+                  this._cancelGapSleep = sleepHandle.cancel;
+                  await sleepHandle.promise;
+                  if (this._cancelGapSleep === sleepHandle.cancel) {
+                    this._cancelGapSleep = null;
+                  }
+                  if (
+                    !this.isActive ||
+                    this.isBankrupt ||
+                    this.queue.length >= this.maxSize
+                  ) {
+                    break;
+                  }
+                }
+              }
+
               try {
                 const data = isBatchMode
                   ? await fetchDataFn()
@@ -493,38 +691,56 @@ const buildQueueCoordinator = (
 
                 if (acceptedItems.length > 0) {
                   consecutiveErrors = 0;
+                  this._recoveryStepIndex = 0;
+                  this._backoffUntilMs = 0;
                   this.queue.push(...acceptedItems);
-                  // Đánh thức ngay nhánh chờ giữa ván hoặc re-arm (không chờ 22s)
+
+                  // Đánh thức ngay khi có Viên #1 (giữa ván / re-arm / earlyResolveOnFirstItem)
                   if (
-                    (!isInitial || this._isRearmed) &&
+                    (!isInitial || this._isRearmed || this.earlyResolveOnFirstItem) &&
                     this.queue.length >= 1 &&
                     !this._isResolved &&
                     this._resolveEarly
                   ) {
                     this._resolveEarly();
                   }
-                  if (
-                    this.queue.length < maxConcurrent &&
+
+                  if (this.interFetchGapRangeMs) {
+                    // Không sleep aiConfig.delayMs cố định để tránh cộng dồn độ trễ kép
+                    this._nextAllowedFetchAt =
+                      Date.now() + pickRandomInRangeMs(this.interFetchGapRangeMs);
+                  } else if (
+                    this.queue.length < this.maxSize &&
                     this.isActive &&
                     !this.isBankrupt
                   ) {
                     await timerReg.sleep(aiConfig.delayMs);
                   }
                 } else {
-                  // Từ chối đạn rỗng hoặc đạn Dự phòng lọt vào băng AI tinh khiết
                   consecutiveErrors += 1;
                   if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
                     hitErrorLimit = true;
                     break;
                   }
-                  const emptyRetryDelay = resolveErrorRetryDelayMs(
-                    consecutiveErrors,
-                    null
+                  await timerReg.sleep(
+                    resolveErrorRetryDelayMs(consecutiveErrors, null)
                   );
-                  await timerReg.sleep(emptyRetryDelay);
                 }
               } catch (e) {
                 if (isAbortLikeError(e) || !this.isActive) break;
+
+                // Fatal API Key Circuit Breaker 1/1 -> dừng ngay không retry vô ích
+                if (isFatalApiKeyError(e)) {
+                  this.isBankrupt = true;
+                  this._fatalError = getErrorMessage(e);
+                  this._backoffUntilMs = 0;
+                  console.warn(
+                    '[QueueEngine] Fatal API Key Circuit Breaker kích hoạt:',
+                    this._fatalError
+                  );
+                  break;
+                }
+
                 consecutiveErrors += 1;
                 const retryDelayMs = resolveErrorRetryDelayMs(
                   consecutiveErrors,
@@ -545,6 +761,7 @@ const buildQueueCoordinator = (
             }
           } finally {
             this.isFetching = false;
+            this._cancelGapSleep = null;
             if (
               !this._isResolved &&
               this._resolveEarly &&
@@ -552,6 +769,7 @@ const buildQueueCoordinator = (
                 this.isBankrupt ||
                 !isInitial ||
                 this._isRearmed ||
+                this.earlyResolveOnFirstItem ||
                 hitErrorLimit)
             ) {
               this._resolveEarly();
@@ -581,9 +799,11 @@ const buildQueueCoordinator = (
           checkAmmo();
         });
 
-        // Chỉ ép thời gian chờ loadingTime ở lượt khởi tạo ban đầu (isInitial === true)
         const enforcedWaitMs =
-          Boolean(isInitial) && isQueueEmptyStart && !isOfflineFastTrack
+          Boolean(isInitial) &&
+          isQueueEmptyStart &&
+          !isOfflineFastTrack &&
+          !this.earlyResolveOnFirstItem
             ? aiConfig.loadingTime * 1000
             : 0;
         const timerPromise = timerReg.sleep(enforcedWaitMs);
@@ -631,6 +851,9 @@ const buildQueueCoordinator = (
       this.isFetching = false;
       this.queue = [];
       this._recoveryTimerId = null;
+      this._backoffUntilMs = 0;
+      this._nextAllowedFetchAt = 0;
+      this._cancelGapSleep = null;
       timerReg.clearAll();
       if (this._resolveEarly) {
         this._resolveEarly();
@@ -653,7 +876,6 @@ const buildQueueCoordinator = (
 };
 
 export const QueueEngine = {
-  // GỠ PHONG ẤN NGAY LẬP TỨC KHI MỞ PHIÊN CHƠI MỚI (Chống StrictMode / mở lại game trong 1.5s)
   _disarmZombieKiller: function () {
     if (zombieKillerState.timerId !== null) {
       clearTimeout(zombieKillerState.timerId);
@@ -683,7 +905,6 @@ export const QueueEngine = {
     }
   },
 
-  // ĐỘNG CƠ TIÊU DIỆT THÂY MA NGẦM (ZOMBIE KILLER INJECTION - ES Module thuần, 0x R06B)
   _triggerZombieKiller: function () {
     const factory = /** @type {any} */ (AiFactoryEngine);
     if (!factory || zombieKillerState.active) return;
@@ -697,7 +918,6 @@ export const QueueEngine = {
       /** @type {any} */ (window).__zombieKillerActive = true;
     }
 
-    // Thuốc độc bóp chết mọi nỗ lực gọi AI của vòng lặp Retry cũ
     /** @type {any} */
     const killSwitch = async () => {
       throw createZombieAbortError();
@@ -707,13 +927,11 @@ export const QueueEngine = {
     factory.forgeMatrix = killSwitch;
     factory.forgeBaseCard = killSwitch;
 
-    // Giải phóng phong ấn sau 1.5 giây (hoặc sớm hơn khi _disarmZombieKiller được gọi)
     zombieKillerState.timerId = setTimeout(() => {
       QueueEngine._disarmZombieKiller();
     }, ZOMBIE_KILLER_DURATION_MS);
   },
 
-  // ĐỘNG CƠ ĐA LUỒNG (Kiến trúc Sequential Early Resolve - Boomerang Principle)
   /**
    * @param {(count: number) => Promise<any>} fetchDataFn
    * @param {number} [defaultMaxConcurrent=4]
@@ -727,7 +945,6 @@ export const QueueEngine = {
     return buildQueueCoordinator(fetchDataFn, defaultMaxConcurrent, false, options);
   },
 
-  // ĐỘNG CƠ BATCH COORDINATOR (Dành cho Match Game)
   /**
    * @param {() => Promise<any>} fetchDataFn
    * @param {number} [defaultMaxConcurrent=2]
@@ -741,7 +958,6 @@ export const QueueEngine = {
     return buildQueueCoordinator(fetchDataFn, defaultMaxConcurrent, true, options);
   },
 
-  // ĐỘNG CƠ NẠP ĐỢT CHO BÀI THI TỔNG HỢP (MOCK TEST CHUNKING)
   /**
    * @param {(chunkSize: number) => Promise<any[]>} fetchChunkFn
    * @param {number} [chunkSize=10]
@@ -771,6 +987,14 @@ export const QueueEngine = {
 
       isQueueFetching: function () {
         return Boolean(this.isFetching);
+      },
+
+      getBackoffRemainingSec: function () {
+        return 0;
+      },
+
+      getFatalError: function () {
+        return null;
       },
 
       maintain: function () {
@@ -859,7 +1083,6 @@ export const QueueEngine = {
   }
 };
 
-// Named Exports chuẩn ES Module theo Mapping.md
 /**
  * @param {(count: number) => Promise<any>} fetchDataFn
  * @param {number} [defaultMaxConcurrent=4]

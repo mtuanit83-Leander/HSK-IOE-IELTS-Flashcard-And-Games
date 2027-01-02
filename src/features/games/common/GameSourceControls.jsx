@@ -1,8 +1,8 @@
 // ============================================================================
 // FILE: src/features/games/common/GameSourceControls.jsx
 // NGUỒN GỐC: Tầng 5 (Features/Games/Common) — Tách từ GameSharedUI.jsx (Phase 2A)
-// PHIÊN BẢN: Ver 1.0
-// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 21:41 (GMT+7)
+// PHIÊN BẢN: Ver 1.1
+// NGÀY GIỜ NÂNG CẤP: 02/01/2027 - 06:55 (GMT+7)
 // NHIỆM VỤ: Mô-đun UI điều khiển nguồn dữ liệu & phản hồi Kho Đề dùng chung cho
 //           toàn hệ sinh thái 10/10 Mini-Games (3 named exports, 0 export
 //           default thừa -> Knip = 0, sạch tsc & Radar R05/R06A/R06B = 0):
@@ -12,6 +12,10 @@
 //              nguồn tương thích ngược (`card` / `ai_pure`) lẫn lưới 2x2 đủ 4
 //              nguồn (`card` / `ai_pure` / `bank_only` / `bank_hybrid`), hiển
 //              thị số lượng đề thật khớp bộ lọc & bảng màu tĩnh chống JIT purge.
+//              - Nâng cấp Ver 1.1: Bổ sung khe cắm `aiPureSlot` hợp lệ HTML5
+//                (không lồng `<button>` trong `<button>`), tự động trượt mở
+//                ngay bên dưới lưới nguồn khi người dùng click `AI Tự Sinh`
+//                để gắn nút kích hoạt chế độ `Auto-Farm AI` cho 10/10 Mini-Games.
 //           3. `BankQuestionActionButton`: Nút "Xóa & Cấm" xác nhận 2 nhịp tại
 //              chỗ (tự hủy sau 3.5s, không dùng confirm/alert, D12) cho phép
 //              loại vĩnh viễn câu lỗi khỏi Kho Đề và ghi Sổ Đen Blacklist.
@@ -163,6 +167,8 @@ export const GrammarTrapSelector = ({
  * - Tương thích ngược 100% chế độ 2 nút (`card` / `ai_pure`) cho các game cũ.
  * - Mở khóa lưới 2x2 đủ 4 chế độ (`card`, `ai_pure`, `bank_only`, `bank_hybrid`)
  *   khi truyền `enableQuestionBank={true}` hoặc cung cấp `bankStats`.
+ * - Hỗ trợ khe cắm `aiPureSlot` trượt mở ngay dưới lưới khi đang chọn `ai_pure`
+ *   (hợp lệ HTML5, không lồng button trong button — dùng cho công tắc Auto-Farm AI).
  *
  * @param {{
  *   sourceMode?: string,
@@ -185,7 +191,8 @@ export const GrammarTrapSelector = ({
  *   bankStats?: { total?: number, unplayed?: number, played?: number, canPlay?: boolean } | null,
  *   isBankLoading?: boolean,
  *   bankSubtitle?: string,
- *   hybridSubtitle?: string
+ *   hybridSubtitle?: string,
+ *   aiPureSlot?: import('react').ReactNode
  * }} props
  */
 export const SourceModeSelector = ({
@@ -209,7 +216,8 @@ export const SourceModeSelector = ({
   bankStats = null,
   isBankLoading = false,
   bankSubtitle = 'Offline 0ms • 0 Token',
-  hybridSubtitle = 'Đề mới trước • Tự gọi AI'
+  hybridSubtitle = 'Đề mới trước • Tự gọi AI',
+  aiPureSlot = null
 }) => {
   const cardTheme = getSourceCardTheme(mainColor);
   const isCardSource = sourceMode === 'card' || sourceMode === 'local';
@@ -360,6 +368,13 @@ export const SourceModeSelector = ({
           </button>
         )}
       </div>
+
+      {/* Khe cắm mở rộng hợp lệ HTML5 dành riêng cho chế độ AI Tự Sinh (VD: Công tắc Auto-Farm AI) */}
+      {isAiPureSource && aiPureSlot && (
+        <div className="w-full animate-in fade-in slide-in-from-top-1 duration-200">
+          {aiPureSlot}
+        </div>
+      )}
 
       {/* Cảnh báo gọn khi chọn Thư viện Đề nhưng bộ lọc hiện tại có 0 câu */}
       {showBankModes && isBankOnlySource && !isBankLoading && bankStats && bankTotal === 0 && (

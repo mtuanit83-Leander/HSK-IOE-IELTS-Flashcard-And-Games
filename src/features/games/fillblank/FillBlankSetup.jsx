@@ -1,28 +1,26 @@
 // ============================================================================
 // FILE: src/features/games/fillblank/FillBlankSetup.jsx
 // NGUỒN GỐC: Tầng 5 (Features/Games/FillBlank) — Màn hình Cài đặt Điền Từ
-// PHIÊN BẢN: Ver 1.3
-// NGÀY GIỜ NÂNG CẤP: 31/12/2026 - 22:02 (GMT+7)
+// PHIÊN BẢN: Ver 1.4
+// NGÀY GIỜ NÂNG CẤP: 02/01/2027 - 07:15 (GMT+7)
 // NHIỆM VỤ: Màn hình Cài đặt trò chơi Điền Từ (`FillBlankSetup`) & bảng màu
 //           tĩnh dùng chung (`getFillBlankTheme`):
-//           1. Nâng cấp Ver 1.3 (Phase 2A — 4 Chế độ Nguồn & Thư viện Đề):
-//              - Tích hợp `<SourceModeSelector enableQuestionBank={true} />`
-//                từ `../common/GameSharedUI` (lưới 2x2 đủ 4 nguồn: `card`,
-//                `ai_pure`, `bank_only`, `bank_hybrid` kèm cảnh báo `0` đề có
-//                nút 1-chạm chuyển sang `Lai Thông minh`, D8).
-//              - StrictMode-safe Hydration qua `CrossGameAdapter.ensureReady`
-//                và đếm số đề thật theo thời gian thực qua `countAvailable`
-//                khớp 1:1 `Levels[] × ContentTiers[] × Chuyên đề × Độ khó`
-//                (bao gồm lọc `openClozeSafeOnly` khi bật Địa Ngục).
-//              - Mở `<SyllabusFocusSelector />` cho cả 3 chế độ (`ai_pure`,
-//                `bank_only`, `bank_hybrid`) kèm `Pinned Guard`.
-//              - Lưu & xuất chuẩn 4 mã `sourceMode` qua `Utils.safeLocalStorageSet`
-//                (khóa cứng `aiMode: false` cho `bank_only` — Offline 0ms · 0 Token).
-//           2. Bảo toàn 100% Phòng thủ Kép ngữ cảnh 3 bậc (`Props -> AppContext
-//              -> STORAGE_KEYS.LANG` lọc chéo prefix EN/ZH), Multi-Select
-//              `Low / Middle / High`, luật `2 / 2 / 1` & Timer Hell Mode.
-//           3. Giữ đúng 2/2 named exports (`getFillBlankTheme`, `FillBlankSetup`),
-//              0 `export default` thừa (`Knip = 0`), < 550 dòng, sạch `tsc` & Radar.
+//           1. Nâng cấp Ver 1.4 (Chế độ Auto-Farm AI Vô Hạn — Chốt F8/F10/F11):
+//              - Cắm `<AiFarmSetupToggle />` vào khe `aiPureSlot` hợp lệ HTML5
+//                của `<SourceModeSelector />` (tự trượt mở khi chọn `AI Tự Sinh`).
+//              - Kiểm tra API Key 4 tầng (`resolveActiveApiKey`) & tổng sức chứa
+//                thực tế của Kho Câu Văn (`QuestionBankStore.getStats`) so với
+//                trần `5.000` câu trước khi bật/bắt đầu Farm AI.
+//              - Tách rạch ròi `persistedConfig` (tuyệt đối KHÔNG lưu `farmMode`
+//                xuống `fc_fillblank_config` — sau F5 luôn là `false`, Chốt F8)
+//                và `runtimeConfig` (`{ ...persistedConfig, farmMode }`) gửi vào
+//                `onStart`, đồng thời tự tắt `farmMode` khi rời khỏi `ai_pure`.
+//              - Nút `Bắt đầu` tự chuyển sắc cam hổ phách `Bắt đầu Auto-Farm AI`
+//                khi công tắc Farm đang bật để xác nhận trực quan.
+//           2. Bảo toàn 100% Ver 1.3: lưới `2x2` `4` chế độ nguồn, Hydration
+//              StrictMode-safe, đếm đề thật `CrossGameAdapter.countAvailable`,
+//              phòng thủ kép ngữ cảnh 3 bậc EN/ZH, Multi-Select `Low/Mid/High`,
+//              `Pinned Guard`, luật `2/2/1`, `2/2` named exports & `0` `export default`.
 // ============================================================================
 
 import React, { useState, useMemo, useCallback, useContext, useEffect } from 'react';
@@ -36,12 +34,16 @@ import {
   reconcileGrammarFocus,
   getSyllabusTopics
 } from '@/engines/pedagogy/grammarSyllabusEngine';
+import { QuestionBankStore } from '@/engines/bank/questionBankStore';
 import { CrossGameAdapter } from '@/engines/bank/crossGameAdapter';
+import { resolveActiveApiKey } from '../common/gameHelpers';
 import { SourceModeSelector } from '../common/GameSharedUI';
 import {
   ContentTierSelector,
   SyllabusFocusSelector
 } from '../common/SyllabusControls';
+import { AI_FARM_DEFAULTS } from '../common/useAiFarmController';
+import { AiFarmSetupToggle } from '../common/AiFarmControls';
 
 /**
  * @typedef {'low' | 'middle' | 'high'} SyllabusTierKey
@@ -231,7 +233,6 @@ const parseLangCode = (rawValue) => {
 /**
  * Xác định ngôn ngữ học tập hiện hành theo chuỗi ưu tiên 3 bậc:
  * 1. `propLang` -> 2. `AppContext` -> 3. `localStorage` (`STORAGE_KEYS.LANG`).
- *
  * @param {any} propLang
  * @param {any} ctxLang
  * @returns {'en' | 'zh'}
@@ -262,7 +263,6 @@ const readActiveLang = (propLang, ctxLang) => {
 
 /**
  * Chuẩn hóa một nguồn cấp độ (`string[] | string`) và loại bỏ cấp độ lệch ngôn ngữ.
- *
  * @param {any} candidate
  * @param {'en' | 'zh'} activeLang
  * @returns {string[]}
@@ -284,7 +284,6 @@ const extractMatchingLevels = (candidate, activeLang) => {
 
 /**
  * Xác định danh sách cấp độ hiện hành theo chuỗi ưu tiên 3 bậc chống nhiễm chéo EN/ZH.
- *
  * @param {any} propLevel
  * @param {any} ctxLevel
  * @param {'en' | 'zh'} activeLang
@@ -326,7 +325,8 @@ const readActiveLevel = (propLevel, ctxLevel, activeLang) => {
 
 /**
  * Đọc cấu hình đã lưu từ LocalStorage qua `Utils.safeJsonParse` kèm kiểm duyệt whitelist
- * đủ 4 chế độ `sourceMode` và nâng mượt khóa cũ `contentTier` -> `contentTiers[]`.
+ * đủ 4 chế độ `sourceMode` và nâng mượt khóa cũ `contentTier` -> `contentTiers[]`
+ * (tuyệt đối KHÔNG đọc `farmMode` từ LocalStorage — Chốt F8).
  * @returns {{
  *   sourceMode: FillBlankSourceMode,
  *   timerMode: boolean,
@@ -377,6 +377,7 @@ const getSavedFillBlankConfig = () => {
  *   lang?: string,
  *   currentLevel?: any,
  *   cardsCount?: number,
+ *   apiKey?: string,
  *   onStart?: (config: Record<string, any>) => void,
  *   onBack?: () => void
  * }} props
@@ -386,6 +387,7 @@ export const FillBlankSetup = ({
   lang = undefined,
   currentLevel = undefined,
   cardsCount = undefined,
+  apiKey = undefined,
   onStart = undefined,
   onBack = undefined
 }) => {
@@ -394,6 +396,15 @@ export const FillBlankSetup = ({
   const ctxLang = appCtx?.state?.lang ?? appCtx?.coreState?.lang;
   const ctxLevel =
     appCtx?.state?.currentLevel ?? appCtx?.coreState?.currentLevel;
+  const ctxApiKey = String(
+    appCtx?.state?.apiKey ?? appCtx?.coreState?.apiKey ?? ''
+  );
+  const ctxShowToast =
+    appCtx?.actions?.handleGlobalToast ||
+    (typeof window !== 'undefined' && typeof window.globalShowToast === 'function'
+      ? window.globalShowToast
+      : undefined);
+  const ctxOpenApiKeyModal = appCtx?.setters?.setShowApiKeyModal;
   const ctxCardsLen = Array.isArray(appCtx?.state?.cards)
     ? appCtx.state.cards.length
     : Array.isArray(appCtx?.coreState?.cards)
@@ -403,6 +414,8 @@ export const FillBlankSetup = ({
     typeof cardsCount === 'number' && Number.isFinite(cardsCount)
       ? Math.max(0, Math.floor(cardsCount))
       : ctxCardsLen;
+  const effectiveApiKey =
+    typeof apiKey === 'string' && apiKey.trim() ? apiKey.trim() : ctxApiKey;
 
   const theme = getFillBlankTheme(mainColor);
   const initialCfg = useMemo(() => getSavedFillBlankConfig(), []);
@@ -428,6 +441,8 @@ export const FillBlankSetup = ({
   const [grammarFocusId, setGrammarFocusId] = useState(
     () => initialCfg.grammarFocusId
   );
+  // Chốt F8: `farmMode` chỉ tồn tại ở bộ nhớ phiên hiện tại, luôn mặc định `false` sau F5
+  const [farmMode, setFarmMode] = useState(false);
 
   // StrictMode-safe Hydration cho Kho Câu Văn (`fc_qbank_{en|zh}_sentence`)
   const [isBankLoading, setIsBankLoading] = useState(true);
@@ -458,6 +473,7 @@ export const FillBlankSetup = ({
   const isBankOnlyMode = sourceMode === 'bank_only';
   const isBankHybridMode = sourceMode === 'bank_hybrid';
   const usesQuestionBank = isBankOnlyMode || isBankHybridMode;
+  const isFarmArmed = isAiPureMode && farmMode;
 
   const showSyllabusFocus = isAiPureMode || isBankOnlyMode || isBankHybridMode;
   const showTierControls = showSyllabusFocus || (isCardMode && aiChallenge);
@@ -502,8 +518,44 @@ export const FillBlankSetup = ({
     bankHydrateTick
   ]);
 
+  // Đọc tổng sức chứa vật lý của toàn Kho Câu Văn để kiểm tra Van Trần 5.000 câu
+  const totalSentenceBankCount = useMemo(() => {
+    void bankHydrateTick;
+    try {
+      const storeStats = QuestionBankStore.getStats(activeLang);
+      const count = Number(storeStats?.byType?.sentence);
+      return Number.isFinite(count) && count >= 0 ? Math.floor(count) : 0;
+    } catch {
+      return 0;
+    }
+  }, [activeLang, bankHydrateTick]);
+
+  const farmCapStats = useMemo(
+    () => ({
+      total: totalSentenceBankCount,
+      unplayed: bankStats.unplayed
+    }),
+    [totalSentenceBankCount, bankStats.unplayed]
+  );
+
+  const handleMissingApiKey = useCallback(() => {
+    if (typeof ctxShowToast === 'function') {
+      ctxShowToast(
+        'Chưa cấu hình API Key — vui lòng nạp Key trước khi bật Farm AI!',
+        'warning'
+      );
+    }
+    if (typeof ctxOpenApiKeyModal === 'function') {
+      ctxOpenApiKeyModal(true);
+    }
+  }, [ctxOpenApiKeyModal, ctxShowToast]);
+
   const handleSourceModeChange = useCallback((/** @type {string} */ nextMode) => {
-    setSourceMode(normalizeSetupSourceMode(nextMode));
+    const normalized = normalizeSetupSourceMode(nextMode);
+    setSourceMode(normalized);
+    if (normalized !== 'ai_pure') {
+      setFarmMode(false);
+    }
   }, []);
 
   const handleTiersChange = useCallback(
@@ -529,6 +581,26 @@ export const FillBlankSetup = ({
     const safeSource = normalizeSetupSourceMode(sourceMode);
     const safeFocusId =
       safeSource === 'card' ? 'auto' : effectiveGrammarFocusId;
+    const isFarmActiveAtStart = Boolean(safeSource === 'ai_pure' && farmMode);
+
+    // Chốt F11: Chặn thiếu API Key hoặc Kho chạm trần ngay từ cửa Setup
+    if (isFarmActiveAtStart && !resolveActiveApiKey(effectiveApiKey)) {
+      handleMissingApiKey();
+      return;
+    }
+    if (
+      isFarmActiveAtStart &&
+      totalSentenceBankCount >= AI_FARM_DEFAULTS.BANK_CAPS.sentence
+    ) {
+      if (typeof ctxShowToast === 'function') {
+        ctxShowToast(
+          `Kho Đề Câu Văn đã đầy (${totalSentenceBankCount.toLocaleString()}/${AI_FARM_DEFAULTS.BANK_CAPS.sentence.toLocaleString()} câu). Hãy xuất hoặc dọn bớt trước khi Farm!`,
+          'warning'
+        );
+      }
+      return;
+    }
+
     const isAiEnabled =
       safeSource === 'bank_only'
         ? false
@@ -536,7 +608,8 @@ export const FillBlankSetup = ({
           safeSource === 'bank_hybrid' ||
           (safeSource === 'card' && aiChallenge);
 
-    const config = {
+    // Chốt F8: `persistedConfig` tuyệt đối KHÔNG chứa `farmMode`
+    const persistedConfig = {
       sourceMode: safeSource,
       aiMode: isAiEnabled,
       effectiveAiMode: isAiEnabled,
@@ -548,11 +621,16 @@ export const FillBlankSetup = ({
       contentTier: safeTiers[0] || 'middle',
       grammarFocusId: safeFocusId
     };
+
     if (Utils && typeof Utils.safeLocalStorageSet === 'function') {
-      Utils.safeLocalStorageSet(CONFIG_STORAGE_KEY, config);
+      Utils.safeLocalStorageSet(CONFIG_STORAGE_KEY, persistedConfig);
     }
+
     if (typeof onStart === 'function') {
-      onStart(config);
+      onStart({
+        ...persistedConfig,
+        farmMode: isFarmActiveAtStart
+      });
     }
   };
 
@@ -579,7 +657,7 @@ export const FillBlankSetup = ({
         </p>
 
         <div className="w-full flex-1 min-h-0 overflow-y-auto custom-scrollbar space-y-3.5 sm:space-y-4 px-1 pb-4">
-          {/* Lưới 2x2 đủ 4 chế độ nguồn (Thẻ / AI Thuần / Thư viện Đề 0ms / Lai Thông minh) */}
+          {/* Lưới 2x2 đủ 4 chế độ nguồn + khe `aiPureSlot` gắn công tắc Auto-Farm AI */}
           <SourceModeSelector
             sourceMode={sourceMode}
             setSourceMode={handleSourceModeChange}
@@ -594,6 +672,17 @@ export const FillBlankSetup = ({
             isBankLoading={isBankLoading}
             bankSubtitle="Offline 0ms • 0 Token"
             hybridSubtitle="Đề mới trước • Tự gọi AI"
+            aiPureSlot={
+              <AiFarmSetupToggle
+                enabled={farmMode}
+                onChange={setFarmMode}
+                apiKey={effectiveApiKey}
+                onMissingKey={handleMissingApiKey}
+                bankStats={farmCapStats}
+                bankCap={AI_FARM_DEFAULTS.BANK_CAPS.sentence}
+                compact={true}
+              />
+            }
           />
 
           {/* Dải tóm tắt nhanh trạng thái Kho Đề khi chơi Lai Thông minh hoặc Địa Ngục */}
@@ -724,11 +813,13 @@ export const FillBlankSetup = ({
             color="orange"
             title="Giới hạn thời gian"
             subtitle={
-              timerMode
-                ? difficulty === 'hell'
-                  ? effectiveLimitPreview + ' giây / câu (Cưỡng chế Địa Ngục)'
-                  : timeLimit + ' giây / câu'
-                : 'Thoải mái thời gian'
+              isFarmArmed
+                ? 'Tự tạm tắt khi đang chạy Auto-Farm AI'
+                : timerMode
+                  ? difficulty === 'hell'
+                    ? effectiveLimitPreview + ' giây / câu (Cưỡng chế Địa Ngục)'
+                    : timeLimit + ' giây / câu'
+                  : 'Thoải mái thời gian'
             }
             disabled={false}
             extra={
@@ -767,10 +858,20 @@ export const FillBlankSetup = ({
             onClick={handleStart}
             className={
               'w-full py-3.5 sm:py-4 text-white font-bold rounded-2xl shadow-lg transition-all active:scale-95 flex items-center justify-center gap-2 text-base sm:text-lg ' +
-              theme.primaryBtn
+              (isFarmArmed
+                ? 'bg-amber-500 hover:bg-amber-600 shadow-amber-200'
+                : theme.primaryBtn)
             }
           >
-            <Icons.Play size={22} fill="currentColor" /> Bắt đầu
+            {isFarmArmed ? (
+              <>
+                <Icons.Zap size={22} /> Bắt đầu Auto-Farm AI
+              </>
+            ) : (
+              <>
+                <Icons.Play size={22} fill="currentColor" /> Bắt đầu
+              </>
+            )}
           </button>
         </div>
       </div>
